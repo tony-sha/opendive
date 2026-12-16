@@ -1,0 +1,380 @@
+// Persistent Task, History Checkpoint, Activity Metrics, Macros, Settings & VFS Notes Store
+// Mirrors skydive.sqlite3 (tasks, history_entries, file_task_refs) & activity.sqlite3
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  matchMacroByPrompt,
+  normalizeMacroTriggers,
+  sanitizeMacroCommands
+} from "./macros.js";
+import type {
+  HistoryEntry,
+  OpenDiveMacro,
+  OpenDiveSettings,
+  OpenDiveTask,
+  TaskState,
+  VfsNote
+} from "./types.js";
+
+interface PersistedState {
+  nextTaskId: number;
+  nextCursor: number;
+  activeTaskId: number | null;
+  tasks: OpenDiveTask[];
+  history: HistoryEntry[];
+  vfsNotes: VfsNote[];
+  activityByHour: Record<string, Record<string, number>>;
+  macros: OpenDiveMacro[];
+  settings?: Partial<OpenDiveSettings>;
+}
+
+function sanitizePersistedSettings(settings?: Partial<OpenDiveSettings>): Partial<OpenDiveSettings> | undefined {
+  if (!settings || typeof settings !== "object") return undefined;
+  const { customApiKey: _redacted, ...rest } = settings;
+  return rest;
+}
+
+export interface SaveMacroInput {
+  id?: string;
+  name: string;
+  triggers?: string[];
+  commands: string[];
+  description?: string;
+}
+
+export class OpenDiveMemoryStore {
+  private state: PersistedState;
+  private readonly persistPath: string | null;
+
+  constructor(persistPath: string | null = null) {
+    this.persistPath = persistPath;
+    this.state = {
+      nextTaskId: 1,
+      nextCursor: 1,
+      activeTaskId: null,
+      tasks: [],
+      history: [],
+      vfsNotes: [
+        {
+          taskId: 0,
+          path: "notes.md",
+          contents: "# OpenDive Session Notes\n\nReady for real-time computer use tasks.\n",
+          touchedAt: Date.now()
+        }
+      ],
+      activityByHour: {},
+      macros: []
+    };
+
+    const legacyPath =
+      this.persistPath && path.basename(this.persistPath) === ".opendive-state.json"
+        ? path.join(path.dirname(this.persistPath), ".skydive-state.json")
+        : null;
+    const sourcePath =
+      this.persistPath && fs.existsSync(this.persistPath)
+        ? this.persistPath
+        : legacyPath && fs.existsSync(legacyPath)
+          ? legacyPath
+          : null;
+
+    if (sourcePath) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(sourcePath, "utf8")) as Partial<PersistedState>;
+        this.state = {
+          ...this.state,
+          ...parsed,
+          tasks: Array.isArray(parsed.tasks) ? parsed.tasks : this.state.tasks,
+          history: Array.isArray(parsed.history) ? parsed.history : this.state.history,
+          vfsNotes: Array.isArray(parsed.vfsNotes) ? parsed.vfsNotes : this.state.vfsNotes,
+          activityByHour:
+            parsed.activityByHour && typeof parsed.activityByHour === "object"
+              ? parsed.activityByHour
+              : this.state.activityByHour,
+          macros: Array.isArray(parsed.macros) ? parsed.macros : [],
+          settings: sanitizePersistedSettings(parsed.settings)
+        };
+        if (sourcePath === legacyPath && this.persistPath) {
+          this.flush();
+        }
+      } catch {
+        // Start clean if persisted store is corrupted
+      }
+    }
+  }
+
+  getSettings(): Partial<OpenDiveSettings> | undefined {
+    return this.state.settings ? { ...this.state.settings } : undefined;
+  }
+
+  getSavedSettings(): Partial<OpenDiveSettings> {
+    return this.state.settings ? { ...this.state.settings } : {};
+  }
+
+  saveSettings(patch: Partial<OpenDiveSettings>): void {
+    const clean = sanitizePersistedSettings(patch);
+    if (!clean) return;
+    this.state.settings = { ...(this.state.settings ?? {}), ...clean };
+    this.flush();
+  }
+
+  abortAllActiveTasks(reason: string): number {
+    const now = Date.now();
+    let count = 0;
+    for (const task of this.state.tasks) {
+      if (task.state === "active" || task.state === "paused") {
+        task.state = "aborted";
+        task.reason = reason;
+        task.updatedAt = now;
+        count += 1;
+      }
+    }
+    this.state.activeTaskId = null;
+    if (count > 0) {
+      this.flush();
+    }
+    return count;
+  }
+
+  private flush(): void {
+    if (!this.persistPath) return;
+    try {
+      fs.mkdirSync(path.dirname(this.persistPath), { recursive: true });
+      fs.writeFileSync(this.persistPath, JSON.stringify(this.state, null, 2), "utf8");
+    } catch {
+      // Non-fatal persistence failure
+    }
+  }
+
+  createTask(title: string): OpenDiveTask {
+    const now = Date.now();
+    const task: OpenDiveTask = {
+      id: this.state.nextTaskId++,
+      title: title.slice(0, 120),
+      state: "active",
+      createdAt: now,
+      updatedAt: now,
+      commandCount: 0,
+      lastCommands: []
+    };
+    this.state.tasks.unshift(task);
+    this.state.activeTaskId = task.id;
+    this.incrementMetric("tasks_started");
+    this.flush();
+    return task;
+  }
+
+  getTask(taskId: number): OpenDiveTask | null {
+    return this.state.tasks.find((t) => t.id === taskId) ?? null;
+  }
+
+  getActiveTask(): OpenDiveTask | null {
+    if (this.state.activeTaskId == null) return null;
+    return this.state.tasks.find((t) => t.id === this.state.activeTaskId) ?? null;
+  }
+
+  listTasks(): OpenDiveTask[] {
+    return [...this.state.tasks];
+  }
+
+  activateTask(taskId: number): OpenDiveTask | null {
+    const task = this.state.tasks.find((t) => t.id === taskId);
+    if (!task) return null;
+    task.state = "active";
+    task.updatedAt = Date.now();
+    this.state.activeTaskId = task.id;
+    this.flush();
+    return task;
+  }
+
+  updateTaskState(taskId: number, state: TaskState, reason?: string): OpenDiveTask | null {
+    const task = this.state.tasks.find((t) => t.id === taskId);
+    if (!task) return null;
+    task.state = state;
+    if (reason) task.reason = reason;
+    task.updatedAt = Date.now();
+    if (this.state.activeTaskId === taskId && state !== "active") {
+      this.state.activeTaskId = null;
+    }
+    this.flush();
+    return task;
+  }
+
+  incrementTaskCommands(taskId: number): void {
+    const task = this.state.tasks.find((t) => t.id === taskId);
+    if (!task) return;
+    task.commandCount += 1;
+    task.updatedAt = Date.now();
+    this.incrementMetric("commands_executed");
+    this.flush();
+  }
+
+  setTaskCommands(taskId: number, commands: string[]): OpenDiveTask | null {
+    const task = this.state.tasks.find((t) => t.id === taskId);
+    if (!task) return null;
+    task.lastCommands = sanitizeMacroCommands(commands);
+    task.updatedAt = Date.now();
+    this.flush();
+    return task;
+  }
+
+  getTaskCommands(taskId: number): string[] {
+    const task = this.getTask(taskId);
+    if (task?.lastCommands && task.lastCommands.length > 0) {
+      return [...task.lastCommands];
+    }
+    const fromHistory = this.state.history
+      .filter((h) => h.taskId === taskId && h.role === "assistant" && Array.isArray(h.commands))
+      .flatMap((h) => h.commands ?? []);
+    return sanitizeMacroCommands(fromHistory);
+  }
+
+  // --- Local Macros / Workflows ---
+
+  listMacros(): OpenDiveMacro[] {
+    return this.state.macros.map((m) => ({
+      ...m,
+      triggers: [...m.triggers],
+      commands: [...m.commands]
+    }));
+  }
+
+  getMacro(id: string): OpenDiveMacro | null {
+    const found = this.state.macros.find((m) => m.id === id);
+    if (!found) return null;
+    return {
+      ...found,
+      triggers: [...found.triggers],
+      commands: [...found.commands]
+    };
+  }
+
+  findMacroByPrompt(prompt: string): OpenDiveMacro | null {
+    return matchMacroByPrompt(prompt, this.state.macros);
+  }
+
+  saveMacro(input: SaveMacroInput): OpenDiveMacro {
+    const now = Date.now();
+    const name = input.name.trim();
+    const commands = sanitizeMacroCommands(input.commands);
+    const triggers = normalizeMacroTriggers(
+      input.triggers && input.triggers.length > 0 ? input.triggers : [name]
+    );
+    const description = input.description?.trim() || undefined;
+
+    if (input.id) {
+      const existing = this.state.macros.find((m) => m.id === input.id);
+      if (existing) {
+        existing.name = name;
+        existing.triggers = triggers.length > 0 ? triggers : [name];
+        existing.commands = commands;
+        existing.description = description;
+        existing.updatedAt = now;
+        this.flush();
+        return { ...existing, triggers: [...existing.triggers], commands: [...existing.commands] };
+      }
+    }
+
+    const macro: OpenDiveMacro = {
+      id: input.id?.trim() || `mac_${crypto.randomBytes(4).toString("hex")}`,
+      name,
+      triggers: triggers.length > 0 ? triggers : [name],
+      commands,
+      description,
+      createdAt: now,
+      updatedAt: now,
+      runCount: 0
+    };
+    this.state.macros.unshift(macro);
+    this.flush();
+    return { ...macro, triggers: [...macro.triggers], commands: [...macro.commands] };
+  }
+
+  recordMacroRun(id: string): OpenDiveMacro | null {
+    const macro = this.state.macros.find((m) => m.id === id);
+    if (!macro) return null;
+    const now = Date.now();
+    macro.runCount += 1;
+    macro.lastRunAt = now;
+    macro.updatedAt = now;
+    this.incrementMetric("macros_executed");
+    this.flush();
+    return { ...macro, triggers: [...macro.triggers], commands: [...macro.commands] };
+  }
+
+  deleteMacro(id: string): boolean {
+    const idx = this.state.macros.findIndex((m) => m.id === id);
+    if (idx === -1) return false;
+    this.state.macros.splice(idx, 1);
+    this.flush();
+    return true;
+  }
+
+  appendHistory(entry: Omit<HistoryEntry, "cursor" | "timestamp">): HistoryEntry {
+    const full: HistoryEntry = {
+      ...entry,
+      cursor: this.state.nextCursor++,
+      timestamp: Date.now()
+    };
+    this.state.history.push(full);
+    if (this.state.history.length > 500) {
+      this.state.history.shift();
+    }
+    this.flush();
+    return full;
+  }
+
+  getHistoryPage(afterCursor = 0, limit = 50): { entries: HistoryEntry[]; nextCursor: number | null } {
+    const filtered = this.state.history.filter((h) => h.cursor > afterCursor);
+    const page = filtered.slice(0, limit);
+    const nextCursor = filtered.length > limit ? page[page.length - 1]?.cursor ?? null : null;
+    return { entries: page, nextCursor };
+  }
+
+  /**
+   * VFS path normalization matching Skydive's `"Use a VFS path such as notes.md or task1/notes.md."`
+   */
+  writeNote(rawPath: string, contents: string, taskId = this.state.activeTaskId ?? 0): VfsNote {
+    const cleanPath = rawPath.replace(/^\/+/, "").replace(/\.\./g, "");
+    const existing = this.state.vfsNotes.find((n) => n.path === cleanPath);
+    if (existing) {
+      existing.contents = contents;
+      existing.touchedAt = Date.now();
+      existing.taskId = taskId;
+      this.flush();
+      return existing;
+    }
+    const note: VfsNote = {
+      taskId,
+      path: cleanPath,
+      contents,
+      touchedAt: Date.now()
+    };
+    this.state.vfsNotes.push(note);
+    this.flush();
+    return note;
+  }
+
+  readNote(rawPath: string): VfsNote | null {
+    const cleanPath = rawPath.replace(/^\/+/, "");
+    return this.state.vfsNotes.find((n) => n.path === cleanPath) ?? null;
+  }
+
+  listNotes(): VfsNote[] {
+    return [...this.state.vfsNotes];
+  }
+
+  incrementMetric(metric: string, delta = 1): void {
+    const hourKey = new Date().toISOString().slice(0, 13) + ":00Z";
+    if (!this.state.activityByHour[hourKey]) {
+      this.state.activityByHour[hourKey] = {};
+    }
+    this.state.activityByHour[hourKey][metric] =
+      (this.state.activityByHour[hourKey][metric] ?? 0) + delta;
+  }
+
+  getActivitySummary(): Record<string, Record<string, number>> {
+    return { ...this.state.activityByHour };
+  }
+}

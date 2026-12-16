@@ -1,0 +1,9 @@
+node_modules/
+dist/
+dist-server/
+native/macos/build/
+output/
+.opendive-state.json
+.skydive-state.json
+*.log
+.DS_Store

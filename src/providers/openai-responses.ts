@@ -1,0 +1,172 @@
+// OpenAI GPT-6.1 Terra Streaming Planner (Responses API + Chat Completions fallback)
+// Uses official model ID `gpt-6.1-terra` (1.05M context, vision + computer use)
+// Supports custom OPENAI_BASE_URL for corporate/gateway proxies.
+
+import { isEffortParameterError, streamChatCompletionsSse } from "./openai-compat.js";
+import {
+  buildEffortFallbacks,
+  buildOpenDiveSystemPrompt,
+  resolveReasoningEffort,
+  type PlanRequest,
+  type PlannerProvider
+} from "./types.js";
+
+export interface OpenAITerraConfig {
+  id: string;
+  name: string;
+  model: string;
+  apiKey: string;
+  baseUrl: string;
+  preferResponsesApi?: boolean;
+}
+
+export class OpenAITerraProvider implements PlannerProvider {
+  readonly id: string;
+  readonly name: string;
+  private readonly cfg: OpenAITerraConfig;
+
+  constructor(cfg: OpenAITerraConfig) {
+    this.id = cfg.id;
+    this.name = cfg.name;
+    this.cfg = cfg;
+  }
+
+  async *streamPlan(req: PlanRequest): AsyncIterable<string> {
+    if (!this.cfg.apiKey) {
+      throw new Error(
+        "OPENAI_API_KEY is not set. Export OPENAI_API_KEY (and optional OPENAI_BASE_URL) or configure it in Settings."
+      );
+    }
+
+    const useResponses = this.cfg.preferResponsesApi !== false;
+    if (useResponses) {
+      try {
+        yield* this.streamViaResponsesApi(req);
+        return;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        // If a third-party gateway doesn't implement /v1/responses (404/405/501), fall back seamlessly
+        if (!/HTTP (404|405|501)/.test(msg)) {
+          throw err;
+        }
+      }
+    }
+
+    yield* streamChatCompletionsSse({
+      name: this.name,
+      baseUrl: this.cfg.baseUrl,
+      apiKey: this.cfg.apiKey,
+      model: this.cfg.model,
+      maxTokens: 1024,
+      imageDetail: req.settings.modelSpeed === "Fastest" ? "low" : "high",
+      req
+    });
+  }
+
+  private async *streamViaResponsesApi(req: PlanRequest): AsyncIterable<string> {
+    const systemPrompt = buildOpenDiveSystemPrompt(req);
+    const contentParts: Array<Record<string, unknown>> = [
+      { type: "input_text", text: req.prompt }
+    ];
+
+    if (req.snapshot.frameDataUrl && !req.snapshot.privacyBlocked) {
+      contentParts.push({
+        type: "input_image",
+        image_url: req.snapshot.frameDataUrl,
+        detail: req.settings.modelSpeed === "Fastest" ? "low" : "high"
+      });
+    }
+
+    const endpoint = `${this.cfg.baseUrl.replace(/\/$/, "")}/responses`;
+    const efforts = buildEffortFallbacks(
+      resolveReasoningEffort(this.cfg.model, req.settings.modelSpeed) ?? "low"
+    );
+
+    let res: Response | null = null;
+    for (let i = 0; i < efforts.length; i++) {
+      const effort = efforts[i];
+      const body: Record<string, unknown> = {
+        model: this.cfg.model,
+        stream: true,
+        instructions: systemPrompt,
+        max_output_tokens: 1024,
+        input: [
+          {
+            role: "user",
+            content: contentParts
+          }
+        ]
+      };
+      if (effort) {
+        body.reasoning = { effort };
+      }
+
+      const attempt = await fetch(endpoint, {
+        method: "POST",
+        signal: req.signal,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${this.cfg.apiKey}`
+        },
+        body: JSON.stringify(body)
+      });
+
+      if (attempt.ok && attempt.body) {
+        res = attempt;
+        break;
+      }
+
+      const errText = await attempt.text().catch(() => attempt.statusText);
+      if (i < efforts.length - 1 && isEffortParameterError(attempt.status, errText)) {
+        continue;
+      }
+      throw new Error(`OpenAI Responses API HTTP ${attempt.status}: ${errText.slice(0, 240)}`);
+    }
+
+    if (!res || !res.body) {
+      throw new Error("OpenAI Responses API failed to open stream.");
+    }
+
+    yield* parseResponsesSseStream(res.body);
+  }
+}
+
+export async function* parseResponsesSseStream(
+  body: ReadableStream<Uint8Array>
+): AsyncIterable<string> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let sseBuf = "";
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    sseBuf += decoder.decode(value, { stream: true });
+    const lines = sseBuf.split("\n");
+    sseBuf = lines.pop() ?? "";
+
+    for (const raw of lines) {
+      const trimmed = raw.trim();
+      if (!trimmed.startsWith("data:")) continue;
+      const payload = trimmed.slice(5).trim();
+      if (!payload || payload === "[DONE]") continue;
+      try {
+        const ev = JSON.parse(payload) as {
+          type?: string;
+          delta?: string;
+          text?: string;
+          error?: { message?: string };
+        };
+        if (ev.type === "response.output_text.delta" && typeof ev.delta === "string") {
+          yield ev.delta;
+        } else if (ev.type === "error" && ev.error?.message) {
+          throw new Error(`OpenAI Realtime/Responses error: ${ev.error.message}`);
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message.startsWith("OpenAI Realtime/Responses error:")) {
+          throw err;
+        }
+      }
+    }
+  }
+}

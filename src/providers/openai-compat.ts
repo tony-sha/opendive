@@ -1,0 +1,150 @@
+// Model-Agnostic OpenAI-Compatible Streaming Vision Planner
+// Supports: OpenAI, OpenRouter, Ollama, LM Studio, vLLM, DeepSeek, Volcengine Ark
+
+import {
+  buildEffortFallbacks,
+  buildOpenDiveSystemPrompt,
+  resolveReasoningEffort,
+  type PlanRequest,
+  type PlannerProvider
+} from "./types.js";
+
+export interface OpenAICompatConfig {
+  id: string;
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  extraHeaders?: Record<string, string>;
+}
+
+export function isEffortParameterError(status: number, errText: string): boolean {
+  if (status !== 400 && status !== 422) return false;
+  return /reasoning|effort|unsupported|invalid|unknown|unrecognized/i.test(errText);
+}
+
+export async function* streamChatCompletionsSse(opts: {
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  extraHeaders?: Record<string, string>;
+  maxTokens?: number;
+  imageDetail?: "low" | "high" | "auto";
+  req: PlanRequest;
+}): AsyncIterable<string> {
+  const { req } = opts;
+  const systemPrompt = buildOpenDiveSystemPrompt(req);
+  const userContent: Array<Record<string, unknown>> = [{ type: "text", text: req.prompt }];
+
+  if (req.snapshot.frameDataUrl && !req.snapshot.privacyBlocked) {
+    userContent.push({
+      type: "image_url",
+      image_url: {
+        url: req.snapshot.frameDataUrl,
+        detail: opts.imageDetail ?? (req.settings.modelSpeed === "Fastest" ? "low" : "auto")
+      }
+    });
+  }
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(opts.apiKey ? { Authorization: `Bearer ${opts.apiKey}` } : {}),
+    ...(opts.extraHeaders ?? {})
+  };
+
+  const endpoint = `${opts.baseUrl.replace(/\/$/, "")}/chat/completions`;
+  const efforts = buildEffortFallbacks(resolveReasoningEffort(opts.model, req.settings.modelSpeed));
+
+  let res: Response | null = null;
+  for (let i = 0; i < efforts.length; i++) {
+    const effort = efforts[i];
+    const body: Record<string, unknown> = {
+      model: opts.model,
+      stream: true,
+      temperature: 0.1,
+      max_tokens: opts.maxTokens ?? 512,
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userContent }
+      ]
+    };
+    if (effort) {
+      body.reasoning_effort = effort;
+    }
+
+    const attempt = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      signal: req.signal,
+      body: JSON.stringify(body)
+    });
+
+    if (attempt.ok && attempt.body) {
+      res = attempt;
+      break;
+    }
+
+    const errText = await attempt.text().catch(() => attempt.statusText);
+    if (i < efforts.length - 1 && isEffortParameterError(attempt.status, errText)) {
+      continue;
+    }
+    throw new Error(`${opts.name} HTTP ${attempt.status}: ${errText.slice(0, 240)}`);
+  }
+
+  if (!res || !res.body) {
+    throw new Error(`${opts.name} failed to open chat completions stream.`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let sseBuf = "";
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    sseBuf += decoder.decode(value, { stream: true });
+    const lines = sseBuf.split("\n");
+    sseBuf = lines.pop() ?? "";
+
+    for (const raw of lines) {
+      const trimmed = raw.trim();
+      if (!trimmed.startsWith("data:")) continue;
+      const payload = trimmed.slice(5).trim();
+      if (payload === "[DONE]") return;
+      try {
+        const parsed = JSON.parse(payload) as {
+          choices?: Array<{ delta?: { content?: string } }>;
+        };
+        const token = parsed.choices?.[0]?.delta?.content;
+        if (token) yield token;
+      } catch {
+        // Ignore malformed SSE keepalive frames
+      }
+    }
+  }
+}
+
+export class OpenAICompatProvider implements PlannerProvider {
+  readonly id: string;
+  readonly name: string;
+  private readonly cfg: OpenAICompatConfig;
+
+  constructor(cfg: OpenAICompatConfig) {
+    this.id = cfg.id;
+    this.name = cfg.name;
+    this.cfg = cfg;
+  }
+
+  async *streamPlan(req: PlanRequest): AsyncIterable<string> {
+    yield* streamChatCompletionsSse({
+      name: this.name,
+      baseUrl: this.cfg.baseUrl,
+      apiKey: this.cfg.apiKey,
+      model: this.cfg.model,
+      extraHeaders: this.cfg.extraHeaders,
+      maxTokens: 512,
+      req
+    });
+  }
+}

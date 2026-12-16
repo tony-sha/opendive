@@ -1,0 +1,41 @@
+{
+  "name": "opendive",
+  "version": "1.0.0",
+  "description": "OpenDive — Cross-platform real-time computer-use & Inkwash desktop agent (clean-room replication of OpenAI Skydive)",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "opendive": "./dist-server/server/cli.js"
+  },
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5178",
+    "dev:server": "tsx src/server/cli.ts serve --port 8765",
+    "start": "tsx src/server/cli.ts serve --port 8765 --static dist",
+    "build:ui": "vite build",
+    "build:server": "tsc -p tsconfig.server.json",
+    "build": "npm run build:ui && npm run build:server",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "mcp": "tsx src/mcp/server.ts",
+    "demo": "tsx src/server/cli.ts demo",
+    "mac:build": "bash native/macos/build-mac.sh",
+    "mac:start": "bash native/macos/start-mac.sh"
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "ws": "^8.18.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.30",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.6",
+    "@types/ws": "^8.18.1",
+    "@vitejs/plugin-react": "^4.5.0",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.2.4"
+  }
+}

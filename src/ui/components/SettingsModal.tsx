@@ -1,0 +1,852 @@
+// SettingsModal — Dynamic Multi-Subscription Model Catalog, Language Switch & OpenDive Settings
+
+import { Check, ChevronDown, ChevronRight, RefreshCw, Search, Sparkles, X } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import type { CursorSpeed, ExecutionMode, ModelSpeed, OpenDiveLanguage, OpenDiveSettings } from "../../core/types";
+import type {
+  ProviderCatalog,
+  ProviderDescriptor,
+  ProviderSourceGroup,
+  ProviderSourceId,
+  ProviderSourceStatus
+} from "../../providers/discovery";
+import { getUiCopy } from "../i18n";
+
+interface SettingsModalProps {
+  open: boolean;
+  settings: OpenDiveSettings;
+  providers: ProviderDescriptor[];
+  providerCatalog: ProviderCatalog | null;
+  refreshingProviders?: boolean;
+  onRefreshProviders: () => void;
+  onUpdate: (patch: Partial<OpenDiveSettings>) => void;
+  onClose: () => void;
+}
+
+const OVERLAY_COLORS = ["#38bdf8", "#a855f7", "#10b981", "#f43f5e", "#f59e0b", "#ec4899"];
+const SOURCE_ORDER: ProviderSourceId[] = ["chatgpt", "claude", "agy", "deepseek", "magpie"];
+
+function isHiddenLegacySpec(spec?: string): boolean {
+  return Boolean(spec && /^(?:demo|fake|ollama):/i.test(spec.trim()));
+}
+
+const STATUS_STYLE: Record<ProviderSourceStatus, { bg: string; border: string; text: string; dot: string }> = {
+  connected: {
+    bg: "rgba(16,185,129,0.12)",
+    border: "rgba(16,185,129,0.38)",
+    text: "#6ee7b7",
+    dot: "#10b981"
+  },
+  disabled: {
+    bg: "rgba(245,158,11,0.12)",
+    border: "rgba(245,158,11,0.38)",
+    text: "#fcd34d",
+    dot: "#f59e0b"
+  },
+  unconfigured: {
+    bg: "rgba(148,163,184,0.08)",
+    border: "rgba(148,163,184,0.22)",
+    text: "#94a3b8",
+    dot: "#64748b"
+  },
+  unavailable: {
+    bg: "rgba(244,63,94,0.12)",
+    border: "rgba(244,63,94,0.36)",
+    text: "#fda4af",
+    dot: "#f43f5e"
+  }
+};
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  open,
+  settings,
+  providers,
+  providerCatalog,
+  refreshingProviders = false,
+  onRefreshProviders,
+  onUpdate,
+  onClose
+}) => {
+  const [search, setSearch] = useState("");
+  const [selectedSource, setSelectedSource] = useState<ProviderSourceId | "all">("all");
+  const [customSpec, setCustomSpec] = useState("");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+
+  const copy = getUiCopy(settings.language);
+
+  const sources: ProviderSourceGroup[] = useMemo(() => {
+    if (providerCatalog && providerCatalog.sources.length > 0) {
+      return providerCatalog.sources;
+    }
+    const grouped = new Map<ProviderSourceId, ProviderDescriptor[]>(
+      SOURCE_ORDER.map((id) => [id, []])
+    );
+    for (const p of providers) {
+      if (isHiddenLegacySpec(p.spec)) continue;
+      const targetId = p.sourceId && grouped.has(p.sourceId) ? p.sourceId : "magpie";
+      grouped.get(targetId)!.push(p);
+    }
+    return SOURCE_ORDER.map((id) => {
+      const models = grouped.get(id) ?? [];
+      return {
+        id,
+        label: copy.sourceNames[id],
+        status: models.some((m) => m.configured) ? "connected" : "unconfigured",
+        statusDetail: "",
+        models
+      };
+    });
+  }, [providerCatalog, providers, copy.sourceNames]);
+
+  const filteredGroups = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return sources
+      .filter((g) => selectedSource === "all" || g.id === selectedSource)
+      .map((g) => {
+        const models = g.models.filter((m) => {
+          if (!q) return true;
+          return (
+            m.spec.toLowerCase().includes(q) ||
+            m.label.toLowerCase().includes(q) ||
+            (m.modelId ?? "").toLowerCase().includes(q) ||
+            (m.ownedBy ?? "").toLowerCase().includes(q) ||
+            g.label.toLowerCase().includes(q)
+          );
+        });
+        return { ...g, models };
+      })
+      .filter((g) => g.models.length > 0 || selectedSource === g.id);
+  }, [sources, selectedSource, search]);
+
+  if (!open) return null;
+
+  const totalModels = providerCatalog?.totalModels ?? providers.length;
+  const fetchedTimeLabel = providerCatalog?.fetchedAt
+    ? new Date(providerCatalog.fetchedAt).toLocaleTimeString()
+    : "--";
+
+  const isActiveSpec = (spec: string) => settings.provider === spec;
+
+  const activeSourceMeta =
+    selectedSource !== "all" ? sources.find((s) => s.id === selectedSource) : undefined;
+
+  const fallbackOptions: Array<{ spec: string; label: string }> = providers
+    .filter((p) => !isHiddenLegacySpec(p.spec))
+    .map((p) => ({
+      spec: p.spec,
+      label: `${p.label} ${p.configured ? "✓" : "(key needed)"}`
+    }));
+  const currentFallback = settings.fallbackProvider ?? "";
+  if (
+    currentFallback &&
+    !isHiddenLegacySpec(currentFallback) &&
+    !fallbackOptions.some((o) => o.spec === currentFallback)
+  ) {
+    fallbackOptions.unshift({
+      spec: currentFallback,
+      label: `${currentFallback} (Configured Fallback)`
+    });
+  }
+  const isZh = settings.language !== "en-US";
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+        {/* Header */}
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+          <div>
+            <h2 style={{ fontSize: 18, fontWeight: 700 }}>{copy.settingsTitle}</h2>
+            <p style={{ fontSize: 11.5, color: "#94a3b8", marginTop: 2 }}>{copy.settingsSubtitle}</p>
+          </div>
+          <button className="menubar-btn" onClick={onClose} aria-label="Close settings">
+            <X size={14} />
+          </button>
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          {/* Section 1: Language */}
+          <SectionCard title={copy.sectionLanguage}>
+            <Field label={copy.languageLabel} hint={copy.languageHint}>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                {(
+                  [
+                    { value: "zh-CN", label: copy.langZh },
+                    { value: "en-US", label: copy.langEn }
+                  ] as Array<{ value: OpenDiveLanguage; label: string }>
+                ).map((opt) => {
+                  const active = (settings.language ?? "zh-CN") === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => onUpdate({ language: opt.value })}
+                      style={{
+                        padding: "8px 10px",
+                        borderRadius: 9,
+                        border: active ? "1px solid #38bdf8" : "1px solid rgba(255,255,255,0.12)",
+                        background: active ? "rgba(56,189,248,0.2)" : "rgba(255,255,255,0.04)",
+                        color: active ? "#e0f2fe" : "#cbd5e1",
+                        fontSize: 12.5,
+                        fontWeight: 600,
+                        cursor: "pointer"
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </Field>
+          </SectionCard>
+
+          {/* Section 2: Dynamic Multi-Subscription Model Directory */}
+          <SectionCard title={copy.sectionModels}>
+            {/* Active model + Refresh row */}
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                <Sparkles size={13} color="#38bdf8" />
+                <span style={{ fontSize: 12, fontWeight: 600, color: "#cbd5e1" }}>
+                  {copy.activeModelLabel}:
+                </span>
+                <code
+                  style={{
+                    fontSize: 11.5,
+                    color: "#7dd3fc",
+                    background: "rgba(56,189,248,0.14)",
+                    padding: "2px 7px",
+                    borderRadius: 6,
+                    fontFamily: "var(--font-mono)",
+                    wordBreak: "break-all"
+                  }}
+                >
+                  {settings.provider}
+                </code>
+              </div>
+
+              <button
+                type="button"
+                className="menubar-btn active"
+                onClick={onRefreshProviders}
+                disabled={refreshingProviders}
+                style={{ opacity: refreshingProviders ? 0.7 : 1 }}
+              >
+                <RefreshCw size={12} className={refreshingProviders ? "spin-icon" : ""} />
+                {refreshingProviders ? copy.refreshingModels : copy.refreshModels}
+              </button>
+            </div>
+
+            {/* Meta summary & Search */}
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+              <div style={{ position: "relative", flex: 1, minWidth: 200 }}>
+                <Search
+                  size={13}
+                  color="#64748b"
+                  style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)" }}
+                />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={copy.searchModelsPlaceholder}
+                  style={{ ...selectStyle, paddingLeft: 30 }}
+                />
+              </div>
+              <div style={{ fontSize: 11, color: "#94a3b8", whiteSpace: "nowrap" }}>
+                {copy.fetchedAtPrefix} {fetchedTimeLabel} · <strong style={{ color: "#e2e8f0" }}>{totalModels}</strong>{" "}
+                {copy.totalModelsUnit}
+              </div>
+            </div>
+
+            {/* 5 Subscription / Source Status Strip */}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 8 }}>
+              {sources.map((src) => {
+                const st = STATUS_STYLE[src.status];
+                const isSelected = selectedSource === src.id;
+                const displayName = copy.sourceNames[src.id] ?? src.label;
+                return (
+                  <button
+                    key={src.id}
+                    type="button"
+                    title={src.statusDetail}
+                    onClick={() => setSelectedSource((prev) => (prev === src.id ? "all" : src.id))}
+                    style={{
+                      textAlign: "left",
+                      padding: "7px 9px",
+                      borderRadius: 9,
+                      border: isSelected ? "1px solid #38bdf8" : `1px solid ${st.border}`,
+                      background: isSelected ? "rgba(56,189,248,0.16)" : st.bg,
+                      cursor: "pointer",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 3
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                      <span style={{ fontSize: 11.5, fontWeight: 700, color: "#f1f5f9" }}>{displayName}</span>
+                      <span
+                        style={{
+                          fontSize: 10,
+                          color: st.text,
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 4,
+                          fontWeight: 600
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: 6,
+                            height: 6,
+                            borderRadius: "50%",
+                            background: st.dot
+                          }}
+                        />
+                        {copy.statusNames[src.status]}
+                      </span>
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 10,
+                        color: "#94a3b8",
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis"
+                      }}
+                    >
+                      {src.models.length} {copy.modelsCountUnit}
+                      {src.statusDetail ? ` · ${src.statusDetail}` : ""}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Active source banner when filtered */}
+            {activeSourceMeta && (
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  padding: "6px 10px",
+                  borderRadius: 8,
+                  background: "rgba(255,255,255,0.04)",
+                  fontSize: 11,
+                  color: "#cbd5e1"
+                }}
+              >
+                <span>{activeSourceMeta.statusDetail}</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedSource("all")}
+                  style={{
+                    background: "none",
+                    border: "none",
+                    color: "#38bdf8",
+                    cursor: "pointer",
+                    fontSize: 11,
+                    fontWeight: 600,
+                    whiteSpace: "nowrap"
+                  }}
+                >
+                  {copy.sourceFilterAll}
+                </button>
+              </div>
+            )}
+
+            {/* Grouped Quick <optgroup> Select */}
+            <select
+              aria-label="Grouped model selector"
+              value={settings.provider}
+              onChange={(e) => onUpdate({ provider: e.target.value })}
+              style={selectStyle}
+            >
+              {!filteredGroups.some((g) => g.models.some((m) => m.spec === settings.provider)) && (
+                <option value={settings.provider}>{settings.provider} ✓</option>
+              )}
+              {filteredGroups.map((group) => (
+                <optgroup
+                  key={group.id}
+                  label={`${copy.sourceNames[group.id] ?? group.label} (${copy.statusNames[group.status]} · ${group.models.length})`}
+                >
+                  {group.models.map((m) => (
+                    <option key={`${group.id}:${m.spec}`} value={m.spec}>
+                      {m.label} {m.configured ? "✓" : ""}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+
+            {/* Grouped Clickable Model Cards */}
+            <div
+              style={{
+                maxHeight: 210,
+                overflowY: "auto",
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
+                paddingRight: 2
+              }}
+            >
+              {filteredGroups.length === 0 || filteredGroups.every((g) => g.models.length === 0) ? (
+                <div style={{ fontSize: 11.5, color: "#64748b", padding: "10px 4px" }}>
+                  {activeSourceMeta?.statusDetail || copy.noMatchingModels}
+                </div>
+              ) : (
+                filteredGroups.map((group) =>
+                  group.models.length === 0 ? null : (
+                    <div key={group.id} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                      <div
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: 700,
+                          color: "#94a3b8",
+                          textTransform: "uppercase",
+                          letterSpacing: "0.03em",
+                          display: "flex",
+                          justifyContent: "space-between"
+                        }}
+                      >
+                        <span>{copy.sourceNames[group.id] ?? group.label}</span>
+                        <span>{group.models.length}</span>
+                      </div>
+                      {group.models.map((m) => {
+                        const active = isActiveSpec(m.spec);
+                        return (
+                          <button
+                            key={`${group.id}:${m.spec}`}
+                            type="button"
+                            onClick={() => onUpdate({ provider: m.spec })}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 8,
+                              padding: "6px 9px",
+                              borderRadius: 8,
+                              border: active
+                                ? "1px solid rgba(56,189,248,0.75)"
+                                : "1px solid rgba(255,255,255,0.08)",
+                              background: active ? "rgba(56,189,248,0.16)" : "rgba(255,255,255,0.03)",
+                              color: "#f8fafc",
+                              cursor: "pointer",
+                              textAlign: "left"
+                            }}
+                          >
+                            <div style={{ minWidth: 0 }}>
+                              <div
+                                style={{
+                                  fontSize: 12,
+                                  fontWeight: active ? 700 : 500,
+                                  whiteSpace: "nowrap",
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis"
+                                }}
+                              >
+                                {m.label}
+                              </div>
+                              <div
+                                style={{
+                                  fontSize: 10.5,
+                                  color: "#64748b",
+                                  fontFamily: "var(--font-mono)",
+                                  whiteSpace: "nowrap",
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis"
+                                }}
+                              >
+                                {m.spec}
+                                {m.contextWindow ? ` · ${Math.round(m.contextWindow / 1000)}K` : ""}
+                              </div>
+                            </div>
+                            {active && <Check size={14} color="#38bdf8" style={{ flexShrink: 0 }} />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )
+                )
+              )}
+            </div>
+
+            {/* Custom Spec Entry */}
+            <div style={{ display: "flex", gap: 6 }}>
+              <input
+                type="text"
+                value={customSpec}
+                onChange={(e) => setCustomSpec(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && customSpec.trim()) {
+                    e.preventDefault();
+                    onUpdate({ provider: customSpec.trim() });
+                    setCustomSpec("");
+                  }
+                }}
+                placeholder={copy.customSpecPlaceholder}
+                style={{ ...selectStyle, flex: 1, fontFamily: "var(--font-mono)", fontSize: 11.5 }}
+              />
+              <button
+                type="button"
+                className="menubar-btn active"
+                onClick={() => {
+                  if (!customSpec.trim()) return;
+                  onUpdate({ provider: customSpec.trim() });
+                  setCustomSpec("");
+                }}
+              >
+                {copy.applyCustomSpec}
+              </button>
+            </div>
+          </SectionCard>
+
+          {/* Section 3: Voice & Control */}
+          <SectionCard title={copy.sectionVoiceControl}>
+            <ToggleRow
+              label={copy.toggleContinuousVoice}
+              checked={Boolean(settings.continuousVoice)}
+              onChange={(v) => onUpdate({ continuousVoice: v })}
+            />
+
+            <Field label={copy.executionModeLabel} hint={copy.executionModeHint}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6 }}>
+                {(["drive", "guide", "background", "dry-run"] as ExecutionMode[]).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => onUpdate({ mode: m })}
+                    style={{
+                      padding: "7px 6px",
+                      borderRadius: 8,
+                      border: settings.mode === m ? "1px solid #38bdf8" : "1px solid rgba(255,255,255,0.12)",
+                      background: settings.mode === m ? "rgba(56,189,248,0.22)" : "rgba(255,255,255,0.05)",
+                      color: "#f8fafc",
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      cursor: "pointer"
+                    }}
+                  >
+                    {m.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+            </Field>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+              <Field label={copy.modelSpeedLabel} hint={copy.modelSpeedHint}>
+                <select
+                  value={settings.modelSpeed}
+                  onChange={(e) => onUpdate({ modelSpeed: e.target.value as ModelSpeed })}
+                  style={selectStyle}
+                >
+                  <option value="Default">Default</option>
+                  <option value="Fast">Fast</option>
+                  <option value="Fastest">Fastest (Up to 26×)</option>
+                </select>
+              </Field>
+
+              <Field label={copy.cursorSpeedLabel}>
+                <select
+                  value={settings.cursorSpeed}
+                  onChange={(e) => onUpdate({ cursorSpeed: e.target.value as CursorSpeed })}
+                  style={selectStyle}
+                >
+                  <option value="Slow">Slow</option>
+                  <option value="Default">Default</option>
+                  <option value="Fast">Fast</option>
+                  <option value="Instant">Instant</option>
+                </select>
+              </Field>
+            </div>
+          </SectionCard>
+
+          {/* Collapsible Section 4: Advanced Settings */}
+          <div
+            style={{
+              borderRadius: 12,
+              background: "rgba(255,255,255,0.03)",
+              border: "1px solid rgba(255,255,255,0.1)",
+              overflow: "hidden"
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setAdvancedOpen((v) => !v)}
+              style={{
+                width: "100%",
+                padding: "10px 12px",
+                background: "transparent",
+                border: "none",
+                color: "#cbd5e1",
+                fontSize: 12.5,
+                fontWeight: 600,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                cursor: "pointer"
+              }}
+            >
+              <span>{copy.advancedSettings}</span>
+              {advancedOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            </button>
+
+            {advancedOpen && (
+              <div style={{ padding: "0 12px 12px 12px", display: "flex", flexDirection: "column", gap: 12 }}>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                  <Field label={copy.apiKeyLabel} hint={copy.apiKeyHint}>
+                    <input
+                      type="password"
+                      value={settings.customApiKey ?? ""}
+                      onChange={(e) => onUpdate({ customApiKey: e.target.value || undefined })}
+                      placeholder={copy.apiKeyPlaceholder}
+                      style={selectStyle}
+                    />
+                  </Field>
+                  <Field label={copy.apiBaseLabel} hint={copy.apiBaseHint}>
+                    <input
+                      type="text"
+                      value={settings.customBaseUrl ?? ""}
+                      onChange={(e) => onUpdate({ customBaseUrl: e.target.value || undefined })}
+                      placeholder={copy.apiBasePlaceholder}
+                      style={selectStyle}
+                    />
+                  </Field>
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                  <Field label={`${copy.maxTurnsLabel}: ${settings.maxTurns ?? 8}`}>
+                    <input
+                      type="range"
+                      min={1}
+                      max={20}
+                      step={1}
+                      value={settings.maxTurns ?? 8}
+                      onChange={(e) => onUpdate({ maxTurns: Number(e.target.value) })}
+                      style={{ width: "100%" }}
+                    />
+                  </Field>
+
+                  <Field label={`${copy.maxFpsLabel}: ${settings.maxFps} FPS`}>
+                    <input
+                      type="range"
+                      min={5}
+                      max={30}
+                      step={5}
+                      value={settings.maxFps}
+                      onChange={(e) => onUpdate({ maxFps: Number(e.target.value) })}
+                      style={{ width: "100%" }}
+                    />
+                  </Field>
+                </div>
+
+                <Field label={copy.overlayColorLabel}>
+                  <div style={{ display: "flex", gap: 10 }}>
+                    {OVERLAY_COLORS.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => onUpdate({ overlayColor: c })}
+                        style={{
+                          width: 24,
+                          height: 24,
+                          borderRadius: "50%",
+                          background: c,
+                          border: settings.overlayColor === c ? "2px solid #fff" : "2px solid transparent",
+                          boxShadow: settings.overlayColor === c ? `0 0 10px ${c}` : "none",
+                          cursor: "pointer"
+                        }}
+                      />
+                    ))}
+                  </div>
+                </Field>
+
+                <ToggleRow
+                  label={copy.togglePrivacyShield}
+                  checked={settings.privacyShield}
+                  onChange={(v) => onUpdate({ privacyShield: v })}
+                />
+                <ToggleRow
+                  label={
+                    isZh
+                      ? "快慢双模型自动升级破局（autoEscalate）"
+                      : "Fast + Smart Dual-Model Auto Escalation"
+                  }
+                  hint={
+                    isZh
+                      ? "连续失败、画面停滞或空输出时，自动借调强模型破局"
+                      : "Escalate 1 turn to Smart Fallback when primary stalls, fails twice, or returns empty DSL"
+                  }
+                  checked={settings.autoEscalate ?? true}
+                  onChange={(v) => onUpdate({ autoEscalate: v })}
+                />
+                <Field
+                  label={isZh ? "强模型 Fallback（fallbackProvider）" : "Smart Fallback Model"}
+                  hint={
+                    isZh
+                      ? "卡顿破局时临时切换的强模型（需与主模型不同）"
+                      : "Used automatically when Auto-Escalate triggers (must differ from primary provider)"
+                  }
+                >
+                  <select
+                    value={currentFallback}
+                    disabled={!(settings.autoEscalate ?? true)}
+                    onChange={(e) => onUpdate({ fallbackProvider: e.target.value || undefined })}
+                    style={{
+                      ...selectStyle,
+                      opacity: (settings.autoEscalate ?? true) ? 1 : 0.55
+                    }}
+                  >
+                    <option value="">{isZh ? "未设置（自动或关闭）" : "None (Disabled)"}</option>
+                    {fallbackOptions.map((opt) => (
+                      <option key={opt.spec} value={opt.spec}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+
+                <ToggleRow
+                  label={copy.toggleAutoReview}
+                  checked={settings.autoReview}
+                  onChange={(v) => onUpdate({ autoReview: v })}
+                />
+                <ToggleRow
+                  label={
+                    isZh
+                      ? "Set-of-Mark #N 编号框标注（somEnabled）"
+                      : "Set-of-Mark #N Element Badges (somEnabled)"
+                  }
+                  hint={
+                    isZh
+                      ? "在可交互控件上绘制 #1/#2 编号框，大幅提升点击精准度"
+                      : "Overlay numbered grounding badges on interactive AX elements for higher click accuracy"
+                  }
+                  checked={settings.somEnabled ?? true}
+                  onChange={(v) => onUpdate({ somEnabled: v })}
+                />
+                <ToggleRow
+                  label={
+                    isZh
+                      ? "前景窗口智能裁剪放大（focusWindowCrop）"
+                      : "Focus Window Crop (focusWindowCrop)"
+                  }
+                  hint={
+                    isZh
+                      ? "聚焦裁剪当前前台窗口以提升小字识别与推理速度"
+                      : "Crop visual capture to the focused foreground window to speed up inference and reduce noise"
+                  }
+                  checked={settings.focusWindowCrop ?? true}
+                  onChange={(v) => onUpdate({ focusWindowCrop: v })}
+                />
+                <ToggleRow
+                  label={copy.toggleDrawCursor}
+                  checked={settings.drawCursorInVideo}
+                  onChange={(v) => onUpdate({ drawCursorInVideo: v })}
+                />
+                <ToggleRow
+                  label={copy.toggleSpeakReplies}
+                  checked={settings.speakReplies}
+                  onChange={(v) => onUpdate({ speakReplies: v })}
+                />
+                <ToggleRow
+                  label={copy.toggleShowCommands}
+                  checked={settings.showCommands}
+                  onChange={(v) => onUpdate({ showCommands: v })}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const selectStyle: React.CSSProperties = {
+  width: "100%",
+  padding: "8px 10px",
+  borderRadius: 9,
+  background: "rgba(2,6,23,0.75)",
+  border: "1px solid rgba(255,255,255,0.14)",
+  color: "#f8fafc",
+  fontSize: 12.5
+};
+
+const SectionCard: React.FC<{ title: string; children: React.ReactNode }> = ({
+  title,
+  children
+}) => (
+  <div
+    style={{
+      padding: 12,
+      borderRadius: 12,
+      background: "rgba(2, 6, 23, 0.52)",
+      border: "1px solid rgba(255,255,255,0.11)",
+      display: "flex",
+      flexDirection: "column",
+      gap: 10
+    }}
+  >
+    <div style={{ fontSize: 11.5, fontWeight: 700, color: "#7dd3fc", letterSpacing: "0.02em" }}>
+      {title}
+    </div>
+    {children}
+  </div>
+);
+
+const Field: React.FC<{ label: string; hint?: string; children: React.ReactNode }> = ({
+  label,
+  hint,
+  children
+}) => (
+  <div>
+    <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 5 }}>{label}</div>
+    {children}
+    {hint && <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 4 }}>{hint}</div>}
+  </div>
+);
+
+const SectionTitle: React.FC<{ title: string }> = ({ title }) => (
+  <div
+    style={{
+      fontSize: 11,
+      fontWeight: 700,
+      letterSpacing: "0.04em",
+      textTransform: "uppercase",
+      color: "#7dd3fc",
+      borderTop: "1px solid rgba(255,255,255,0.08)",
+      paddingTop: 10,
+      marginTop: 2
+    }}
+  >
+    {title}
+  </div>
+);
+
+const ToggleRow: React.FC<{
+  label: string;
+  hint?: string;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+}> = ({ label, hint, checked, onChange }) => (
+  <label
+    style={{
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 10,
+      padding: "8px 10px",
+      borderRadius: 10,
+      background: "rgba(255,255,255,0.04)",
+      fontSize: 12.5,
+      cursor: "pointer"
+    }}
+  >
+    <div>
+      <div>{label}</div>
+      {hint && <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 2 }}>{hint}</div>}
+    </div>
+    <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+  </label>
+);

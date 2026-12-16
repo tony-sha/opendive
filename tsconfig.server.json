@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "noEmit": false,
+    "outDir": "dist-server",
+    "rootDir": "src"
+  },
+  "include": [
+    "src/core/**/*",
+    "src/providers/**/*",
+    "src/adapters/**/*",
+    "src/server/**/*",
+    "src/mcp/**/*"
+  ]
+}
