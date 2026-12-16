@@ -13,6 +13,10 @@ import { makeSafeTempDirSync } from "../core/tmpdir.js";
 import type { SettingsSection, OpenDiveSettings } from "../core/types.js";
 
 export function buildSettingsSections(settings: OpenDiveSettings): SettingsSection[] {
+  const configuredVendors = Object.entries(settings.configuredProviderKeys ?? {})
+    .filter(([, enabled]) => Boolean(enabled))
+    .map(([vendor]) => vendor);
+
   return [
     {
       title: "Shortcuts",
@@ -85,6 +89,14 @@ export function buildSettingsSections(settings: OpenDiveSettings): SettingsSecti
           minimum: 5,
           maximum: 30,
           step: 5
+        },
+        {
+          id: "configuredProviderKeys",
+          label: "Configured Provider Keys",
+          kind: "info",
+          value: configuredVendors.length > 0 ? configuredVendors.join(", ") : "none",
+          enabled: true,
+          hint: "Configured API keys are persisted with 0600 permissions and never exposed over IPC/HTTP."
         }
       ]
     },
@@ -214,6 +226,23 @@ export class OpenDiveSettingsSocketServer {
     else if (id === "showCommands") patch.showCommands = value === "true";
     else if (id === "continuousVoice") patch.continuousVoice = value === "true";
     else if (id === "language" && (value === "zh-CN" || value === "en-US")) patch.language = value;
+    else if (id === "customBaseUrl") patch.customBaseUrl = value.trim() || undefined;
+    else if (
+      id === "providerKeys.openai" ||
+      id === "providerKeys.anthropic" ||
+      id === "providerKeys.gemini" ||
+      id === "providerKeys.deepseek" ||
+      id === "providerKeys.custom"
+    ) {
+      const vendor = id.slice("providerKeys.".length) as
+        | "openai"
+        | "anthropic"
+        | "gemini"
+        | "deepseek"
+        | "custom";
+      const trimmed = value.trim();
+      patch.providerKeys = { [vendor]: trimmed || (null as unknown as string) };
+    }
     this.session.updateSettings(patch);
   }
 
@@ -225,7 +254,7 @@ export class OpenDiveSettingsSocketServer {
       working: overlay.launcherState === "working",
       settingsReady: true,
       canReopen: true,
-      sections: buildSettingsSections(this.session.getSettings())
+      sections: buildSettingsSections(this.session.getPublicSettings())
     };
     socket.write(JSON.stringify(payload) + "\n");
   }

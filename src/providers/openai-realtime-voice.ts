@@ -41,8 +41,15 @@ export class OpenAIRealtimeVoiceBridge {
     this.active = true;
 
     const settings = this.session.getSettings();
-    const apiKey = settings.customApiKey || process.env.OPENAI_API_KEY || "";
-    const baseUrl = settings.customBaseUrl || process.env.OPENAI_BASE_URL || "https://api.openai.com/v1";
+    const apiKey =
+      settings.providerKeys?.openai ||
+      settings.customApiKey ||
+      process.env.OPENAI_API_KEY ||
+      "";
+    const baseUrl =
+      settings.providerKeys?.openai
+        ? process.env.OPENAI_BASE_URL || "https://api.openai.com/v1"
+        : settings.customBaseUrl || process.env.OPENAI_BASE_URL || "https://api.openai.com/v1";
     const realtimeModel = process.env.OPENAI_REALTIME_MODEL || "gpt-realtime";
 
     if (!apiKey) {

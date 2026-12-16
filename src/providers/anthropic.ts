@@ -1,5 +1,6 @@
 // Anthropic Claude Multimodal Streaming Vision Planner (Direct Fetch SSE, Zero SDK)
 
+import { formatProviderHttpError, joinUrlPath, proxyFetch } from "./http.js";
 import { buildOpenDiveSystemPrompt, type PlanRequest, type PlannerProvider } from "./types.js";
 
 export class AnthropicProvider implements PlannerProvider {
@@ -33,7 +34,7 @@ export class AnthropicProvider implements PlannerProvider {
     }
     content.push({ type: "text", text: req.prompt });
 
-    const res = await fetch(`${this.baseUrl}/messages`, {
+    const res = await proxyFetch(joinUrlPath(this.baseUrl, "/messages"), {
       method: "POST",
       signal: req.signal,
       headers: {
@@ -52,7 +53,7 @@ export class AnthropicProvider implements PlannerProvider {
 
     if (!res.ok || !res.body) {
       const errText = await res.text().catch(() => res.statusText);
-      throw new Error(`Anthropic HTTP ${res.status}: ${errText.slice(0, 200)}`);
+      throw formatProviderHttpError("Anthropic", this.model, res.status, errText);
     }
 
     const reader = res.body.getReader();

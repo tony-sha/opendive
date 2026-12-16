@@ -109,6 +109,22 @@ export interface SettingsSection {
   controls: SettingsControl[];
 }
 
+export interface ProviderKeys {
+  openai?: string;
+  anthropic?: string;
+  gemini?: string;
+  deepseek?: string;
+  custom?: string;
+}
+
+export interface ConfiguredProviderKeys {
+  openai?: boolean;
+  anthropic?: boolean;
+  gemini?: boolean;
+  deepseek?: boolean;
+  custom?: boolean;
+}
+
 export interface OpenDiveSettings {
   launcherShortcut: string;
   stopShortcut: string;
@@ -135,6 +151,8 @@ export interface OpenDiveSettings {
   focusWindowCrop?: boolean;
   customApiKey?: string;
   customBaseUrl?: string;
+  providerKeys?: ProviderKeys;
+  configuredProviderKeys?: ConfiguredProviderKeys;
 }
 
 export const DEFAULT_OPENDIVE_SETTINGS: OpenDiveSettings = {

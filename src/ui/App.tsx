@@ -313,7 +313,8 @@ export const App: React.FC = () => {
   }, [platform, settings.showCommands]);
 
   const handleUpdateSettings = (patch: Partial<OpenDiveSettings>) => {
-    setSettings((prev) => ({ ...prev, ...patch }));
+    const { providerKeys: _omitKeysInState, ...safePatch } = patch;
+    setSettings((prev) => ({ ...prev, ...safePatch }));
     if (patch.language) {
       saveLanguage(patch.language);
     }
@@ -325,7 +326,15 @@ export const App: React.FC = () => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(patch)
-      }).catch(() => {});
+      })
+        .then(async (res) => {
+          if (!res.ok) return;
+          const body = (await res.json()) as { settings?: OpenDiveSettings };
+          if (body.settings) {
+            setSettings((prev) => ({ ...body.settings!, customApiKey: prev.customApiKey }));
+          }
+        })
+        .catch(() => {});
     }
   };
 
@@ -395,7 +404,7 @@ export const App: React.FC = () => {
   const isMacPlatform = platform === "macos";
   const isWorking = overlay.launcherState === "working";
   const isPrivacyBlocked = Boolean(snapshot?.privacyBlocked);
-  const shortProviderLabel = settings.provider.replace(/^(?:magpie|openai):/, "");
+  const shortProviderLabel = settings.provider.replace(/^(?:magpie|openai|custom):/, "");
 
   return (
     <div className="opendive-studio">

@@ -2,6 +2,12 @@
 // Uses official model ID `gpt-6.1-terra` (1.05M context, vision + computer use)
 // Supports custom OPENAI_BASE_URL for corporate/gateway proxies.
 
+import {
+  formatProviderHttpError,
+  isVisionUnsupportedError,
+  joinUrlPath,
+  proxyFetch
+} from "./http.js";
 import { isEffortParameterError, streamChatCompletionsSse } from "./openai-compat.js";
 import {
   buildEffortFallbacks,
@@ -10,6 +16,25 @@ import {
   type PlanRequest,
   type PlannerProvider
 } from "./types.js";
+
+class ResponsesEndpointFallbackError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ResponsesEndpointFallbackError";
+  }
+}
+
+export function isResponsesEndpointUnsupportedError(status: number, errText: string): boolean {
+  if (status === 404 || status === 405 || status === 501) return true;
+  if (status !== 400) return false;
+  if (isVisionUnsupportedError(status, errText)) return false;
+  if (/reasoning|effort/i.test(errText) && !/responses|unknown\s*url|invalid\s*(?:path|url)|not\s*found/i.test(errText)) {
+    return false;
+  }
+  return /unknown\s*url|invalid\s*(?:path|url)|not\s*found|unsupported|does\s*not\s*exist|unrecognized\s*request\s*url|no\s*route|responses/i.test(
+    errText
+  );
+}
 
 export interface OpenAITerraConfig {
   id: string;
@@ -44,10 +69,12 @@ export class OpenAITerraProvider implements PlannerProvider {
         yield* this.streamViaResponsesApi(req);
         return;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        // If a third-party gateway doesn't implement /v1/responses (404/405/501), fall back seamlessly
-        if (!/HTTP (404|405|501)/.test(msg)) {
-          throw err;
+        if (!(err instanceof ResponsesEndpointFallbackError)) {
+          const msg = err instanceof Error ? err.message : String(err);
+          // If a third-party gateway doesn't implement /v1/responses (404/405/501 or 400 unsupported path), fall back seamlessly
+          if (!/HTTP (404|405|501)/.test(msg)) {
+            throw err;
+          }
         }
       }
     }
@@ -77,7 +104,7 @@ export class OpenAITerraProvider implements PlannerProvider {
       });
     }
 
-    const endpoint = `${this.cfg.baseUrl.replace(/\/$/, "")}/responses`;
+    const endpoint = joinUrlPath(this.cfg.baseUrl, "/responses");
     const efforts = buildEffortFallbacks(
       resolveReasoningEffort(this.cfg.model, req.settings.modelSpeed) ?? "low"
     );
@@ -101,7 +128,7 @@ export class OpenAITerraProvider implements PlannerProvider {
         body.reasoning = { effort };
       }
 
-      const attempt = await fetch(endpoint, {
+      const attempt = await proxyFetch(endpoint, {
         method: "POST",
         signal: req.signal,
         headers: {
@@ -117,10 +144,18 @@ export class OpenAITerraProvider implements PlannerProvider {
       }
 
       const errText = await attempt.text().catch(() => attempt.statusText);
+      if (isVisionUnsupportedError(attempt.status, errText)) {
+        throw formatProviderHttpError("OpenAI Responses API", this.cfg.model, attempt.status, errText);
+      }
+      if (isResponsesEndpointUnsupportedError(attempt.status, errText)) {
+        throw new ResponsesEndpointFallbackError(
+          `OpenAI Responses API HTTP ${attempt.status}: ${errText.slice(0, 240)}`
+        );
+      }
       if (i < efforts.length - 1 && isEffortParameterError(attempt.status, errText)) {
         continue;
       }
-      throw new Error(`OpenAI Responses API HTTP ${attempt.status}: ${errText.slice(0, 240)}`);
+      throw formatProviderHttpError("OpenAI Responses API", this.cfg.model, attempt.status, errText);
     }
 
     if (!res || !res.body) {

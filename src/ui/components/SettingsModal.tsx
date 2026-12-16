@@ -1,8 +1,15 @@
 // SettingsModal — Dynamic Multi-Subscription Model Catalog, Language Switch & OpenDive Settings
 
-import { Check, ChevronDown, ChevronRight, RefreshCw, Search, Sparkles, X } from "lucide-react";
-import React, { useMemo, useState } from "react";
-import type { CursorSpeed, ExecutionMode, ModelSpeed, OpenDiveLanguage, OpenDiveSettings } from "../../core/types";
+import { Check, ChevronDown, ChevronRight, KeyRound, RefreshCw, Search, Sparkles, X } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import type {
+  CursorSpeed,
+  ExecutionMode,
+  ModelSpeed,
+  OpenDiveLanguage,
+  OpenDiveSettings,
+  ProviderKeys
+} from "../../core/types";
 import type {
   ProviderCatalog,
   ProviderDescriptor,
@@ -24,7 +31,15 @@ interface SettingsModalProps {
 }
 
 const OVERLAY_COLORS = ["#38bdf8", "#a855f7", "#10b981", "#f43f5e", "#f59e0b", "#ec4899"];
-const SOURCE_ORDER: ProviderSourceId[] = ["chatgpt", "claude", "agy", "deepseek", "magpie"];
+const SOURCE_ORDER: ProviderSourceId[] = ["chatgpt", "claude", "agy", "deepseek", "magpie", "custom"];
+
+type KeyVendor = keyof ProviderKeys;
+const KEY_VENDORS: Array<{ id: KeyVendor; labelZh: string; labelEn: string }> = [
+  { id: "openai", labelZh: "OpenAI API Key", labelEn: "OpenAI API Key" },
+  { id: "anthropic", labelZh: "Anthropic API Key", labelEn: "Anthropic API Key" },
+  { id: "gemini", labelZh: "Gemini API Key", labelEn: "Gemini API Key" },
+  { id: "deepseek", labelZh: "DeepSeek API Key", labelEn: "DeepSeek API Key" }
+];
 
 function isHiddenLegacySpec(spec?: string): boolean {
   return Boolean(spec && /^(?:demo|fake|ollama):/i.test(spec.trim()));
@@ -70,7 +85,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [search, setSearch] = useState("");
   const [selectedSource, setSelectedSource] = useState<ProviderSourceId | "all">("all");
   const [customSpec, setCustomSpec] = useState("");
+  const [showTextOnly, setShowTextOnly] = useState(false);
+  const [apiKeysOpen, setApiKeysOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [keyDrafts, setKeyDrafts] = useState<Partial<Record<KeyVendor, string>>>({});
+  const [baseUrlDraft, setBaseUrlDraft] = useState(settings.customBaseUrl ?? "");
+  const [keysNotice, setKeysNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setBaseUrlDraft(settings.customBaseUrl ?? "");
+  }, [settings.customBaseUrl, open]);
 
   const copy = getUiCopy(settings.language);
 
@@ -86,24 +110,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const targetId = p.sourceId && grouped.has(p.sourceId) ? p.sourceId : "magpie";
       grouped.get(targetId)!.push(p);
     }
-    return SOURCE_ORDER.map((id) => {
-      const models = grouped.get(id) ?? [];
-      return {
-        id,
-        label: copy.sourceNames[id],
-        status: models.some((m) => m.configured) ? "connected" : "unconfigured",
-        statusDetail: "",
-        models
-      };
-    });
+    return SOURCE_ORDER.filter((id) => id !== "custom" || (grouped.get(id)?.length ?? 0) > 0).map(
+      (id) => {
+        const models = grouped.get(id) ?? [];
+        return {
+          id,
+          label: copy.sourceNames[id],
+          status: models.some((m) => m.configured) ? "connected" : "unconfigured",
+          statusDetail: "",
+          models
+        };
+      }
+    );
   }, [providerCatalog, providers, copy.sourceNames]);
 
-  const filteredGroups = useMemo(() => {
+  const { filteredGroups, hiddenTextOnlyCount } = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return sources
+    const hiddenSpecs = new Set<string>();
+    const groups = sources
       .filter((g) => selectedSource === "all" || g.id === selectedSource)
       .map((g) => {
         const models = g.models.filter((m) => {
+          const isTextOnly = m.supportsVision === false;
+          if (!q && !showTextOnly && isTextOnly && m.spec !== settings.provider) {
+            hiddenSpecs.add(m.spec);
+            return false;
+          }
           if (!q) return true;
           return (
             m.spec.toLowerCase().includes(q) ||
@@ -116,7 +148,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         return { ...g, models };
       })
       .filter((g) => g.models.length > 0 || selectedSource === g.id);
-  }, [sources, selectedSource, search]);
+    return { filteredGroups: groups, hiddenTextOnlyCount: hiddenSpecs.size };
+  }, [sources, selectedSource, search, showTextOnly, settings.provider]);
 
   if (!open) return null;
 
@@ -130,13 +163,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const activeSourceMeta =
     selectedSource !== "all" ? sources.find((s) => s.id === selectedSource) : undefined;
 
+  const currentFallback = settings.fallbackProvider ?? "";
   const fallbackOptions: Array<{ spec: string; label: string }> = providers
-    .filter((p) => !isHiddenLegacySpec(p.spec))
+    .filter(
+      (p) =>
+        !isHiddenLegacySpec(p.spec) &&
+        (p.supportsVision !== false || p.spec === currentFallback)
+    )
     .map((p) => ({
       spec: p.spec,
-      label: `${p.label} ${p.configured ? "✓" : "(key needed)"}`
+      label: `${p.label}${p.supportsVision === false ? ` [${copy.textOnlyBadge}]` : ""} ${p.configured ? "✓" : "(key needed)"}`
     }));
-  const currentFallback = settings.fallbackProvider ?? "";
   if (
     currentFallback &&
     !isHiddenLegacySpec(currentFallback) &&
@@ -148,6 +185,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     });
   }
   const isZh = settings.language !== "en-US";
+  const configuredKeys = settings.configuredProviderKeys ?? {};
+
+  const handleSaveApiKeys = () => {
+    const patchKeys: Record<string, string> = {};
+    for (const k of ["openai", "anthropic", "gemini", "deepseek", "custom"] as KeyVendor[]) {
+      const val = keyDrafts[k]?.trim();
+      if (val) {
+        patchKeys[k] = val;
+      }
+    }
+    const patch: Partial<OpenDiveSettings> = {
+      customBaseUrl: baseUrlDraft.trim()
+    };
+    if (Object.keys(patchKeys).length > 0) {
+      patch.providerKeys = patchKeys;
+    }
+    onUpdate(patch);
+    setKeyDrafts({});
+    setKeysNotice(copy.keysSavedNotice);
+    setTimeout(() => setKeysNotice(null), 3200);
+    setTimeout(() => onRefreshProviders(), 180);
+  };
+
+  const handleClearVendorKey = (vendor: KeyVendor) => {
+    const patch: Partial<OpenDiveSettings> = {
+      providerKeys: { [vendor]: null as unknown as string }
+    };
+    if (vendor === "custom") {
+      patch.customApiKey = "";
+    }
+    onUpdate(patch);
+    setKeyDrafts((prev) => ({ ...prev, [vendor]: "" }));
+    setTimeout(() => onRefreshProviders(), 180);
+  };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -321,8 +392,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               })}
             </div>
 
-            {/* Active source banner when filtered */}
-            {activeSourceMeta && (
+            {/* Active source banner / text-only toggle */}
+            {(activeSourceMeta || hiddenTextOnlyCount > 0 || showTextOnly) && (
               <div
                 style={{
                   display: "flex",
@@ -333,25 +404,51 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   borderRadius: 8,
                   background: "rgba(255,255,255,0.04)",
                   fontSize: 11,
-                  color: "#cbd5e1"
+                  color: "#cbd5e1",
+                  flexWrap: "wrap"
                 }}
               >
-                <span>{activeSourceMeta.statusDetail}</span>
-                <button
-                  type="button"
-                  onClick={() => setSelectedSource("all")}
-                  style={{
-                    background: "none",
-                    border: "none",
-                    color: "#38bdf8",
-                    cursor: "pointer",
-                    fontSize: 11,
-                    fontWeight: 600,
-                    whiteSpace: "nowrap"
-                  }}
-                >
-                  {copy.sourceFilterAll}
-                </button>
+                <span>
+                  {activeSourceMeta
+                    ? activeSourceMeta.statusDetail
+                    : `${hiddenTextOnlyCount} ${copy.textOnlyHiddenHint}`}
+                </span>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  {(hiddenTextOnlyCount > 0 || showTextOnly) && (
+                    <button
+                      type="button"
+                      onClick={() => setShowTextOnly((v) => !v)}
+                      style={{
+                        background: "none",
+                        border: "none",
+                        color: showTextOnly ? "#fcd34d" : "#94a3b8",
+                        cursor: "pointer",
+                        fontSize: 11,
+                        fontWeight: 600,
+                        whiteSpace: "nowrap"
+                      }}
+                    >
+                      {showTextOnly ? copy.hideTextOnlyLabel : copy.showTextOnlyLabel}
+                    </button>
+                  )}
+                  {activeSourceMeta && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSource("all")}
+                      style={{
+                        background: "none",
+                        border: "none",
+                        color: "#38bdf8",
+                        cursor: "pointer",
+                        fontSize: 11,
+                        fontWeight: 600,
+                        whiteSpace: "nowrap"
+                      }}
+                    >
+                      {copy.sourceFilterAll}
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -372,7 +469,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 >
                   {group.models.map((m) => (
                     <option key={`${group.id}:${m.spec}`} value={m.spec}>
-                      {m.label} {m.configured ? "✓" : ""}
+                      {m.label}
+                      {m.supportsVision === false ? ` [${copy.textOnlyBadge}]` : ""}
+                      {m.configured ? " ✓" : ""}
                     </option>
                   ))}
                 </optgroup>
@@ -414,6 +513,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                       {group.models.map((m) => {
                         const active = isActiveSpec(m.spec);
+                        const noVision = m.supportsVision === false;
                         return (
                           <button
                             key={`${group.id}:${m.spec}`}
@@ -432,20 +532,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               background: active ? "rgba(56,189,248,0.16)" : "rgba(255,255,255,0.03)",
                               color: "#f8fafc",
                               cursor: "pointer",
-                              textAlign: "left"
+                              textAlign: "left",
+                              opacity: noVision ? 0.78 : 1
                             }}
                           >
-                            <div style={{ minWidth: 0 }}>
+                            <div style={{ minWidth: 0, flex: 1 }}>
                               <div
                                 style={{
                                   fontSize: 12,
                                   fontWeight: active ? 700 : 500,
-                                  whiteSpace: "nowrap",
-                                  overflow: "hidden",
-                                  textOverflow: "ellipsis"
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: 6,
+                                  minWidth: 0
                                 }}
                               >
-                                {m.label}
+                                <span
+                                  style={{
+                                    whiteSpace: "nowrap",
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis"
+                                  }}
+                                >
+                                  {m.label}
+                                </span>
+                                {noVision && (
+                                  <span
+                                    style={{
+                                      fontSize: 9.5,
+                                      fontWeight: 600,
+                                      padding: "1px 5px",
+                                      borderRadius: 4,
+                                      background: "rgba(245,158,11,0.16)",
+                                      border: "1px solid rgba(245,158,11,0.35)",
+                                      color: "#fcd34d",
+                                      flexShrink: 0
+                                    }}
+                                  >
+                                    {copy.textOnlyBadge}
+                                  </span>
+                                )}
                               </div>
                               <div
                                 style={{
@@ -468,6 +594,170 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   )
                 )
+              )}
+            </div>
+
+            {/* Collapsible Multi-Vendor API Keys & Custom Gateway Panel */}
+            <div
+              style={{
+                borderRadius: 10,
+                background: "rgba(255,255,255,0.025)",
+                border: "1px solid rgba(255,255,255,0.1)",
+                overflow: "hidden"
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setApiKeysOpen((v) => !v)}
+                style={{
+                  width: "100%",
+                  padding: "8px 10px",
+                  background: "transparent",
+                  border: "none",
+                  color: "#e2e8f0",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  cursor: "pointer"
+                }}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <KeyRound size={13} color="#38bdf8" />
+                  {copy.apiKeysToggleLabel}
+                </span>
+                {apiKeysOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              </button>
+
+              {apiKeysOpen && (
+                <div style={{ padding: "2px 10px 10px 10px", display: "flex", flexDirection: "column", gap: 10 }}>
+                  <div style={{ fontSize: 11, color: "#94a3b8" }}>{copy.apiKeysHint}</div>
+
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                    {KEY_VENDORS.map((v) => {
+                      const isSet = Boolean(configuredKeys[v.id]);
+                      return (
+                        <div key={v.id} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                            <span style={{ fontSize: 11.5, fontWeight: 600, color: "#cbd5e1" }}>
+                              {isZh ? v.labelZh : v.labelEn}
+                            </span>
+                            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                              <span
+                                style={{
+                                  fontSize: 10,
+                                  fontWeight: 600,
+                                  padding: "1px 6px",
+                                  borderRadius: 999,
+                                  background: isSet ? "rgba(16,185,129,0.16)" : "rgba(148,163,184,0.12)",
+                                  color: isSet ? "#6ee7b7" : "#94a3b8"
+                                }}
+                              >
+                                {isSet ? copy.keyConfiguredBadge : copy.keyNotConfiguredBadge}
+                              </span>
+                              {isSet && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleClearVendorKey(v.id)}
+                                  style={{
+                                    background: "none",
+                                    border: "none",
+                                    color: "#fda4af",
+                                    fontSize: 10,
+                                    cursor: "pointer",
+                                    padding: 0
+                                  }}
+                                >
+                                  {copy.clearKeyBtn}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <input
+                            type="password"
+                            autoComplete="off"
+                            value={keyDrafts[v.id] ?? ""}
+                            onChange={(e) => setKeyDrafts((prev) => ({ ...prev, [v.id]: e.target.value }))}
+                            placeholder={isSet ? copy.keyInputPlaceholder : "sk-..."}
+                            style={{ ...selectStyle, fontSize: 11.5, padding: "6px 8px" }}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                    <Field label={copy.apiBaseLabel} hint={copy.apiBaseHint}>
+                      <input
+                        type="text"
+                        value={baseUrlDraft}
+                        onChange={(e) => setBaseUrlDraft(e.target.value)}
+                        placeholder={copy.apiBasePlaceholder}
+                        style={{ ...selectStyle, fontSize: 11.5, padding: "6px 8px" }}
+                      />
+                    </Field>
+
+                    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: "#cbd5e1" }}>
+                          {copy.customGatewayKeyLabel}
+                        </span>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                          <span
+                            style={{
+                              fontSize: 10,
+                              fontWeight: 600,
+                              padding: "1px 6px",
+                              borderRadius: 999,
+                              background: configuredKeys.custom
+                                ? "rgba(16,185,129,0.16)"
+                                : "rgba(148,163,184,0.12)",
+                              color: configuredKeys.custom ? "#6ee7b7" : "#94a3b8"
+                            }}
+                          >
+                            {configuredKeys.custom ? copy.keyConfiguredBadge : copy.keyNotConfiguredBadge}
+                          </span>
+                          {configuredKeys.custom && (
+                            <button
+                              type="button"
+                              onClick={() => handleClearVendorKey("custom")}
+                              style={{
+                                background: "none",
+                                border: "none",
+                                color: "#fda4af",
+                                fontSize: 10,
+                                cursor: "pointer",
+                                padding: 0
+                              }}
+                            >
+                              {copy.clearKeyBtn}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        value={keyDrafts.custom ?? ""}
+                        onChange={(e) => setKeyDrafts((prev) => ({ ...prev, custom: e.target.value }))}
+                        placeholder={copy.apiKeyPlaceholder}
+                        style={{ ...selectStyle, fontSize: 11.5, padding: "6px 8px" }}
+                      />
+                    </div>
+                  </div>
+
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <span style={{ fontSize: 11, color: "#6ee7b7" }}>{keysNotice ?? ""}</span>
+                    <button
+                      type="button"
+                      className="menubar-btn active"
+                      onClick={handleSaveApiKeys}
+                    >
+                      {copy.saveKeysAndRefresh}
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
 
@@ -593,27 +883,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {advancedOpen && (
               <div style={{ padding: "0 12px 12px 12px", display: "flex", flexDirection: "column", gap: 12 }}>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-                  <Field label={copy.apiKeyLabel} hint={copy.apiKeyHint}>
-                    <input
-                      type="password"
-                      value={settings.customApiKey ?? ""}
-                      onChange={(e) => onUpdate({ customApiKey: e.target.value || undefined })}
-                      placeholder={copy.apiKeyPlaceholder}
-                      style={selectStyle}
-                    />
-                  </Field>
-                  <Field label={copy.apiBaseLabel} hint={copy.apiBaseHint}>
-                    <input
-                      type="text"
-                      value={settings.customBaseUrl ?? ""}
-                      onChange={(e) => onUpdate({ customBaseUrl: e.target.value || undefined })}
-                      placeholder={copy.apiBasePlaceholder}
-                      style={selectStyle}
-                    />
-                  </Field>
-                </div>
-
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
                   <Field label={`${copy.maxTurnsLabel}: ${settings.maxTurns ?? 8}`}>
                     <input

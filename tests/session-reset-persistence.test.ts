@@ -276,4 +276,103 @@ describe("Settings Persistence, Session Reset, Language Sync & Continuous Voice 
     expect(srv.session.getStore().listMacros()).toHaveLength(1);
     expect(srv.session.getStore().listMacros()[0].name).toBe("Legacy Macro");
   });
+
+  it("persists providerKeys with 0600 file permissions, never exposes plaintext via HTTP/WS, and avoids blank overwrites", async () => {
+    const dir = makeSafeTempDirSync("opendive-keys-0600-");
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, ".opendive-state.json");
+
+    srv = await startOpenDiveServer({
+      port: 0,
+      platform: "sandbox",
+      persistPath: dbPath,
+      enableSettingsSocket: false
+    });
+
+    // Save vendor keys
+    const saveRes = await fetch(`${srv.url}/api/settings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        providerKeys: {
+          openai: "sk-openai-persisted-secret",
+          anthropic: "sk-ant-persisted-secret"
+        }
+      })
+    });
+    expect(saveRes.ok).toBe(true);
+    const saveJson = (await saveRes.json()) as {
+      settings: Record<string, unknown>;
+    };
+    expect(saveJson.settings.providerKeys).toBeUndefined();
+    expect(saveJson.settings.configuredProviderKeys).toEqual({
+      openai: true,
+      anthropic: true,
+      gemini: false,
+      deepseek: false,
+      custom: false
+    });
+
+    // Verify 0600 file mode on disk
+    const stat = fs.statSync(dbPath);
+    expect(stat.mode & 0o777).toBe(0o600);
+
+    // Blank / masked updates must NOT overwrite existing keys
+    await fetch(`${srv.url}/api/settings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        providerKeys: {
+          openai: "",
+          anthropic: "••••••",
+          deepseek: "sk-ds-persisted-secret"
+        }
+      })
+    });
+    expect(srv.session.getSettings().providerKeys).toEqual({
+      openai: "sk-openai-persisted-secret",
+      anthropic: "sk-ant-persisted-secret",
+      deepseek: "sk-ds-persisted-secret"
+    });
+
+    // /api/providers & /api/state must never leak plaintext keys
+    const [providersRes, stateRes] = await Promise.all([
+      fetch(`${srv.url}/api/providers`),
+      fetch(`${srv.url}/api/state`)
+    ]);
+    const providersText = await providersRes.text();
+    const stateText = await stateRes.text();
+    for (const secret of [
+      "sk-openai-persisted-secret",
+      "sk-ant-persisted-secret",
+      "sk-ds-persisted-secret"
+    ]) {
+      expect(providersText).not.toContain(secret);
+      expect(stateText).not.toContain(secret);
+    }
+
+    await srv.close();
+    srv = null;
+
+    // Reload from disk and verify keys survive restart
+    srv = await startOpenDiveServer({
+      port: 0,
+      platform: "sandbox",
+      persistPath: dbPath,
+      enableSettingsSocket: false
+    });
+    expect(srv.session.getSettings().providerKeys).toEqual({
+      openai: "sk-openai-persisted-secret",
+      anthropic: "sk-ant-persisted-secret",
+      deepseek: "sk-ds-persisted-secret"
+    });
+    expect(srv.session.getPublicSettings().providerKeys).toBeUndefined();
+    expect(srv.session.getPublicSettings().configuredProviderKeys).toEqual({
+      openai: true,
+      anthropic: true,
+      gemini: false,
+      deepseek: true,
+      custom: false
+    });
+  }, 15_000);
 });
