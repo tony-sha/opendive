@@ -13,7 +13,7 @@
   </p>
 
   <p>
-    <strong><a href="https://github.com/tony-sha/opendive/releases/latest">下载 OpenDive-v0.1.0-arm64.dmg（GitHub Releases）</a></strong>
+    <strong><a href="https://github.com/tony-sha/opendive/releases/latest">下载最新版 macOS .dmg（GitHub Releases）</a></strong>
     &nbsp;·&nbsp;
     <a href="#安装方式">安装方式</a>
     &nbsp;·&nbsp;
@@ -64,7 +64,7 @@
 
 ### 方式一：直接下载 `.dmg`（推荐，无需 Xcode 和 Node.js）
 
-1. 前往 **[GitHub Releases](https://github.com/tony-sha/opendive/releases/latest)** 下载 **`OpenDive-v0.1.0-arm64.dmg`**（支持 Apple Silicon `arm64`，macOS 14+）。
+1. 前往 **[GitHub Releases](https://github.com/tony-sha/opendive/releases/latest)** 下载最新版 **`OpenDive-v*-arm64.dmg`**（支持 Apple Silicon `arm64`，macOS 14+）。
 2. 双击打开 `.dmg`，将 **`OpenDive.app`** 拖入 **`Applications`（应用程序）** 文件夹。
 3. **首次打开 Gatekeeper 放行说明（重要）**：
    > **提示：** 当前版本使用本地开发证书签名，尚未经过 Apple 公证（Notarization）。从浏览器下载后首次打开时，macOS Gatekeeper 可能会拦截并提示「无法验证开发者」或「已损坏」。
@@ -90,7 +90,7 @@ npm install
 npm run build
 npm test
 
-# 打包全自包含 OpenDive.app 与 native/macos/build/OpenDive-v0.1.0-arm64.dmg
+# 打包全自包含 OpenDive.app 与 native/macos/build/OpenDive-v<version>-arm64.dmg
 # 加上 OPENDIVE_INSTALL_APP=1 可同时自动安装到 /Applications/OpenDive.app
 OPENDIVE_INSTALL_APP=1 npm run mac:dmg
 ```

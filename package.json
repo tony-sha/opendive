@@ -1,6 +1,6 @@
 {
   "name": "opendive",
-  "version": "1.0.0",
+  "version": "0.1.1",
   "description": "OpenDive — Cross-platform real-time computer-use & Inkwash desktop agent (clean-room replication of OpenAI Skydive)",
   "private": true,
   "type": "module",
