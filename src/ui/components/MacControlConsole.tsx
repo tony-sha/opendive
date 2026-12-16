@@ -17,6 +17,7 @@ import {
   ShieldCheck,
   Volume2,
   VolumeX,
+  Wrench,
   Zap
 } from "lucide-react";
 import React, { useMemo, useState } from "react";
@@ -35,10 +36,11 @@ import { getUiCopy, UI_TEXT, type UILanguage } from "../i18n";
 import { BenchmarkPanel } from "./BenchmarkPanel";
 import { GuardrailsPanel } from "./GuardrailsPanel";
 import { HistoryPanel } from "./HistoryPanel";
-import { MacrosPanel } from "./MacrosPanel";
+import { MacrosPanel, type RecorderStatusState } from "./MacrosPanel";
 import { PermissionsPanel } from "./PermissionsPanel";
+import { PlaybooksAndToolsPanel } from "./PlaybooksAndToolsPanel";
 
-export type ConsoleTabKey = "overview" | "history" | "macros" | "guardrails" | "stats";
+export type ConsoleTabKey = "overview" | "history" | "macros" | "tools" | "guardrails" | "stats";
 
 interface MacControlConsoleProps {
   lang: UILanguage;
@@ -47,6 +49,7 @@ interface MacControlConsoleProps {
   providers: ProviderDescriptor[];
   tasks: OpenDiveTask[];
   macros: OpenDiveMacro[];
+  recorderState?: RecorderStatusState | null;
   history: HistoryEntry[];
   historyRefreshSignal?: number;
   telemetry: TelemetrySummary | null;
@@ -71,6 +74,7 @@ export const MacControlConsole: React.FC<MacControlConsoleProps> = ({
   providers,
   tasks,
   macros,
+  recorderState,
   history: _history,
   historyRefreshSignal = 0,
   telemetry,
@@ -137,6 +141,7 @@ export const MacControlConsole: React.FC<MacControlConsoleProps> = ({
       icon: <Zap size={13} />,
       badge: macros.length > 0 ? macros.length : undefined
     },
+    { key: "tools", label: t.consoleTabTools, icon: <Wrench size={13} /> },
     { key: "guardrails", label: t.consoleTabGuardrails, icon: <ShieldCheck size={13} /> },
     { key: "stats", label: t.consoleTabStats, icon: <BarChart3 size={13} /> }
   ];
@@ -429,6 +434,14 @@ export const MacControlConsole: React.FC<MacControlConsoleProps> = ({
                   <button
                     type="button"
                     className="overview-quick-link"
+                    onClick={() => setActiveTab("tools")}
+                  >
+                    <Wrench size={13} color="#38bdf8" />
+                    <span>{t.overviewOpenTools}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="overview-quick-link"
                     onClick={() => setActiveTab("guardrails")}
                   >
                     <ShieldCheck size={13} color="#10b981" />
@@ -473,15 +486,19 @@ export const MacControlConsole: React.FC<MacControlConsoleProps> = ({
               lang={lang}
               macros={macros}
               tasks={tasks}
+              recorderState={recorderState}
               onRefresh={onRefreshMacros}
             />
           </section>
         )}
 
-        {/* Tab 4: Guardrails (Sensitive Confirmation + Privacy Blocked Apps) */}
+        {/* Tab 4: Playbooks & External Tools (CDP + Playbooks + MCP) */}
+        {activeTab === "tools" && <PlaybooksAndToolsPanel lang={lang} />}
+
+        {/* Tab 5: Guardrails (Sensitive Confirmation + Privacy Blocked Apps) */}
         {activeTab === "guardrails" && <GuardrailsPanel lang={lang} />}
 
-        {/* Tab 5: Model Benchmark Stats */}
+        {/* Tab 6: Model Benchmark Stats */}
         {activeTab === "stats" && (
           <BenchmarkPanel lang={lang} refreshSignal={historyRefreshSignal} />
         )}

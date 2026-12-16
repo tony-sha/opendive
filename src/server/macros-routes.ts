@@ -30,6 +30,7 @@ import {
 import { loadAppGuardrails, type AppGuardrailsConfig } from "../core/app-guardrails.js";
 import { evaluateBrowserBridgeGuardrail } from "../core/hybrid-executor.js";
 import { MacroScheduler } from "../core/macro-scheduler.js";
+import { renderParameterizedMacro, type MacroParamDefinition } from "../core/macro-recorder.js";
 import {
   matchSlashMacros,
   normalizeMacroHotkey,
@@ -160,6 +161,8 @@ function updateMacroMeta(
   }
   flushStoreMeta(store);
 }
+
+export const upsertMacroMetadata = updateMacroMeta;
 
 /**
  * Returns (creating if needed) the session-scoped MacroScheduler instance.
@@ -788,11 +791,56 @@ export async function handleMacrosRoute(
   const runMatch = pathname.match(/^\/api\/macros\/([^/]+)\/run$/);
   if (runMatch && method === "POST") {
     const macroId = decodeURIComponent(runMatch[1]);
-    if (!store.getMacro(macroId)) {
+    const existing = store.getMacro(macroId);
+    if (!existing) {
       sendJson(res, 404, { error: `Macro not found: ${macroId}` });
       return true;
     }
-    const result = await session.runMacro(macroId);
+    const body = await readJsonBody(req).catch((): Record<string, unknown> => ({}));
+    const rawParams =
+      body.params && typeof body.params === "object" && !Array.isArray(body.params)
+        ? (body.params as Record<string, unknown>)
+        : body.variables && typeof body.variables === "object" && !Array.isArray(body.variables)
+          ? (body.variables as Record<string, unknown>)
+          : null;
+
+    let overrideCommands: string[] | undefined;
+    const templateLines =
+      existing.templateCommands && existing.templateCommands.length > 0
+        ? existing.templateCommands
+        : existing.commands.some((c) => /{{\s*[a-zA-Z_][a-zA-Z0-9_]*\s*}}/.test(c))
+          ? existing.commands
+          : null;
+
+    if (templateLines) {
+      const stringParams: Record<string, string> = {};
+      if (rawParams) {
+        for (const [k, v] of Object.entries(rawParams)) {
+          if (v !== undefined && v !== null) {
+            stringParams[k] = String(v);
+          }
+        }
+      }
+      const paramDefs: MacroParamDefinition[] | undefined = Array.isArray(existing.params)
+        ? existing.params
+            .filter((p): p is Exclude<typeof p, string> => typeof p !== "string")
+            .map((p) => ({
+              name: String(p.name ?? p.key ?? "").trim(),
+              label: String(p.label ?? p.name ?? p.key ?? "").trim(),
+              defaultValue: String(p.defaultValue ?? p.default ?? ""),
+              kind: p.kind
+            }))
+            .filter((p) => p.name.length > 0)
+        : undefined;
+      try {
+        overrideCommands = renderParameterizedMacro(templateLines, stringParams, paramDefs);
+      } catch (err) {
+        sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+        return true;
+      }
+    }
+
+    const result = await session.runMacro(macroId, overrideCommands);
     sendJson(res, 200, {
       ...result,
       macro: enrichMacro(store, result.macro)

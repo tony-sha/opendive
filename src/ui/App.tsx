@@ -55,6 +55,7 @@ export const App: React.FC = () => {
   const [telemetry, setTelemetry] = useState<TelemetrySummary | null>(null);
   const [tasks, setTasks] = useState<OpenDiveTask[]>([]);
   const [macros, setMacros] = useState<OpenDiveMacro[]>([]);
+  const [recorderState, setRecorderState] = useState<{ recording: boolean; stepCount: number } | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [historyRefreshSignal, setHistoryRefreshSignal] = useState(0);
   const [notes, setNotes] = useState<VfsNote[]>([]);
@@ -247,6 +248,13 @@ export const App: React.FC = () => {
             if (d.sandboxState) setSandboxState(d.sandboxState as SandboxState);
             if (Array.isArray(d.tasks)) setTasks(d.tasks as OpenDiveTask[]);
             if (Array.isArray(d.macros)) setMacros(d.macros as OpenDiveMacro[]);
+            if (d.recorderState && typeof d.recorderState === "object") {
+              const rs = d.recorderState as { recording?: unknown; stepCount?: unknown };
+              setRecorderState({
+                recording: Boolean(rs.recording),
+                stepCount: typeof rs.stepCount === "number" ? rs.stepCount : 0
+              });
+            }
             if (Array.isArray(d.notes)) setNotes(d.notes as VfsNote[]);
             if (d.telemetry) setTelemetry(d.telemetry as TelemetrySummary);
             if (Array.isArray(d.providers)) setProviders(d.providers as ProviderDescriptor[]);
@@ -276,6 +284,16 @@ export const App: React.FC = () => {
             if (Array.isArray(env.data.macros)) {
               setMacros(env.data.macros as OpenDiveMacro[]);
             }
+          } else if (env.type === "recorder.state" || env.type === ("recorder.status" as string)) {
+            const rs = env.data as Record<string, unknown>;
+            const rec = Boolean(rs.recording ?? rs.active);
+            const steps =
+              typeof rs.stepCount === "number"
+                ? rs.stepCount
+                : typeof rs.eventCount === "number"
+                  ? rs.eventCount
+                  : 0;
+            setRecorderState({ recording: rec, stepCount: steps });
           } else if (env.type === "telemetry.report" || env.type === "task.finish") {
             if (env.data.summary) setTelemetry(env.data.summary as TelemetrySummary);
             setHistoryRefreshSignal((n) => n + 1);
@@ -512,6 +530,7 @@ export const App: React.FC = () => {
               providers={providers}
               tasks={tasks}
               macros={macros}
+              recorderState={recorderState}
               history={history}
               historyRefreshSignal={historyRefreshSignal}
               telemetry={telemetry}

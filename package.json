@@ -1,6 +1,6 @@
 {
   "name": "opendive",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "OpenDive — Cross-platform real-time computer-use & Inkwash desktop agent (clean-room replication of OpenAI Skydive)",
   "private": true,
   "type": "module",
@@ -16,6 +16,7 @@
     "build": "npm run build:ui && npm run build:server",
     "test": "vitest run",
     "test:smoke": "tsx scripts/e2e-smoke.ts",
+    "eval": "tsx eval/runner.ts",
     "typecheck": "tsc --noEmit",
     "mcp": "tsx src/mcp/server.ts",
     "demo": "tsx src/server/cli.ts demo",

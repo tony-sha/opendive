@@ -20,6 +20,17 @@ export interface ScreenDimensions {
   scaleFactor: number;
 }
 
+export interface DisplayInfo {
+  displayId: number;
+  index: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  isPrimary?: boolean;
+  isActiveTarget?: boolean;
+}
+
 export interface WindowInfo {
   id: string;
   app: string;
@@ -62,6 +73,10 @@ export interface DesktopSnapshot {
   timestamp: number;
   dimensions: ScreenDimensions;
   displayId?: number;
+  displays?: DisplayInfo[];
+  primaryImageWidth?: number;
+  primaryImageHeight?: number;
+  secondaryCollageHeight?: number;
   cursor: Point;
   frontmostWindow: WindowInfo | null;
   windows: WindowInfo[];
@@ -148,6 +163,8 @@ export interface OpenDiveSettings {
   approvalPolicy?: ApprovalPolicy;
   speakReplies: boolean;
   continuousVoice: boolean;
+  voiceAutoSend?: boolean;
+  includeSecondaryDisplays?: boolean;
   showCommands: boolean;
   startWithHost: boolean;
   clickQuietPeriodMs: number;
@@ -182,6 +199,8 @@ export const DEFAULT_OPENDIVE_SETTINGS: OpenDiveSettings = {
   approvalPolicy: "smart_risk",
   speakReplies: false,
   continuousVoice: false,
+  voiceAutoSend: false,
+  includeSecondaryDisplays: false,
   showCommands: false,
   startWithHost: true,
   clickQuietPeriodMs: 35,
@@ -217,6 +236,17 @@ export type OpenDiveCommand =
       x?: number;
       y?: number;
       somId?: number;
+    }
+  | {
+      kind: "click_target";
+      raw: string;
+      target: string;
+    }
+  | {
+      kind: "type_target";
+      raw: string;
+      target: string;
+      text: string;
     }
   | {
       kind: "down";
@@ -380,6 +410,13 @@ export type OpenDiveCommand =
       content: string;
     }
   | {
+      kind: "mcp";
+      raw: string;
+      serverId: string;
+      toolName: string;
+      args: Record<string, unknown>;
+    }
+  | {
       kind: "continue";
       raw: string;
       reason?: string;
@@ -432,7 +469,7 @@ export interface AccelHits {
 }
 
 export type HistoryTaskStatus = "running" | "completed" | "failed" | "cancelled";
-export type HistoryStepChannel = "instant" | "ax_direct" | "vision" | "macro";
+export type HistoryStepChannel = "instant" | "ax_direct" | "browser" | "vision" | "macro";
 
 export interface HistoryTaskRecord {
   id: string;
@@ -504,11 +541,24 @@ export interface OpenDiveTask {
   lastCommands?: string[];
 }
 
+export type MacroParamEntry =
+  | string
+  | {
+      name?: string;
+      key?: string;
+      label?: string;
+      defaultValue?: string;
+      default?: string;
+      kind?: "text" | "url" | "query";
+    };
+
 export interface OpenDiveMacro {
   id: string;
   name: string;
   triggers: string[];
   commands: string[];
+  templateCommands?: string[];
+  params?: MacroParamEntry[] | Record<string, string | { label?: string; default?: string; defaultValue?: string }>;
   description?: string;
   createdAt: number;
   updatedAt: number;
@@ -589,6 +639,7 @@ export type OpenDiveEventType =
   | "model.escalated"
   | "macro.executed"
   | "macros.updated"
+  | "recorder.state"
   | "overlay.state"
   | "desktop.state";
 

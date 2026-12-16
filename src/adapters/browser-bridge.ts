@@ -97,7 +97,24 @@ export function normalizeBrowserName(input?: string | null): SupportedBrowser | 
   if (input == null) return null;
   const trimmed = String(input).trim().toLowerCase();
   if (!trimmed) return null;
-  return BROWSER_ALIASES[trimmed] ?? null;
+  const exact = BROWSER_ALIASES[trimmed];
+  if (exact) return exact;
+  if (trimmed.includes("microsoft edge") || /(?:^|[\s/])edg(?:e|a|ios)?(?:\/|$|\s)/i.test(trimmed)) {
+    return "Microsoft Edge";
+  }
+  if (/(?:^|[\s/])arc(?:\/|$|\s)/i.test(trimmed)) {
+    return "Arc";
+  }
+  if (/(?:^|[\s/])safari(?:\/|$|\s)/i.test(trimmed)) {
+    return "Safari";
+  }
+  if (
+    trimmed.includes("google chrome") ||
+    /(?:^|[\s/])(?:headless)?chrom(?:e|ium)(?:\/|$|\s)/i.test(trimmed)
+  ) {
+    return "Google Chrome";
+  }
+  return null;
 }
 
 /**

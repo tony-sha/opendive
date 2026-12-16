@@ -10,10 +10,13 @@ import { SandboxDesktopAdapter } from "../adapters/sandbox.js";
 import type { DesktopAdapter } from "../adapters/types.js";
 import { WindowsDesktopAdapter } from "../adapters/windows.js";
 import { DesktopSession } from "../core/session.js";
+import { MacroRecorder } from "../core/macro-recorder.js";
+import { normalizeSlashAlias } from "../core/macros.js";
 import { suggestPrompts } from "../core/prompt-suggest.js";
 import { HistoryDatabase } from "../core/history-db.js";
 import { OpenDiveMemoryStore } from "../core/store.js";
 import type { PlatformName, OpenDiveEnvelope, OpenDiveSettings } from "../core/types.js";
+import { McpClientManager } from "../mcp/client.js";
 import {
   clearProviderCatalogCache,
   discoverProviderCatalog,
@@ -36,10 +39,12 @@ import {
   handleMacrosRoute,
   listEnrichedMacros,
   stopSessionMacroScheduler,
-  syncSessionScheduler
+  syncSessionScheduler,
+  upsertMacroMetadata
 } from "./macros-routes.js";
 import { buildSettingsSections, OpenDiveSettingsSocketServer } from "./settings-sock.js";
 import { PermissionsManager } from "./permissions.js";
+import { handleV03RoutesRequest } from "./v03-routes.js";
 
 export interface ServerOptions {
   port: number;
@@ -140,14 +145,48 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
     dbPath: options.historyDbPath,
     persistPath: options.persistPath ?? null
   });
+  const mcpManager = new McpClientManager({
+    persistPath: options.persistPath ?? null
+  });
   const session = new DesktopSession({
     adapter,
     providerResolver: (spec, settings) => resolveProvider(spec, process.env, settings),
     store,
     historyDb,
+    mcpManager,
     settings: options.provider ? { provider: options.provider } : undefined
   });
   const permissionsManager = new PermissionsManager({ platform: adapter.platform });
+  const macroRecorder = new MacroRecorder();
+
+  const allocateUniqueRecordedSlashAlias = (
+    preferredAlias: string | undefined,
+    macroName: string
+  ): string => {
+    const used = new Set(
+      listEnrichedMacros(store)
+        .map((m) => m.slashAlias?.trim().toLowerCase())
+        .filter((v): v is string => Boolean(v))
+    );
+    const cleanedPref = normalizeSlashAlias(preferredAlias);
+    if (cleanedPref && !used.has(cleanedPref.toLowerCase())) {
+      return cleanedPref;
+    }
+    const slug = (cleanedPref || macroName)
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 20);
+    const base = slug && !/^[\d-]+$/.test(slug) ? slug : "demo";
+    if (!used.has(base)) {
+      return base;
+    }
+    let idx = 1;
+    while (used.has(`${base}-${idx}`)) {
+      idx += 1;
+    }
+    return `${base}-${idx}`;
+  };
 
   let settingsSock: OpenDiveSettingsSocketServer | null = null;
   let settingsSocketPath: string | undefined;
@@ -454,7 +493,63 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
         return;
       }
 
-      if (await handleInteractionRequest(req, res, { urlObj, session, readJsonBody, sendJson })) {
+      if (
+        await handleInteractionRequest(req, res, {
+          urlObj,
+          session,
+          macroRecorder,
+          readJsonBody,
+          sendJson,
+          onSubmitAction: async (actionPrompt) => {
+            const runPromise = session.submitPrompt(actionPrompt, "text");
+            const outcome = await Promise.race([
+              runPromise.then((res) => ({
+                started: true,
+                completed: true,
+                taskId: res.taskId,
+                historyTaskId: res.historyTaskId,
+                commandCount: res.results.length
+              })),
+              new Promise<{ started: true; completed: false }>((resolve) =>
+                setTimeout(() => resolve({ started: true, completed: false }), 2500)
+              )
+            ]);
+            void runPromise.catch(() => {});
+            return outcome;
+          },
+          onSaveMacro: (draft) => {
+            const uniqueAlias = allocateUniqueRecordedSlashAlias(draft.slashAlias, draft.name);
+            const triggers = Array.from(
+              new Set([...draft.triggers, uniqueAlias, `/${uniqueAlias}`].map((t) => t.trim()).filter(Boolean))
+            );
+            const saved = store.saveMacro({
+              name: draft.name,
+              triggers,
+              commands: draft.commands,
+              templateCommands: draft.templateCommands,
+              params: draft.params,
+              description: draft.description
+            });
+            upsertMacroMetadata(store, saved.id, { slashAlias: uniqueAlias });
+            const enrichedList = listEnrichedMacros(store);
+            session.emitEvent("macros.updated", { macros: enrichedList });
+            return enrichedList.find((m) => m.id === saved.id) ?? saved;
+          }
+        })
+      ) {
+        return;
+      }
+
+      if (
+        await handleV03RoutesRequest(req, res, {
+          urlObj,
+          session,
+          persistPath: options.persistPath,
+          mcpManager,
+          readJsonBody,
+          sendJson
+        })
+      ) {
         return;
       }
 
@@ -562,6 +657,7 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
         session.observe(),
         getCatalog(false)
       ]);
+      const recStatus = macroRecorder.getStatus();
       const bootstrapEnv: OpenDiveEnvelope = {
         id: `evt_boot_${Date.now().toString(36)}`,
         session: session.sessionId,
@@ -577,6 +673,11 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
           tasks: store.listTasks(),
           notes: store.listNotes(),
           macros: listEnrichedMacros(store),
+          recorderState: {
+            recording: recStatus.state === "recording",
+            stepCount: recStatus.eventCount,
+            name: recStatus.name
+          },
           telemetry: session.getProfiler().getSummary(),
           providers: catalog.models,
           providerCatalog: catalog

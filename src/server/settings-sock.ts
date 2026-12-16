@@ -91,6 +91,14 @@ export function buildSettingsSections(settings: OpenDiveSettings): SettingsSecti
           step: 5
         },
         {
+          id: "includeSecondaryDisplays",
+          label: "Multi-Display Collage Capture",
+          kind: "toggle",
+          value: String(Boolean(settings.includeSecondaryDisplays)),
+          enabled: true,
+          hint: "Append a compact secondary-display strip below the primary screen capture."
+        },
+        {
           id: "configuredProviderKeys",
           label: "Configured Provider Keys",
           kind: "info",
@@ -146,6 +154,14 @@ export function buildSettingsSections(settings: OpenDiveSettings): SettingsSecti
           value: String(Boolean(settings.continuousVoice)),
           enabled: true,
           hint: "Keep listening continuously and submit utterances automatically on short pauses."
+        },
+        {
+          id: "voiceAutoSend",
+          label: "Auto-Send Voice on Pause",
+          kind: "toggle",
+          value: String(Boolean(settings.voiceAutoSend)),
+          enabled: true,
+          hint: "Automatically submit after manual microphone dictation pauses (never opens mic automatically)."
         },
         {
           id: "autoRefineVoice",
@@ -260,6 +276,8 @@ export class OpenDiveSettingsSocketServer {
     }
     else if (id === "showCommands") patch.showCommands = value === "true";
     else if (id === "continuousVoice") patch.continuousVoice = value === "true";
+    else if (id === "voiceAutoSend") patch.voiceAutoSend = value === "true";
+    else if (id === "includeSecondaryDisplays") patch.includeSecondaryDisplays = value === "true";
     else if (id === "autoRefineVoice") patch.autoRefineVoice = value === "true";
     else if (id === "incognitoMode") patch.incognitoMode = value === "true";
     else if (id === "language" && (value === "zh-CN" || value === "en-US")) patch.language = value;

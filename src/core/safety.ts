@@ -53,6 +53,8 @@ export const PRIVATE_WINDOW_TITLE_PATTERNS = [
 const INPUT_POSTING_KINDS = new Set<OpenDiveCommand["kind"]>([
   "move",
   "click",
+  "click_target",
+  "type_target",
   "down",
   "up",
   "drag",
@@ -63,7 +65,8 @@ const INPUT_POSTING_KINDS = new Set<OpenDiveCommand["kind"]>([
   "keyup",
   "selection",
   "open_app",
-  "open_url"
+  "open_url",
+  "mcp"
 ]);
 
 const RISKY_TEXT_PATTERNS = [
@@ -170,6 +173,8 @@ const INPUT_ELEMENT_ROLES = new Set<string>([
 
 const SUBSTANTIVE_INTERACTION_KINDS = new Set<OpenDiveCommand["kind"]>([
   "click",
+  "click_target",
+  "type_target",
   "down",
   "drag",
   "text",
@@ -177,7 +182,8 @@ const SUBSTANTIVE_INTERACTION_KINDS = new Set<OpenDiveCommand["kind"]>([
   "keydown",
   "selection",
   "open_app",
-  "open_url"
+  "open_url",
+  "mcp"
 ]);
 
 export function resolveApprovalPolicy(settings: OpenDiveSettings): ApprovalPolicy {
@@ -413,22 +419,30 @@ export function evaluateCommandSafety(
   }
 
   // Always block clicking password/secure input fields regardless of approval policy
-  if (cmd.kind === "click") {
-    const cx = cmd.x ?? snapshot.cursor.x;
-    const cy = cmd.y ?? snapshot.cursor.y;
-    const hits = findMatchingElementsAt(
-      snapshot,
-      cx,
-      cy,
-      cmd.somId,
-      context?.resolvedElement
-    );
-    for (const hit of hits) {
-      if (hit.secure) {
-        return {
-          decision: "block",
-          reason: "Action blocked by auto-review: password/secure input field."
-        };
+  if (cmd.kind === "click" || cmd.kind === "click_target" || cmd.kind === "type_target") {
+    if (context?.resolvedElement?.secure) {
+      return {
+        decision: "block",
+        reason: "Action blocked by auto-review: password/secure input field."
+      };
+    }
+    if (cmd.kind === "click") {
+      const cx = cmd.x ?? snapshot.cursor.x;
+      const cy = cmd.y ?? snapshot.cursor.y;
+      const hits = findMatchingElementsAt(
+        snapshot,
+        cx,
+        cy,
+        cmd.somId,
+        context?.resolvedElement
+      );
+      for (const hit of hits) {
+        if (hit.secure) {
+          return {
+            decision: "block",
+            reason: "Action blocked by auto-review: password/secure input field."
+          };
+        }
       }
     }
   }
@@ -484,9 +498,10 @@ export function evaluateCommandSafety(
     const hasSendTaskIntent = TASK_SEND_INTENT_REGEX.test(taskInstr);
     const hasDeleteTaskIntent = TASK_DELETE_INTENT_REGEX.test(taskInstr);
 
-    if (cmd.kind === "text") {
+    if (cmd.kind === "text" || cmd.kind === "type_target") {
+      const content = cmd.kind === "text" ? cmd.content : cmd.text;
       for (const rule of RISKY_TEXT_PATTERNS) {
-        if (rule.regex.test(cmd.content)) {
+        if (rule.regex.test(content)) {
           return {
             decision: "confirm",
             reason: `Auto-review: ${rule.reason}`,
@@ -495,12 +510,41 @@ export function evaluateCommandSafety(
           };
         }
       }
-      if (cmd.submit && (inMessagingApp || hasSendTaskIntent)) {
+      if (cmd.kind === "text" && cmd.submit && (inMessagingApp || hasSendTaskIntent)) {
         return {
           decision: "confirm",
           reason: "Auto-review: Confirm submitting message",
           confirmMs: 6000,
           target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement, true)
+        };
+      }
+    }
+
+    if (cmd.kind === "mcp") {
+      const argsJson = JSON.stringify(cmd.args ?? {});
+      if (
+        isRiskyActionLabel(cmd.toolName) ||
+        RISKY_TEXT_PATTERNS.some((rule) => rule.regex.test(argsJson) || rule.regex.test(cmd.toolName))
+      ) {
+        return {
+          decision: "confirm",
+          reason: `Auto-review: Confirm external MCP tool "${cmd.serverId}:${cmd.toolName}"`,
+          confirmMs: 6000,
+          target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement)
+        };
+      }
+    }
+
+    if (cmd.kind === "click_target") {
+      const labelText = [cmd.target, context?.resolvedElement?.label, context?.resolvedElement?.value]
+        .filter(Boolean)
+        .join(" ");
+      if (isRiskyActionLabel(labelText)) {
+        return {
+          decision: "confirm",
+          reason: `Auto-review: Confirm clicking "${cmd.target}"`,
+          confirmMs: 6000,
+          target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement)
         };
       }
     }

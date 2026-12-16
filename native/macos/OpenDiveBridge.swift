@@ -79,6 +79,17 @@ struct CropRegionInput {
     let imageHeight: Int?
 }
 
+struct DisplayBoundsInfo: Codable {
+    let displayId: UInt32
+    let index: Int
+    let x: Int
+    let y: Int
+    let width: Int
+    let height: Int
+    let isPrimary: Bool
+    let isActiveTarget: Bool
+}
+
 struct SnapshotPayload: Codable {
     let width: Int
     let height: Int
@@ -100,6 +111,37 @@ struct SnapshotPayload: Codable {
     let fps: Int
     let framesCaptured: Int
     let framesSkippedChangeGate: Int
+    let displays: [DisplayBoundsInfo]?
+    let primaryImageWidth: Int?
+    let primaryImageHeight: Int?
+    let secondaryCollageHeight: Int?
+}
+
+struct FocusedElementState: Codable {
+    let role: String
+    let subrole: String?
+    let title: String?
+    let value: String?
+    let valueLength: Int?
+    let valueTruncated: Bool
+    let redacted: Bool
+    let isEditable: Bool?
+}
+
+struct FocusedStatePayload: Codable {
+    let app: String
+    let bundleId: String
+    let pid: Int32
+    let windowTitle: String?
+    let privacyBlocked: Bool
+    let redacted: Bool
+    let role: String?
+    let title: String?
+    let value: String?
+    let valueLength: Int?
+    let valueTruncated: Bool
+    let focusedElement: FocusedElementState?
+    let durationMs: Double
 }
 
 // MARK: - Display & Coordinate Space Helpers
@@ -1165,9 +1207,17 @@ func drawSomBadges(
     }
 }
 
-func computeStableFrameHash(from image: CGImage) -> String? {
-    let sampleW = 64
-    let sampleH = 36
+func computeStableFrameHash(from image: CGImage, skipTopFraction: CGFloat = 0.0) -> String? {
+    var sourceImage = image
+    if skipTopFraction > 0 && skipTopFraction < 0.25 && image.height > 80 {
+        let skipPx = max(0, min(image.height - 32, Int((CGFloat(image.height) * skipTopFraction).rounded())))
+        if skipPx > 0, let cropped = image.cropping(to: CGRect(x: 0, y: skipPx, width: image.width, height: image.height - skipPx)) {
+            sourceImage = cropped
+        }
+    }
+
+    let sampleW = 16
+    let sampleH = 8
     let byteCount = sampleW * sampleH
     var pixels = [UInt8](repeating: 0, count: byteCount)
     let graySpace = CGColorSpaceCreateDeviceGray()
@@ -1185,19 +1235,19 @@ func computeStableFrameHash(from image: CGImage) -> String? {
             return false
         }
         ctx.interpolationQuality = .medium
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: sampleW, height: sampleH))
+        ctx.draw(sourceImage, in: CGRect(x: 0, y: 0, width: sampleW, height: sampleH))
         return true
     }
     guard ok else { return nil }
 
-    var hash: UInt64 = 1469598103934665603
+    let hexChars: [Character] = Array("0123456789abcdef")
+    var out = "pgrid1:"
+    out.reserveCapacity(7 + byteCount)
     for px in pixels {
-        // Mask LSB to ignore 1-level dithering/anti-aliasing jitter while preserving real UI changes.
-        let quantized = UInt64(px & 0xFE)
-        hash ^= quantized
-        hash = hash &* 1099511628211
+        let nibble = Int(px >> 4) & 0x0F
+        out.append(hexChars[nibble])
     }
-    return String(format: "%016llx", hash)
+    return out
 }
 
 func encodeThumbnailDataURL(
@@ -1246,10 +1296,205 @@ func encodeThumbnailDataURL(
     return nil
 }
 
+struct SecondaryDisplayCapture {
+    let info: DisplayBoundsInfo
+    let image: CGImage?
+}
+
+func collectSortedDisplayInfos(targetDisplayID: CGDirectDisplayID) -> [DisplayBoundsInfo] {
+    let mainID = CGMainDisplayID()
+    var rawEntries: [(displayId: CGDirectDisplayID, bounds: CGRect, isPrimary: Bool, isActiveTarget: Bool)] = []
+    var seenIDs = Set<CGDirectDisplayID>()
+    for screen in NSScreen.screens {
+        let did = cgDisplayID(for: screen)
+        guard !seenIDs.contains(did) else { continue }
+        seenIDs.insert(did)
+        let bounds = CGDisplayBounds(did)
+        rawEntries.append((
+            displayId: did,
+            bounds: bounds,
+            isPrimary: did == mainID,
+            isActiveTarget: did == targetDisplayID
+        ))
+    }
+    rawEntries.sort { a, b in
+        if a.isPrimary != b.isPrimary { return a.isPrimary && !b.isPrimary }
+        if a.bounds.origin.x != b.bounds.origin.x { return a.bounds.origin.x < b.bounds.origin.x }
+        if a.bounds.origin.y != b.bounds.origin.y { return a.bounds.origin.y < b.bounds.origin.y }
+        return a.displayId < b.displayId
+    }
+    return rawEntries.enumerated().map { idx, item in
+        DisplayBoundsInfo(
+            displayId: item.displayId,
+            index: idx + 1,
+            x: Int(item.bounds.origin.x.rounded()),
+            y: Int(item.bounds.origin.y.rounded()),
+            width: max(1, Int(item.bounds.width.rounded())),
+            height: max(1, Int(item.bounds.height.rounded())),
+            isPrimary: item.isPrimary,
+            isActiveTarget: item.isActiveTarget
+        )
+    }
+}
+
+func captureSecondaryDisplays(
+    excludingDisplayID: CGDirectDisplayID,
+    displayInfos: [DisplayBoundsInfo]
+) -> [SecondaryDisplayCapture] {
+    let secondaryInfos = Array(displayInfos.filter { $0.displayId != excludingDisplayID }.prefix(4))
+    guard !secondaryInfos.isEmpty else { return [] }
+
+    var capturedImages: [CGDirectDisplayID: CGImage] = [:]
+    if #available(macOS 14.0, *) {
+        final class ImageMapBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var map: [CGDirectDisplayID: CGImage] = [:]
+            func set(_ id: CGDirectDisplayID, _ img: CGImage) {
+                lock.lock()
+                map[id] = img
+                lock.unlock()
+            }
+            func snapshot() -> [CGDirectDisplayID: CGImage] {
+                lock.lock()
+                defer { lock.unlock() }
+                return map
+            }
+        }
+        let box = ImageMapBox()
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            defer { sem.signal() }
+            guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else {
+                return
+            }
+            let excluded = content.windows.filter {
+                $0.owningApplication?.bundleIdentifier == overlayBundleID
+            }
+            for info in secondaryInfos {
+                guard let scDisplay = content.displays.first(where: { $0.displayID == info.displayId }) else { continue }
+                let filter = SCContentFilter(display: scDisplay, excludingWindows: excluded)
+                let cfg = SCStreamConfiguration()
+                let maxEdge: CGFloat = 480
+                let w = max(1.0, CGFloat(scDisplay.width))
+                let h = max(1.0, CGFloat(scDisplay.height))
+                let ratio = min(1.0, maxEdge / max(w, h))
+                cfg.width = max(64, Int((w * ratio).rounded()))
+                cfg.height = max(64, Int((h * ratio).rounded()))
+                cfg.showsCursor = false
+                cfg.pixelFormat = kCVPixelFormatType_32BGRA
+                if let img = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) {
+                    box.set(info.displayId, img)
+                }
+            }
+        }
+        _ = sem.wait(timeout: .now() + 0.45)
+        capturedImages = box.snapshot()
+    }
+
+    return secondaryInfos.map { info in
+        let img = capturedImages[info.displayId]
+            ?? fallbackScreencaptureCGImage(displayBounds: CGDisplayBounds(info.displayId))
+        return SecondaryDisplayCapture(info: info, image: img)
+    }
+}
+
 struct RenderedFrameResult {
     let frameDataUrl: String?
     let thumbnailDataUrl: String?
     let frameHash: String?
+    let primaryImageWidth: Int?
+    let primaryImageHeight: Int?
+    let secondaryCollageHeight: Int?
+}
+
+func drawSecondaryDisplayStrip(
+    ctx: CGContext,
+    canvasWidth: Int,
+    stripHeight: Int,
+    captures: [SecondaryDisplayCapture]
+) {
+    guard stripHeight > 0, !captures.isEmpty else { return }
+    let w = CGFloat(canvasWidth)
+    let h = CGFloat(stripHeight)
+
+    ctx.saveGState()
+    ctx.setFillColor(red: 0.05, green: 0.07, blue: 0.11, alpha: 1.0)
+    ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+
+    // Crisp divider separating primary HD screen above from secondary strip below
+    ctx.setFillColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 0.38)
+    ctx.fill(CGRect(x: 0, y: h - 1.5, width: w, height: 1.5))
+
+    let padX: CGFloat = 10
+    let padY: CGFloat = 8
+    let gap: CGFloat = 10
+    let labelBarH: CGFloat = 16
+    let count = captures.count
+    let maxSlotW = max(90.0, (w - padX * 2 - gap * CGFloat(max(0, count - 1))) / CGFloat(count))
+    let maxThumbH = max(48.0, h - padY * 2 - labelBarH - 4)
+    let font = CTFontCreateWithName("Menlo-Bold" as CFString, 10.0, nil)
+    let labelTextColor = CGColor(red: 0.94, green: 0.97, blue: 1.0, alpha: 0.96)
+
+    for (idx, cap) in captures.enumerated() {
+        let slotX = padX + CGFloat(idx) * (maxSlotW + gap)
+        let aspect = CGFloat(max(1, cap.info.width)) / CGFloat(max(1, cap.info.height))
+        var drawW = maxSlotW
+        var drawH = drawW / aspect
+        if drawH > maxThumbH {
+            drawH = maxThumbH
+            drawW = drawH * aspect
+        }
+        let thumbX = slotX + (maxSlotW - drawW) * 0.5
+        let thumbY = padY
+        let thumbRect = CGRect(x: thumbX, y: thumbY, width: drawW, height: drawH)
+
+        if let img = cap.image {
+            ctx.saveGState()
+            ctx.interpolationQuality = .medium
+            ctx.draw(img, in: thumbRect)
+            ctx.restoreGState()
+        } else {
+            ctx.setFillColor(red: 0.10, green: 0.13, blue: 0.19, alpha: 1.0)
+            ctx.fill(thumbRect)
+        }
+
+        ctx.setStrokeColor(
+            red: cap.info.isPrimary ? 0.22 : 0.45,
+            green: cap.info.isPrimary ? 0.78 : 0.55,
+            blue: cap.info.isPrimary ? 0.98 : 0.68,
+            alpha: 0.85
+        )
+        ctx.setLineWidth(1.2)
+        ctx.stroke(thumbRect)
+
+        let primaryTag = cap.info.isPrimary ? " [Main]" : ""
+        let labelStr = "#\(cap.info.index)\(primaryTag) \(cap.info.width)x\(cap.info.height) @(\(cap.info.x),\(cap.info.y))"
+        let attrStr = NSAttributedString(
+            string: labelStr,
+            attributes: [.font: font, .foregroundColor: labelTextColor]
+        )
+        let line = CTLineCreateWithAttributedString(attrStr)
+        let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        let pillW = min(maxSlotW, ceil(bounds.width) + 10.0)
+        let pillRect = CGRect(
+            x: slotX + (maxSlotW - pillW) * 0.5,
+            y: thumbY + drawH + 3.0,
+            width: pillW,
+            height: labelBarH
+        )
+        let pillPath = CGPath(roundedRect: pillRect, cornerWidth: 4.0, cornerHeight: 4.0, transform: nil)
+        ctx.addPath(pillPath)
+        ctx.setFillColor(red: 0.08, green: 0.13, blue: 0.22, alpha: 0.92)
+        ctx.fillPath()
+
+        ctx.textMatrix = .identity
+        let textX = pillRect.minX + max(4.0, (pillRect.width - bounds.width) * 0.5) - bounds.origin.x
+        let textY = pillRect.minY + (pillRect.height - bounds.height) * 0.5 - bounds.origin.y
+        ctx.textPosition = CGPoint(x: textX, y: textY)
+        CTLineDraw(line, ctx)
+    }
+
+    ctx.restoreGState()
 }
 
 func renderSnapshotFrame(
@@ -1263,7 +1508,8 @@ func renderSnapshotFrame(
     cursor: CGPoint,
     drawCursor: Bool,
     somEnabled: Bool,
-    includeThumbnail: Bool
+    includeThumbnail: Bool,
+    secondaryCaptures: [SecondaryDisplayCapture] = []
 ) -> RenderedFrameResult {
     var drawSource = sourceImage
     let longEdge = max(logicalWidth, logicalHeight)
@@ -1295,21 +1541,41 @@ func renderSnapshotFrame(
         }
     }
 
-    let frameHash = computeStableFrameHash(from: drawSource)
+    let skipMenuBarFraction: CGFloat =
+        cropRegion == nil && logicalHeight > 0 ? min(0.1, 28.0 / CGFloat(logicalHeight)) : 0.0
+    let frameHash = computeStableFrameHash(from: drawSource, skipTopFraction: skipMenuBarFraction)
+
+    let stripH: Int = secondaryCaptures.isEmpty
+        ? 0
+        : max(112, min(172, Int((Double(outH) * 0.22).rounded())))
+    let totalH = outH + stripH
 
     let colorSpace = CGColorSpaceCreateDeviceRGB()
     guard let ctx = CGContext(
         data: nil,
         width: outW,
-        height: outH,
+        height: totalH,
         bitsPerComponent: 8,
         bytesPerRow: 0,
         space: colorSpace,
         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
     ) else {
-        return RenderedFrameResult(frameDataUrl: nil, thumbnailDataUrl: nil, frameHash: frameHash)
+        return RenderedFrameResult(
+            frameDataUrl: nil,
+            thumbnailDataUrl: nil,
+            frameHash: frameHash,
+            primaryImageWidth: nil,
+            primaryImageHeight: nil,
+            secondaryCollageHeight: nil
+        )
     }
 
+    // Translate primary canvas upward in CoreGraphics coordinates so top-down JPEG pixels [0..<outW, 0..<outH]
+    // remain 100% unshifted and aligned with logical primary display coordinates.
+    ctx.saveGState()
+    if stripH > 0 {
+        ctx.translateBy(x: 0, y: CGFloat(stripH))
+    }
     ctx.interpolationQuality = .high
     ctx.draw(drawSource, in: CGRect(x: 0, y: 0, width: outW, height: outH))
 
@@ -1346,9 +1612,26 @@ func renderSnapshotFrame(
             ctx.restoreGState()
         }
     }
+    ctx.restoreGState()
+
+    if stripH > 0 {
+        drawSecondaryDisplayStrip(
+            ctx: ctx,
+            canvasWidth: outW,
+            stripHeight: stripH,
+            captures: secondaryCaptures
+        )
+    }
 
     guard let outImg = ctx.makeImage() else {
-        return RenderedFrameResult(frameDataUrl: nil, thumbnailDataUrl: nil, frameHash: frameHash)
+        return RenderedFrameResult(
+            frameDataUrl: nil,
+            thumbnailDataUrl: nil,
+            frameHash: frameHash,
+            primaryImageWidth: nil,
+            primaryImageHeight: nil,
+            secondaryCollageHeight: nil
+        )
     }
     let rep = NSBitmapImageRep(cgImage: outImg)
     let clampedQuality = min(0.95, max(0.2, cropRegion != nil ? max(quality, 0.74) : quality))
@@ -1361,7 +1644,10 @@ func renderSnapshotFrame(
     return RenderedFrameResult(
         frameDataUrl: frameDataUrl,
         thumbnailDataUrl: thumbnailDataUrl,
-        frameHash: frameHash
+        frameHash: frameHash,
+        primaryImageWidth: stripH > 0 ? outW : nil,
+        primaryImageHeight: stripH > 0 ? outH : nil,
+        secondaryCollageHeight: stripH > 0 ? stripH : nil
     )
 }
 
@@ -1388,6 +1674,7 @@ func buildSnapshot(
     requestedCropRegion: CropRegionInput? = nil,
     blockedApps: [String] = [],
     includeThumbnail: Bool = true,
+    includeSecondaryDisplays: Bool = false,
     streamCache: AnyObject?
 ) -> SnapshotPayload {
     let fm = frontmostAppInfo(blockedApps: blockedApps)
@@ -1399,6 +1686,9 @@ func buildSnapshot(
 
     let globalCur = currentGlobalCursorPoint()
     let relCursor = CGPoint(x: globalCur.x - target.bounds.origin.x, y: globalCur.y - target.bounds.origin.y)
+    let displayInfos: [DisplayBoundsInfo]? = includeSecondaryDisplays
+        ? collectSortedDisplayInfos(targetDisplayID: target.displayID)
+        : nil
 
     let blocked = fm?.privacyBlocked ?? false
     if blocked {
@@ -1422,7 +1712,11 @@ func buildSnapshot(
             captureSource: "privacy-blocked",
             fps: 0,
             framesCaptured: 0,
-            framesSkippedChangeGate: 0
+            framesSkippedChangeGate: 0,
+            displays: displayInfos,
+            primaryImageWidth: nil,
+            primaryImageHeight: nil,
+            secondaryCollageHeight: nil
         )
     }
 
@@ -1473,6 +1767,10 @@ func buildSnapshot(
         frameImg = fallbackScreencaptureCGImage(displayBounds: target.bounds)
     }
 
+    let secondaryCaptures: [SecondaryDisplayCapture] = (includeSecondaryDisplays && (displayInfos?.count ?? 0) > 1)
+        ? captureSecondaryDisplays(excludingDisplayID: target.displayID, displayInfos: displayInfos ?? [])
+        : []
+
     let rendered: RenderedFrameResult = frameImg.map {
         renderSnapshotFrame(
             sourceImage: $0,
@@ -1485,9 +1783,17 @@ func buildSnapshot(
             cursor: relCursor,
             drawCursor: drawCursor,
             somEnabled: somEnabled,
-            includeThumbnail: includeThumbnail
+            includeThumbnail: includeThumbnail,
+            secondaryCaptures: secondaryCaptures
         )
-    } ?? RenderedFrameResult(frameDataUrl: nil, thumbnailDataUrl: nil, frameHash: nil)
+    } ?? RenderedFrameResult(
+        frameDataUrl: nil,
+        thumbnailDataUrl: nil,
+        frameHash: nil,
+        primaryImageWidth: nil,
+        primaryImageHeight: nil,
+        secondaryCollageHeight: nil
+    )
 
     return SnapshotPayload(
         width: logicalW,
@@ -1509,7 +1815,11 @@ func buildSnapshot(
         captureSource: captureSource,
         fps: fps,
         framesCaptured: captured,
-        framesSkippedChangeGate: skipped
+        framesSkippedChangeGate: skipped,
+        displays: displayInfos,
+        primaryImageWidth: rendered.primaryImageWidth,
+        primaryImageHeight: rendered.primaryImageHeight,
+        secondaryCollageHeight: rendered.secondaryCollageHeight
     )
 }
 
@@ -2156,6 +2466,223 @@ func performAxSetValue(
     return AxActionOutcome(ok: true, fallbackNeeded: false, role: elRole, title: elTitle, error: nil)
 }
 
+func axRawValueString(_ el: AXUIElement) -> String? {
+    var ref: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &ref) == .success,
+          let val = ref else {
+        return nil
+    }
+    if let s = val as? String {
+        return s
+    }
+    if let attrStr = val as? NSAttributedString {
+        return attrStr.string
+    }
+    if let num = val as? NSNumber {
+        return num.stringValue
+    }
+    return nil
+}
+
+func isSecureElement(_ el: AXUIElement, role: String, subrole: String?) -> Bool {
+    if role == "AXSecureTextField" || subrole == "AXSecureTextField" {
+        return true
+    }
+    if let sub = subrole?.lowercased(), sub.contains("secure") || sub.contains("password") {
+        return true
+    }
+    var pid: pid_t = 0
+    if AXUIElementGetPid(el, &pid) == .success, isPrivacyBlockedPid(pid) {
+        return true
+    }
+    return false
+}
+
+func queryFocusedState(blockedApps: [String] = []) -> FocusedStatePayload {
+    let startTime = CFAbsoluteTimeGetCurrent()
+    let elapsedMs: () -> Double = {
+        ((CFAbsoluteTimeGetCurrent() - startTime) * 1000.0 * 100.0).rounded() / 100.0
+    }
+
+    guard let app = NSWorkspace.shared.frontmostApplication else {
+        return FocusedStatePayload(
+            app: "",
+            bundleId: "",
+            pid: 0,
+            windowTitle: nil,
+            privacyBlocked: false,
+            redacted: false,
+            role: nil,
+            title: nil,
+            value: nil,
+            valueLength: nil,
+            valueTruncated: false,
+            focusedElement: nil,
+            durationMs: elapsedMs()
+        )
+    }
+
+    let appName = app.localizedName ?? "macOS"
+    let bundleId = app.bundleIdentifier ?? ""
+    let pid = app.processIdentifier
+    let secureInput = IsSecureEventInputEnabled()
+    let blockedEarly = secureInput
+        || protectedBundleIDs.contains(bundleId.lowercased())
+        || blockedApps.contains { matchesBlockedAppRule($0, appName: appName, bundleId: bundleId, windowTitle: nil) }
+
+    if blockedEarly {
+        return FocusedStatePayload(
+            app: appName,
+            bundleId: bundleId,
+            pid: pid,
+            windowTitle: nil,
+            privacyBlocked: true,
+            redacted: true,
+            role: nil,
+            title: nil,
+            value: nil,
+            valueLength: nil,
+            valueTruncated: false,
+            focusedElement: nil,
+            durationMs: elapsedMs()
+        )
+    }
+
+    let axApp = AXUIElementCreateApplication(pid)
+    var windowTitle: String? = nil
+    var winRef: CFTypeRef?
+    if AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &winRef) != .success {
+        AXUIElementCopyAttributeValue(axApp, kAXMainWindowAttribute as CFString, &winRef)
+    }
+    if let win = winRef {
+        if let t = axStringAttr(win as! AXUIElement, kAXTitleAttribute)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !t.isEmpty {
+            windowTitle = t
+        }
+    }
+
+    if let wt = windowTitle,
+       blockedApps.contains(where: { matchesBlockedAppRule($0, appName: appName, bundleId: bundleId, windowTitle: wt) }) {
+        return FocusedStatePayload(
+            app: appName,
+            bundleId: bundleId,
+            pid: pid,
+            windowTitle: nil,
+            privacyBlocked: true,
+            redacted: true,
+            role: nil,
+            title: nil,
+            value: nil,
+            valueLength: nil,
+            valueTruncated: false,
+            focusedElement: nil,
+            durationMs: elapsedMs()
+        )
+    }
+
+    var focusedRef: CFTypeRef?
+    if AXUIElementCopyAttributeValue(axApp, kAXFocusedUIElementAttribute as CFString, &focusedRef) != .success {
+        let sysWide = AXUIElementCreateSystemWide()
+        var sysFocused: CFTypeRef?
+        if AXUIElementCopyAttributeValue(sysWide, kAXFocusedUIElementAttribute as CFString, &sysFocused) == .success,
+           let sf = sysFocused {
+            var focusPid: pid_t = 0
+            if AXUIElementGetPid(sf as! AXUIElement, &focusPid) == .success, focusPid == pid {
+                focusedRef = sf
+            }
+        }
+    }
+
+    guard let rawEl = focusedRef else {
+        return FocusedStatePayload(
+            app: appName,
+            bundleId: bundleId,
+            pid: pid,
+            windowTitle: windowTitle,
+            privacyBlocked: false,
+            redacted: false,
+            role: nil,
+            title: nil,
+            value: nil,
+            valueLength: nil,
+            valueTruncated: false,
+            focusedElement: nil,
+            durationMs: elapsedMs()
+        )
+    }
+
+    let focusedEl = rawEl as! AXUIElement
+    let role = axRoleName(focusedEl)
+    let subrole = axStringAttr(focusedEl, kAXSubroleAttribute)
+    if isSecureElement(focusedEl, role: role, subrole: subrole) {
+        let elem = FocusedElementState(
+            role: role,
+            subrole: subrole,
+            title: nil,
+            value: nil,
+            valueLength: nil,
+            valueTruncated: false,
+            redacted: true,
+            isEditable: nil
+        )
+        return FocusedStatePayload(
+            app: appName,
+            bundleId: bundleId,
+            pid: pid,
+            windowTitle: windowTitle,
+            privacyBlocked: false,
+            redacted: true,
+            role: role,
+            title: nil,
+            value: nil,
+            valueLength: nil,
+            valueTruncated: false,
+            focusedElement: elem,
+            durationMs: elapsedMs()
+        )
+    }
+
+    var title: String? = nil
+    for attr in [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute] {
+        if let s = axStringAttr(focusedEl, attr)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+            title = String(s.prefix(200))
+            break
+        }
+    }
+
+    let rawVal = axRawValueString(focusedEl)
+    let valueLen = rawVal?.count
+    let valueTruncated = (rawVal?.count ?? 0) > 300
+    let truncatedVal = rawVal.map { String($0.prefix(300)) }
+    let editable = elementSupportsSettableValue(focusedEl)
+
+    let elem = FocusedElementState(
+        role: role,
+        subrole: subrole,
+        title: title,
+        value: truncatedVal,
+        valueLength: valueLen,
+        valueTruncated: valueTruncated,
+        redacted: false,
+        isEditable: editable
+    )
+    return FocusedStatePayload(
+        app: appName,
+        bundleId: bundleId,
+        pid: pid,
+        windowTitle: windowTitle,
+        privacyBlocked: false,
+        redacted: false,
+        role: role,
+        title: title,
+        value: truncatedVal,
+        valueLength: valueLen,
+        valueTruncated: valueTruncated,
+        focusedElement: elem,
+        durationMs: elapsedMs()
+    )
+}
+
 func performOpenUrl(_ rawUrl: String) -> (ok: Bool, url: String?, error: String?) {
     let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(), !scheme.isEmpty else {
@@ -2201,6 +2728,7 @@ func runDaemon(fps: Int) {
             let somEnabled = (req["somEnabled"] as? Bool) ?? true
             let focusWindowCrop = (req["focusWindowCrop"] as? Bool) ?? true
             let includeThumbnail = (req["includeThumbnail"] as? Bool) ?? true
+            let includeSecondaryDisplays = (req["includeSecondaryDisplays"] as? Bool) ?? false
             let blockedApps: [String] = (req["blockedApps"] as? [String])
                 ?? (req["blockedApps"] as? [Any])?.compactMap { $0 as? String }
                 ?? []
@@ -2229,9 +2757,19 @@ func runDaemon(fps: Int) {
                 requestedCropRegion: requestedCropRegion,
                 blockedApps: blockedApps,
                 includeThumbnail: includeThumbnail,
+                includeSecondaryDisplays: includeSecondaryDisplays,
                 streamCache: streamCache
             )
             if let encoded = try? JSONEncoder().encode(snap),
+               let dict = try? JSONSerialization.jsonObject(with: encoded) {
+                responseObj["data"] = dict
+            }
+        case "focused-state":
+            let blockedApps: [String] = (req["blockedApps"] as? [String])
+                ?? (req["blockedApps"] as? [Any])?.compactMap { $0 as? String }
+                ?? []
+            let state = queryFocusedState(blockedApps: blockedApps)
+            if let encoded = try? JSONEncoder().encode(state),
                let dict = try? JSONSerialization.jsonObject(with: encoded) {
                 responseObj["data"] = dict
             }
@@ -2358,7 +2896,7 @@ struct OpenDiveBridge {
     static func main() {
         let args = CommandLine.arguments
         guard args.count >= 2 else {
-            fputs("Usage: opendive-mac-bridge <daemon|snapshot|frontmost|move|click|down|up|drag|scroll|type|press|release|open|ax-press|ax-set-value|open-url>\n", stderr)
+            fputs("Usage: opendive-mac-bridge <daemon|snapshot|frontmost|focused-state|move|click|down|up|drag|scroll|type|press|release|open|ax-press|ax-set-value|open-url>\n", stderr)
             exit(1)
         }
 
@@ -2371,6 +2909,7 @@ struct OpenDiveBridge {
                 drawCursor: args.contains("--cursor"),
                 somEnabled: !args.contains("--no-som"),
                 focusWindowCrop: !args.contains("--no-crop"),
+                includeSecondaryDisplays: args.contains("--all-displays") || args.contains("--secondary-displays"),
                 streamCache: nil
             )
             if let data = try? JSONEncoder().encode(snap), let str = String(data: data, encoding: .utf8) {
@@ -2379,6 +2918,12 @@ struct OpenDiveBridge {
         case "frontmost":
             if let fm = frontmostAppInfo(),
                let data = try? JSONEncoder().encode(fm),
+               let str = String(data: data, encoding: .utf8) {
+                print(str)
+            }
+        case "focused-state":
+            let state = queryFocusedState()
+            if let data = try? JSONEncoder().encode(state),
                let str = String(data: data, encoding: .utf8) {
                 print(str)
             }

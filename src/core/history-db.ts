@@ -78,6 +78,21 @@ export interface ProviderBenchmarkStat {
   accelRatios: AccelRatios;
 }
 
+export interface ChannelLatencyStat {
+  steps: number;
+  avgLatencyMs: number;
+}
+
+export interface ChannelBenchmarkStats {
+  playbook: ChannelLatencyStat;
+  ax: ChannelLatencyStat;
+  browser: ChannelLatencyStat;
+  vision: ChannelLatencyStat;
+  instant: ChannelLatencyStat;
+  ax_direct: ChannelLatencyStat;
+  macro: ChannelLatencyStat;
+}
+
 export interface ModelBenchmarkStats {
   totalTasks: number;
   completedTasks: number;
@@ -88,6 +103,7 @@ export interface ModelBenchmarkStats {
   totalTokens: number;
   totalEstimatedCostUsd: number;
   accelRatios: AccelRatios;
+  channels: ChannelBenchmarkStats;
   providers: ProviderBenchmarkStat[];
 }
 
@@ -1054,12 +1070,83 @@ export class HistoryDatabase {
     return removedIds.size;
   }
 
+  private buildChannelBenchmarkStats(
+    rawMap: Map<string, { steps: number; totalLatencyMs: number }>
+  ): ChannelBenchmarkStats {
+    const read = (key: string): ChannelLatencyStat => {
+      const entry = rawMap.get(key);
+      if (!entry || entry.steps <= 0) {
+        return { steps: 0, avgLatencyMs: 0 };
+      }
+      return {
+        steps: entry.steps,
+        avgLatencyMs: Math.round((entry.totalLatencyMs / entry.steps) * 10) / 10
+      };
+    };
+    const instant = read("instant");
+    const macro = read("macro");
+    const axDirect = read("ax_direct");
+    const browser = read("browser");
+    const vision = read("vision");
+
+    const instantEntry = rawMap.get("instant");
+    const macroEntry = rawMap.get("macro");
+    const playbookSteps = (instantEntry?.steps ?? 0) + (macroEntry?.steps ?? 0);
+    const playbookTotalMs =
+      (instantEntry?.totalLatencyMs ?? 0) + (macroEntry?.totalLatencyMs ?? 0);
+
+    return {
+      playbook: {
+        steps: playbookSteps,
+        avgLatencyMs:
+          playbookSteps > 0 ? Math.round((playbookTotalMs / playbookSteps) * 10) / 10 : 0
+      },
+      ax: axDirect,
+      browser,
+      vision,
+      instant,
+      ax_direct: axDirect,
+      macro
+    };
+  }
+
+  getChannelBenchmarkStats(): ChannelBenchmarkStats {
+    const map = new Map<string, { steps: number; totalLatencyMs: number }>();
+    if (this.sqliteDb) {
+      const rows = this.sqliteDb
+        .prepare(
+          `SELECT channel, COUNT(*) as steps, COALESCE(SUM(latency_ms), 0) as total_latency_ms
+           FROM task_steps
+           GROUP BY channel`
+        )
+        .all() as Array<{ channel: string; steps: number; total_latency_ms: number }>;
+      for (const r of rows) {
+        const key = String(r.channel ?? "").trim().toLowerCase() || "vision";
+        map.set(key, {
+          steps: Number(r.steps ?? 0),
+          totalLatencyMs: Number(r.total_latency_ms ?? 0)
+        });
+      }
+      return this.buildChannelBenchmarkStats(map);
+    }
+
+    for (const s of this.memSteps) {
+      const key = String(s.channel ?? "").trim().toLowerCase() || "vision";
+      const prev = map.get(key) ?? { steps: 0, totalLatencyMs: 0 };
+      prev.steps += 1;
+      prev.totalLatencyMs += typeof s.latencyMs === "number" && Number.isFinite(s.latencyMs) ? s.latencyMs : 0;
+      map.set(key, prev);
+    }
+    return this.buildChannelBenchmarkStats(map);
+  }
+
   /**
    * Computes aggregated benchmark stats grouped by `provider`:
    * task counts, success rate, average duration, total tokens & estimated cost,
    * and acceleration channel ratios (instant / axDirect / visionFallback).
    */
   getModelBenchmarkStats(): ModelBenchmarkStats {
+    const channels = this.getChannelBenchmarkStats();
     if (this.sqliteDb) {
       const providerRows = this.sqliteDb
         .prepare(
@@ -1178,6 +1265,7 @@ export class HistoryDatabase {
           overallRow.accel_ax ?? 0,
           overallRow.accel_vision ?? 0
         ),
+        channels,
         providers
       };
     }
@@ -1264,6 +1352,7 @@ export class HistoryDatabase {
       totalTokens: totalInputTokens + totalOutputTokens,
       totalEstimatedCostUsd,
       accelRatios: computeAccelRatios(totalInstant, totalAx, totalVision),
+      channels,
       providers
     };
   }
