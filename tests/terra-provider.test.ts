@@ -382,4 +382,107 @@ describe("GPT-6.1 Terra Responses API & Multi-Turn Closed-Loop Execution", () =>
       expect(caught!.message).toContain("Switch to a vision-capable model");
     }
   });
+
+  it("uses systemPromptOverride and maxTokens directly across all four providers without injecting OpenDive DSL", async () => {
+    const capturedPayloads: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const encoder = new TextEncoder();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        capturedPayloads.push({ url, body });
+
+        let sse = 'data: {"choices":[{"delta":{"content":"Plain answer"}}]}\n\ndata: [DONE]\n\n';
+        if (url.endsWith("/responses")) {
+          sse =
+            'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"Plain answer"}\n\n';
+        } else if (url.endsWith("/messages")) {
+          sse =
+            'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Plain answer"}}\n\n';
+        } else if (url.includes(":streamGenerateContent")) {
+          sse =
+            'data: {"candidates":[{"content":{"parts":[{"text":"Plain answer"}]}}]}\n\n';
+        }
+
+        return new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(encoder.encode(sse));
+              c.close();
+            }
+          }),
+          { status: 200 }
+        );
+      })
+    );
+
+    const customSystem = "You are a strict plain-text Q&A assistant. Never emit DSL.";
+    const req: PlanRequest = {
+      prompt: "What is on screen?",
+      systemPromptOverride: customSystem,
+      maxTokens: 777,
+      snapshot: {
+        timestamp: Date.now(),
+        dimensions: { width: 1280, height: 760, scaleFactor: 1 },
+        cursor: { x: 0, y: 0 },
+        frontmostWindow: null,
+        windows: [],
+        elements: [],
+        frameSeq: 1,
+        cursorComposited: false
+      },
+      settings: { ...DEFAULT_OPENDIVE_SETTINGS, modelSpeed: "Fastest" },
+      history: [],
+      signal: new AbortController().signal
+    };
+
+    const providers: PlannerProvider[] = [
+      new OpenAICompatProvider({
+        id: "custom:gpt-4o",
+        name: "Compat",
+        baseUrl: "https://api.example.com/v1",
+        apiKey: "k",
+        model: "gpt-4o"
+      }),
+      new OpenAITerraProvider({
+        id: "openai:gpt-6.1-terra",
+        name: "Terra",
+        baseUrl: "https://api.example.com/v1",
+        apiKey: "k",
+        model: "gpt-6.1-terra"
+      }),
+      new AnthropicProvider("claude-sonnet-4-20250514", "k"),
+      new GeminiProvider("gemini-2.5-flash", "k")
+    ];
+
+    for (const p of providers) {
+      let text = "";
+      for await (const chunk of p.streamPlan(req)) {
+        text += chunk;
+      }
+      expect(text).toBe("Plain answer");
+    }
+
+    expect(capturedPayloads).toHaveLength(4);
+
+    // 1. OpenAI Chat Completions
+    const compatMsgs = capturedPayloads[0].body.messages as Array<{ role: string; content: string }>;
+    expect(compatMsgs[0]).toEqual({ role: "system", content: customSystem });
+    expect(capturedPayloads[0].body.max_tokens).toBe(777);
+
+    // 2. OpenAI Responses API
+    expect(capturedPayloads[1].body.instructions).toBe(customSystem);
+    expect(capturedPayloads[1].body.max_output_tokens).toBe(777);
+
+    // 3. Anthropic Messages API
+    expect(capturedPayloads[2].body.system).toBe(customSystem);
+    expect(capturedPayloads[2].body.max_tokens).toBe(777);
+
+    // 4. Gemini generateContent API
+    expect(capturedPayloads[3].body.system_instruction).toEqual({
+      parts: [{ text: customSystem }]
+    });
+    expect(capturedPayloads[3].body.generationConfig).toMatchObject({ maxOutputTokens: 777 });
+  });
 });

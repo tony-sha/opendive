@@ -20,7 +20,9 @@ export class AnthropicProvider implements PlannerProvider {
 
   async *streamPlan(req: PlanRequest): AsyncIterable<string> {
     if (!this.apiKey) throw new Error("ANTHROPIC_API_KEY is not configured.");
-    const systemPrompt = buildOpenDiveSystemPrompt(req);
+    const systemPrompt = req.systemPromptOverride?.trim()
+      ? req.systemPromptOverride
+      : buildOpenDiveSystemPrompt(req);
     const content: Array<Record<string, unknown>> = [];
 
     if (req.snapshot.frameDataUrl && !req.snapshot.privacyBlocked) {
@@ -44,7 +46,7 @@ export class AnthropicProvider implements PlannerProvider {
       },
       body: JSON.stringify({
         model: this.model,
-        max_tokens: 512,
+        max_tokens: req.maxTokens ?? 512,
         stream: true,
         system: systemPrompt,
         messages: [{ role: "user", content }]
@@ -59,6 +61,8 @@ export class AnthropicProvider implements PlannerProvider {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let sseBuf = "";
+    let inputTokens = 0;
+    let outputTokens = 0;
 
     while (true) {
       const { value, done } = await reader.read();
@@ -72,14 +76,34 @@ export class AnthropicProvider implements PlannerProvider {
           const ev = JSON.parse(raw.slice(5).trim()) as {
             type?: string;
             delta?: { type?: string; text?: string };
+            message?: { usage?: { input_tokens?: number; output_tokens?: number } };
+            usage?: { input_tokens?: number; output_tokens?: number };
           };
-          if (ev.type === "content_block_delta" && ev.delta?.text) {
+          if (ev.type === "message_start" && ev.message?.usage) {
+            if (typeof ev.message.usage.input_tokens === "number") {
+              inputTokens = Math.max(inputTokens, ev.message.usage.input_tokens);
+            }
+            if (typeof ev.message.usage.output_tokens === "number") {
+              outputTokens = Math.max(outputTokens, ev.message.usage.output_tokens);
+            }
+          } else if (ev.type === "message_delta" && ev.usage) {
+            if (typeof ev.usage.input_tokens === "number") {
+              inputTokens = Math.max(inputTokens, ev.usage.input_tokens);
+            }
+            if (typeof ev.usage.output_tokens === "number") {
+              outputTokens = Math.max(outputTokens, ev.usage.output_tokens);
+            }
+          } else if (ev.type === "content_block_delta" && ev.delta?.text) {
             yield ev.delta.text;
           }
         } catch {
           // Ignore non-JSON lines
         }
       }
+    }
+
+    if (req.onUsage && (inputTokens > 0 || outputTokens > 0)) {
+      req.onUsage({ inputTokens, outputTokens });
     }
   }
 }

@@ -98,6 +98,10 @@ export class SandboxDesktopAdapter implements DesktopAdapter {
     };
   }
 
+  async getFrontmostWindow(): Promise<WindowInfo | null> {
+    return this.getWindows().find((w) => w.focused) ?? null;
+  }
+
   private getWindows(): WindowInfo[] {
     const active = this.state.activeWindowId;
     return [
@@ -452,5 +456,11 @@ export class SandboxDesktopAdapter implements DesktopAdapter {
     else if (/term|zsh|bash|终端/.test(lower)) this.state.activeWindowId = "win_term";
     else if (/bitwarden|vault|password|密码/.test(lower)) this.state.activeWindowId = "win_vault";
     this.state.actionLog.push(`open ${appName} -> ${this.state.activeWindowId}`);
+  }
+
+  async openUrl(url: string): Promise<void> {
+    this.state.activeWindowId = "win_browser";
+    this.state.browserSearch = url;
+    this.state.actionLog.push(`open_url ${url}`);
   }
 }

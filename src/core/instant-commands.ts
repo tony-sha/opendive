@@ -2,6 +2,8 @@
 // Executes common desktop actions immediately without waiting for an LLM round-trip,
 // while still routing through the exact same Safety Gate and Execution Mode.
 
+import { isPureAppLaunchTarget } from "./hybrid-executor.js";
+
 export interface InstantMatch {
   commands: string[];
   label: string;
@@ -129,8 +131,7 @@ export class InstantCommandMatcher {
     const openMatch = raw.match(/^(?:open|launch|打开)\s+([a-zA-Z0-9\u4e00-\u9fa5 ._-]{1,36})$/i);
     if (openMatch) {
       const target = openMatch[1].trim();
-      // Only treat single/two-word app names as instant commands; complex sentences go to planner
-      if (target.split(/\s+/).length <= 2 && !/review|price|email|delete|duplicate|send|find|search|帮我|查看|删除/.test(lower)) {
+      if (isPureAppLaunchTarget(target) && target.split(/\s+/).length <= 2) {
         return {
           commands: [`open ${target}`],
           label: `Opening ${target}`

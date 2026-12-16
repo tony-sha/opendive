@@ -70,6 +70,15 @@ struct CropRegionInfo: Codable {
     let imageHeight: Int
 }
 
+struct CropRegionInput {
+    let x: Int
+    let y: Int
+    let width: Int
+    let height: Int
+    let imageWidth: Int?
+    let imageHeight: Int?
+}
+
 struct SnapshotPayload: Codable {
     let width: Int
     let height: Int
@@ -79,9 +88,12 @@ struct SnapshotPayload: Codable {
     let displayOriginY: Int
     let cursorX: Int
     let cursorY: Int
+    let privacyBlocked: Bool
     let frontmost: FrontmostInfo?
     let elements: [AxNodeInfo]
     let frameDataUrl: String?
+    let thumbnailDataUrl: String?
+    let frameHash: String?
     let cursorComposited: Bool
     let cropRegion: CropRegionInfo?
     let captureSource: String
@@ -122,7 +134,7 @@ func targetDisplayForSnapshot(frontmost: FrontmostInfo?) -> (displayID: CGDirect
     let mainID = CGMainDisplayID()
     var targetID = mainID
 
-    if let fm = frontmost, let winRect = focusedWindowBounds(pid: fm.pid) {
+    if let fm = frontmost, !fm.privacyBlocked, let winRect = focusedWindowBounds(pid: fm.pid) {
         let center = CGPoint(x: winRect.midX, y: winRect.midY)
         for screen in NSScreen.screens {
             let did = cgDisplayID(for: screen)
@@ -628,12 +640,46 @@ func frontmostWindowRectFallback(pid: Int32) -> CGRect? {
     }
     return nil
 }
-func frontmostAppInfo() -> FrontmostInfo? {
+func matchesBlockedAppRule(
+    _ rule: String,
+    appName: String,
+    bundleId: String,
+    windowTitle: String?
+) -> Bool {
+    let needle = rule.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !needle.isEmpty else { return false }
+
+    let bid = bundleId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if !bid.isEmpty {
+        if bid == needle { return true }
+        if needle.contains(".") && bid.contains(needle) { return true }
+        let segments = bid.split(separator: ".").map(String.init)
+        if segments.contains(where: { needle.count >= 3 ? $0.contains(needle) : $0 == needle }) {
+            return true
+        }
+    }
+
+    let appLower = appName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if !appLower.isEmpty && appLower.contains(needle) {
+        return true
+    }
+
+    if let wt = windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+       !wt.isEmpty && wt.contains(needle) {
+        return true
+    }
+
+    return false
+}
+
+func frontmostAppInfo(blockedApps: [String] = []) -> FrontmostInfo? {
     guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
     let bundleId = app.bundleIdentifier ?? ""
     let name = app.localizedName ?? "macOS"
     let secureInput = IsSecureEventInputEnabled()
-    let blocked = secureInput || protectedBundleIDs.contains(bundleId.lowercased())
+    var blocked = secureInput
+        || protectedBundleIDs.contains(bundleId.lowercased())
+        || blockedApps.contains { matchesBlockedAppRule($0, appName: name, bundleId: bundleId, windowTitle: nil) }
 
     var windowTitle = name
     var windowRect: CGRect? = nil
@@ -648,21 +694,26 @@ func frontmostAppInfo() -> FrontmostInfo? {
                let t = titleRef as? String, !t.isEmpty {
                 windowTitle = t
             }
-            var posRef: CFTypeRef?
-            var sizeRef: CFTypeRef?
-            if AXUIElementCopyAttributeValue(winEl, kAXPositionAttribute as CFString, &posRef) == .success,
-               AXUIElementCopyAttributeValue(winEl, kAXSizeAttribute as CFString, &sizeRef) == .success,
-               let pVal = posRef, let sVal = sizeRef {
-                var pt = CGPoint.zero
-                var sz = CGSize.zero
-                AXValueGetValue(pVal as! AXValue, .cgPoint, &pt)
-                AXValueGetValue(sVal as! AXValue, .cgSize, &sz)
-                if sz.width > 0 && sz.height > 0 {
-                    windowRect = CGRect(origin: pt, size: sz)
+            if blockedApps.contains(where: { matchesBlockedAppRule($0, appName: name, bundleId: bundleId, windowTitle: windowTitle) }) {
+                blocked = true
+                windowTitle = name
+            } else {
+                var posRef: CFTypeRef?
+                var sizeRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(winEl, kAXPositionAttribute as CFString, &posRef) == .success,
+                   AXUIElementCopyAttributeValue(winEl, kAXSizeAttribute as CFString, &sizeRef) == .success,
+                   let pVal = posRef, let sVal = sizeRef {
+                    var pt = CGPoint.zero
+                    var sz = CGSize.zero
+                    AXValueGetValue(pVal as! AXValue, .cgPoint, &pt)
+                    AXValueGetValue(sVal as! AXValue, .cgSize, &sz)
+                    if sz.width > 0 && sz.height > 0 {
+                        windowRect = CGRect(origin: pt, size: sz)
+                    }
                 }
             }
         }
-        if windowRect == nil {
+        if !blocked && windowRect == nil {
             windowRect = frontmostWindowRectFallback(pid: app.processIdentifier)
         }
     }
@@ -679,6 +730,50 @@ func frontmostAppInfo() -> FrontmostInfo? {
         y: windowRect.map { Int($0.origin.y.rounded()) },
         width: windowRect.map { Int($0.size.width.rounded()) },
         height: windowRect.map { Int($0.size.height.rounded()) }
+    )
+}
+
+func resolveRequestedCropRegion(
+    _ req: CropRegionInput,
+    logicalW: Int,
+    logicalH: Int,
+    maxEdge: Int
+) -> CropRegionInfo? {
+    guard logicalW > 0, logicalH > 0, req.width > 0, req.height > 0 else { return nil }
+    let cx0 = max(0, min(logicalW - 1, req.x))
+    let cy0 = max(0, min(logicalH - 1, req.y))
+    let cx1 = min(logicalW, max(cx0 + 1, req.x + req.width))
+    let cy1 = min(logicalH, max(cy0 + 1, req.y + req.height))
+    let cropW = cx1 - cx0
+    let cropH = cy1 - cy0
+    guard cropW >= 16, cropH >= 16 else { return nil }
+
+    var outW: Int
+    var outH: Int
+    if let iw = req.imageWidth, let ih = req.imageHeight, iw > 0, ih > 0 {
+        outW = iw
+        outH = ih
+    } else {
+        // Default 2x local zoom encoding, capped to keep VLM payload compact.
+        outW = cropW * 2
+        outH = cropH * 2
+    }
+
+    let edgeCap = max(1600, maxEdge > 0 ? maxEdge : 1280)
+    let longOut = max(outW, outH)
+    if longOut > edgeCap {
+        let ratio = CGFloat(edgeCap) / CGFloat(longOut)
+        outW = max(1, Int((CGFloat(outW) * ratio).rounded()))
+        outH = max(1, Int((CGFloat(outH) * ratio).rounded()))
+    }
+
+    return CropRegionInfo(
+        x: cx0,
+        y: cy0,
+        width: cropW,
+        height: cropH,
+        imageWidth: outW,
+        imageHeight: outH
     )
 }
 
@@ -757,26 +852,79 @@ func elementSupportsPress(_ el: AXUIElement) -> Bool {
     return actions.contains(kAXPressAction as String)
 }
 
-func collectAxElements(
+func isWatermarkOverlayElement(_ el: AXUIElement) -> Bool {
+    let title = (axStringAttr(el, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if title == "WatermarkWidget" || title == "WatermarkContent" { return true }
+    let desc = (axStringAttr(el, kAXDescriptionAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if desc == "WatermarkWidget" || desc == "WatermarkContent" { return true }
+    return false
+}
+
+func preferredInteractiveWindow(for pid: pid_t) -> AXUIElement? {
+    let axApp = AXUIElementCreateApplication(pid)
+    var focusedWin: CFTypeRef?
+    if AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &focusedWin) == .success,
+       let fw = focusedWin {
+        let winEl = fw as! AXUIElement
+        if !isWatermarkOverlayElement(winEl) {
+            return winEl
+        }
+    }
+    var mainWin: CFTypeRef?
+    if AXUIElementCopyAttributeValue(axApp, kAXMainWindowAttribute as CFString, &mainWin) == .success,
+       let mw = mainWin {
+        let winEl = mw as! AXUIElement
+        if !isWatermarkOverlayElement(winEl) {
+            return winEl
+        }
+    }
+    var winsRef: CFTypeRef?
+    if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &winsRef) == .success,
+       let wins = winsRef as? [AXUIElement] {
+        for winEl in wins where !isWatermarkOverlayElement(winEl) {
+            var hiddenRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(winEl, "AXHidden" as CFString, &hiddenRef) == .success,
+               let isHidden = hiddenRef as? Bool, isHidden {
+                continue
+            }
+            var sizeRef: CFTypeRef?
+            var sz = CGSize.zero
+            if AXUIElementCopyAttributeValue(winEl, kAXSizeAttribute as CFString, &sizeRef) == .success,
+               let sVal = sizeRef {
+                AXValueGetValue(sVal as! AXValue, .cgSize, &sz)
+                if sz.width >= 50 && sz.height >= 50 {
+                    return winEl
+                }
+            }
+        }
+    }
+    return nil
+}
+
+struct AxCandidateRecord {
+    let info: AxNodeInfo
+    let element: AXUIElement
+    let globalRect: CGRect
+}
+
+func collectAxInteractiveRecords(
     pid: Int32,
     displayOrigin: CGPoint,
     screenRect: CGRect,
     viewportRect: CGRect,
     somEnabled: Bool,
-    limit: Int = 40
-) -> [AxNodeInfo] {
-    var results: [AxNodeInfo] = []
+    limit: Int = 40,
+    timeBudgetSec: Double? = nil
+) -> [AxCandidateRecord] {
+    var records: [AxCandidateRecord] = []
+    let deadline: CFAbsoluteTime? = timeBudgetSec.map { CFAbsoluteTimeGetCurrent() + $0 }
     let axApp = AXUIElementCreateApplication(pid)
-    // Enable Chromium/Electron accessibility tree (Lark/Feishu, Chrome, VS Code, etc.)
+    // Enable Chromium/Electron accessibility tree (Chromium, VS Code, messaging clients, etc.)
     AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
     AXUIElementSetAttributeValue(axApp, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
 
-    var focusedWin: CFTypeRef?
-    if AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &focusedWin) != .success {
-        AXUIElementCopyAttributeValue(axApp, kAXMainWindowAttribute as CFString, &focusedWin)
-    }
-    guard let root = focusedWin else {
-        return results
+    guard let root = preferredInteractiveWindow(for: pid) else {
+        return records
     }
 
     let interactiveRoles: Set<String> = [
@@ -787,17 +935,21 @@ func collectAxElements(
     let inputRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
     let containerRoles: Set<String> = ["AXWindow", "AXScrollArea", "AXSplitGroup", "AXApplication", "AXSheet", "AXDrawer"]
 
-    var queue: [(AXUIElement, Int)] = [(root as! AXUIElement, 0)]
+    var queue: [(AXUIElement, Int)] = [(root, 0)]
     var seenRectKeys = Set<String>()
     var seenCenters: [(label: String, cx: Int, cy: Int)] = []
     var idx = 0
     var visited = 0
-    let maxVisited = 1500
+    let maxVisited = 4000
+    let maxDepth = 48
 
-    while !queue.isEmpty && results.count < limit && visited < maxVisited {
+    while !queue.isEmpty && records.count < limit && visited < maxVisited {
+        if let limitTime = deadline, visited % 16 == 0, CFAbsoluteTimeGetCurrent() >= limitTime {
+            break
+        }
         let (el, depth) = queue.removeFirst()
         visited += 1
-        if depth > 18 { continue }
+        if depth > maxDepth { continue }
 
         var hiddenRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(el, "AXHidden" as CFString, &hiddenRef) == .success,
@@ -810,10 +962,11 @@ func collectAxElements(
         let role = (roleRef as? String) ?? ""
         if role == "AXSecureTextField" { continue }
 
+        if isWatermarkOverlayElement(el) { continue }
+
         var titleRef: CFTypeRef?
         AXUIElementCopyAttributeValue(el, kAXTitleAttribute as CFString, &titleRef)
         let elTitle = (titleRef as? String) ?? ""
-        if elTitle == "WatermarkWidget" { continue }
 
         let isStandardInteractive = interactiveRoles.contains(role)
         var posRef: CFTypeRef?
@@ -875,7 +1028,7 @@ func collectAxElements(
                         seenRectKeys.insert(rectKey)
                         seenCenters.append((label: label, cx: cx, cy: cy))
                         idx += 1
-                        results.append(AxNodeInfo(
+                        let nodeInfo = AxNodeInfo(
                             id: "ax_\(idx)",
                             somId: somEnabled ? idx : nil,
                             role: role.replacingOccurrences(of: "AX", with: "").lowercased(),
@@ -885,6 +1038,11 @@ func collectAxElements(
                             width: rw,
                             height: rh,
                             secure: false
+                        )
+                        records.append(AxCandidateRecord(
+                            info: nodeInfo,
+                            element: el,
+                            globalRect: CGRect(x: pt.x, y: pt.y, width: sz.width, height: sz.height)
                         ))
                     }
                 }
@@ -894,13 +1052,31 @@ func collectAxElements(
         var childrenRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &childrenRef) == .success,
            let children = childrenRef as? [AXUIElement] {
-            for child in children.prefix(70) {
+            for child in children.prefix(120) {
                 queue.append((child, depth + 1))
             }
         }
     }
 
-    return results
+    return records
+}
+
+func collectAxElements(
+    pid: Int32,
+    displayOrigin: CGPoint,
+    screenRect: CGRect,
+    viewportRect: CGRect,
+    somEnabled: Bool,
+    limit: Int = 40
+) -> [AxNodeInfo] {
+    return collectAxInteractiveRecords(
+        pid: pid,
+        displayOrigin: displayOrigin,
+        screenRect: screenRect,
+        viewportRect: viewportRect,
+        somEnabled: somEnabled,
+        limit: limit
+    ).map { $0.info }
 }
 
 func drawSomBadges(
@@ -989,7 +1165,94 @@ func drawSomBadges(
     }
 }
 
-func encodeFrameDataURL(
+func computeStableFrameHash(from image: CGImage) -> String? {
+    let sampleW = 64
+    let sampleH = 36
+    let byteCount = sampleW * sampleH
+    var pixels = [UInt8](repeating: 0, count: byteCount)
+    let graySpace = CGColorSpaceCreateDeviceGray()
+    let ok: Bool = pixels.withUnsafeMutableBytes { rawBuf in
+        guard let base = rawBuf.baseAddress,
+              let ctx = CGContext(
+                data: base,
+                width: sampleW,
+                height: sampleH,
+                bitsPerComponent: 8,
+                bytesPerRow: sampleW,
+                space: graySpace,
+                bitmapInfo: CGImageAlphaInfo.none.rawValue
+              ) else {
+            return false
+        }
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: sampleW, height: sampleH))
+        return true
+    }
+    guard ok else { return nil }
+
+    var hash: UInt64 = 1469598103934665603
+    for px in pixels {
+        // Mask LSB to ignore 1-level dithering/anti-aliasing jitter while preserving real UI changes.
+        let quantized = UInt64(px & 0xFE)
+        hash ^= quantized
+        hash = hash &* 1099511628211
+    }
+    return String(format: "%016llx", hash)
+}
+
+func encodeThumbnailDataURL(
+    from image: CGImage,
+    targetWidth: Int = 320,
+    initialQuality: Double = 0.55
+) -> String? {
+    let srcW = max(1, image.width)
+    let srcH = max(1, image.height)
+    let maxBytes = 24_576 // Strictly < 25 KB data URL payload
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+
+    func renderJPEGDataUrl(width: Int, quality: Double) -> String? {
+        let w = max(1, min(width, srcW))
+        let h = max(1, Int((CGFloat(srcH) * CGFloat(w) / CGFloat(srcW)).rounded()))
+        guard let ctx = CGContext(
+            data: nil,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let thumbImg = ctx.makeImage() else { return nil }
+        let rep = NSBitmapImageRep(cgImage: thumbImg)
+        let clampedQ = min(0.75, max(0.2, quality))
+        guard let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: clampedQ]) else { return nil }
+        return "data:image/jpeg;base64,\(jpeg.base64EncodedString())"
+    }
+
+    if let first = renderJPEGDataUrl(width: targetWidth, quality: initialQuality),
+       first.utf8.count <= maxBytes {
+        return first
+    }
+    if let second = renderJPEGDataUrl(width: targetWidth, quality: 0.38),
+       second.utf8.count <= maxBytes {
+        return second
+    }
+    if let third = renderJPEGDataUrl(width: min(240, targetWidth), quality: 0.34),
+       third.utf8.count <= maxBytes {
+        return third
+    }
+    return nil
+}
+
+struct RenderedFrameResult {
+    let frameDataUrl: String?
+    let thumbnailDataUrl: String?
+    let frameHash: String?
+}
+
+func renderSnapshotFrame(
     sourceImage: CGImage,
     logicalWidth: Int,
     logicalHeight: Int,
@@ -999,8 +1262,9 @@ func encodeFrameDataURL(
     elements: [AxNodeInfo],
     cursor: CGPoint,
     drawCursor: Bool,
-    somEnabled: Bool
-) -> String? {
+    somEnabled: Bool,
+    includeThumbnail: Bool
+) -> RenderedFrameResult {
     var drawSource = sourceImage
     let longEdge = max(logicalWidth, logicalHeight)
     let baseScale: CGFloat = (maxEdge > 0 && longEdge > maxEdge) ? (CGFloat(maxEdge) / CGFloat(longEdge)) : 1.0
@@ -1031,6 +1295,8 @@ func encodeFrameDataURL(
         }
     }
 
+    let frameHash = computeStableFrameHash(from: drawSource)
+
     let colorSpace = CGColorSpaceCreateDeviceRGB()
     guard let ctx = CGContext(
         data: nil,
@@ -1040,7 +1306,9 @@ func encodeFrameDataURL(
         bytesPerRow: 0,
         space: colorSpace,
         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-    ) else { return nil }
+    ) else {
+        return RenderedFrameResult(frameDataUrl: nil, thumbnailDataUrl: nil, frameHash: frameHash)
+    }
 
     ctx.interpolationQuality = .high
     ctx.draw(drawSource, in: CGRect(x: 0, y: 0, width: outW, height: outH))
@@ -1079,11 +1347,22 @@ func encodeFrameDataURL(
         }
     }
 
-    guard let outImg = ctx.makeImage() else { return nil }
+    guard let outImg = ctx.makeImage() else {
+        return RenderedFrameResult(frameDataUrl: nil, thumbnailDataUrl: nil, frameHash: frameHash)
+    }
     let rep = NSBitmapImageRep(cgImage: outImg)
     let clampedQuality = min(0.95, max(0.2, cropRegion != nil ? max(quality, 0.74) : quality))
-    guard let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: clampedQuality]) else { return nil }
-    return "data:image/jpeg;base64,\(jpeg.base64EncodedString())"
+    let frameDataUrl: String? = rep
+        .representation(using: .jpeg, properties: [.compressionFactor: clampedQuality])
+        .map { "data:image/jpeg;base64,\($0.base64EncodedString())" }
+    let thumbnailDataUrl = includeThumbnail
+        ? encodeThumbnailDataURL(from: outImg, targetWidth: 320, initialQuality: 0.55)
+        : nil
+    return RenderedFrameResult(
+        frameDataUrl: frameDataUrl,
+        thumbnailDataUrl: thumbnailDataUrl,
+        frameHash: frameHash
+    )
 }
 
 func fallbackScreencaptureCGImage(displayBounds: CGRect) -> CGImage? {
@@ -1106,9 +1385,12 @@ func buildSnapshot(
     quality: Double = 0.55,
     somEnabled: Bool = true,
     focusWindowCrop: Bool = true,
+    requestedCropRegion: CropRegionInput? = nil,
+    blockedApps: [String] = [],
+    includeThumbnail: Bool = true,
     streamCache: AnyObject?
 ) -> SnapshotPayload {
-    let fm = frontmostAppInfo()
+    let fm = frontmostAppInfo(blockedApps: blockedApps)
     let target = targetDisplayForSnapshot(frontmost: fm)
     let logicalW = Int(target.bounds.width.rounded())
     let logicalH = Int(target.bounds.height.rounded())
@@ -1119,21 +1401,47 @@ func buildSnapshot(
     let relCursor = CGPoint(x: globalCur.x - target.bounds.origin.x, y: globalCur.y - target.bounds.origin.y)
 
     let blocked = fm?.privacyBlocked ?? false
+    if blocked {
+        return SnapshotPayload(
+            width: logicalW,
+            height: logicalH,
+            scaleFactor: target.scaleFactor,
+            displayId: target.displayID,
+            displayOriginX: originX,
+            displayOriginY: originY,
+            cursorX: Int(relCursor.x.rounded()),
+            cursorY: Int(relCursor.y.rounded()),
+            privacyBlocked: true,
+            frontmost: fm,
+            elements: [],
+            frameDataUrl: nil,
+            thumbnailDataUrl: nil,
+            frameHash: nil,
+            cursorComposited: drawCursor,
+            cropRegion: nil,
+            captureSource: "privacy-blocked",
+            fps: 0,
+            framesCaptured: 0,
+            framesSkippedChangeGate: 0
+        )
+    }
 
     let screenRect = CGRect(x: 0, y: 0, width: logicalW, height: logicalH)
-    let cropRegion = computeFocusCropRegion(
+    let cropRegion = requestedCropRegion.flatMap {
+        resolveRequestedCropRegion($0, logicalW: logicalW, logicalH: logicalH, maxEdge: maxEdge)
+    } ?? computeFocusCropRegion(
         frontmost: fm,
         displayOrigin: target.bounds.origin,
         logicalW: logicalW,
         logicalH: logicalH,
         focusWindowCrop: focusWindowCrop,
-        blocked: blocked
+        blocked: false
     )
     let viewportRect = cropRegion.map {
         CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height)
     } ?? screenRect
 
-    let elements = (!blocked && fm != nil)
+    let elements = (fm != nil)
         ? collectAxElements(
             pid: fm!.pid,
             displayOrigin: target.bounds.origin,
@@ -1161,13 +1469,13 @@ func buildSnapshot(
         }
     }
 
-    if frameImg == nil && !blocked {
+    if frameImg == nil {
         frameImg = fallbackScreencaptureCGImage(displayBounds: target.bounds)
     }
 
-    let frameUrl: String? = (!blocked && frameImg != nil)
-        ? encodeFrameDataURL(
-            sourceImage: frameImg!,
+    let rendered: RenderedFrameResult = frameImg.map {
+        renderSnapshotFrame(
+            sourceImage: $0,
             logicalWidth: logicalW,
             logicalHeight: logicalH,
             maxEdge: maxEdge,
@@ -1176,9 +1484,10 @@ func buildSnapshot(
             elements: elements,
             cursor: relCursor,
             drawCursor: drawCursor,
-            somEnabled: somEnabled
+            somEnabled: somEnabled,
+            includeThumbnail: includeThumbnail
         )
-        : nil
+    } ?? RenderedFrameResult(frameDataUrl: nil, thumbnailDataUrl: nil, frameHash: nil)
 
     return SnapshotPayload(
         width: logicalW,
@@ -1189,9 +1498,12 @@ func buildSnapshot(
         displayOriginY: originY,
         cursorX: Int(relCursor.x.rounded()),
         cursorY: Int(relCursor.y.rounded()),
+        privacyBlocked: false,
         frontmost: fm,
         elements: elements,
-        frameDataUrl: frameUrl,
+        frameDataUrl: rendered.frameDataUrl,
+        thumbnailDataUrl: rendered.thumbnailDataUrl,
+        frameHash: rendered.frameHash,
         cursorComposited: drawCursor,
         cropRegion: cropRegion,
         captureSource: captureSource,
@@ -1201,6 +1513,10 @@ func buildSnapshot(
     )
 }
 
+func makeIsolatedInputSource() -> CGEventSource? {
+    CGEventSource(stateID: .privateState)
+}
+
 func virtualKeyCode(for name: String) -> CGKeyCode? {
     let map: [String: CGKeyCode] = [
         "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
@@ -1208,7 +1524,7 @@ func virtualKeyCode(for name: String) -> CGKeyCode? {
         "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28,
         "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "enter": 36, "return": 36,
         "l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46,
-        ".": 47, "tab": 48, "space": 49, "`": 50, "backspace": 51, "delete": 51, "esc": 53, "escape": 53,
+        ".": 47, "tab": 48, "space": 49, " ": 49, "`": 50, "backspace": 51, "delete": 51, "esc": 53, "escape": 53,
         "left": 123, "right": 124, "down": 125, "up": 126,
         "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100
     ]
@@ -1243,20 +1559,27 @@ func postTextReliably(_ text: String, delayMs: Int) {
         postChord("cmd+v")
         usleep(160_000)
 
-        if pb.changeCount == pastedChangeCount && !savedItems.isEmpty {
+        if pb.changeCount == pastedChangeCount {
             pb.clearContents()
-            pb.writeObjects(savedItems)
+            if !savedItems.isEmpty {
+                pb.writeObjects(savedItems)
+            }
         }
         return
     }
 
+    let src = makeIsolatedInputSource()
     for scalar in text.unicodeScalars {
-        var units = Array(String(scalar).utf16)
-        if let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true) {
+        let ch = String(scalar)
+        let vk: CGKeyCode = (ch == ch.lowercased()) ? (virtualKeyCode(for: ch) ?? 0) : 0
+        var units = Array(ch.utf16)
+        if let down = CGEvent(keyboardEventSource: src, virtualKey: vk, keyDown: true) {
+            down.flags = []
             down.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
             down.post(tap: .cghidEventTap)
         }
-        if let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) {
+        if let up = CGEvent(keyboardEventSource: src, virtualKey: vk, keyDown: false) {
+            up.flags = []
             up.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
             up.post(tap: .cghidEventTap)
         }
@@ -1267,63 +1590,588 @@ func postTextReliably(_ text: String, delayMs: Int) {
 func postChord(_ chord: String) {
     let parts = chord.lowercased().split(separator: "+").map(String.init)
     var flags: CGEventFlags = []
+    var modifierKeys: [(code: CGKeyCode, flag: CGEventFlags)] = []
     var mainKey: String?
     for p in parts {
         switch p {
-        case "cmd", "command", "super", "meta": flags.insert(.maskCommand)
-        case "ctrl", "control": flags.insert(.maskControl)
-        case "alt", "opt", "option": flags.insert(.maskAlternate)
-        case "shift": flags.insert(.maskShift)
+        case "cmd", "command", "super", "meta":
+            if !flags.contains(.maskCommand) {
+                flags.insert(.maskCommand)
+                modifierKeys.append((55, .maskCommand))
+            }
+        case "ctrl", "control":
+            if !flags.contains(.maskControl) {
+                flags.insert(.maskControl)
+                modifierKeys.append((59, .maskControl))
+            }
+        case "alt", "opt", "option":
+            if !flags.contains(.maskAlternate) {
+                flags.insert(.maskAlternate)
+                modifierKeys.append((58, .maskAlternate))
+            }
+        case "shift":
+            if !flags.contains(.maskShift) {
+                flags.insert(.maskShift)
+                modifierKeys.append((56, .maskShift))
+            }
         default: mainKey = p
         }
     }
     guard let key = mainKey, let code = virtualKeyCode(for: key) else { return }
-    if let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true) {
+
+    let src = makeIsolatedInputSource()
+
+    // Press modifier keys down first in order
+    var activeFlags: CGEventFlags = []
+    for mod in modifierKeys {
+        activeFlags.insert(mod.flag)
+        if let modDown = CGEvent(keyboardEventSource: src, virtualKey: mod.code, keyDown: true) {
+            modDown.type = .flagsChanged
+            modDown.flags = activeFlags
+            modDown.post(tap: .cghidEventTap)
+        }
+    }
+    if !modifierKeys.isEmpty {
+        usleep(6_000)
+    }
+
+    // Main key press & release with exact flags
+    if let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true) {
         down.flags = flags
         down.post(tap: .cghidEventTap)
     }
-    if let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) {
+    usleep(8_000)
+    if let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false) {
         up.flags = flags
         up.post(tap: .cghidEventTap)
+    }
+
+    // Release modifier keys in reverse order and ensure flags return to []
+    if !modifierKeys.isEmpty {
+        usleep(6_000)
+        for mod in modifierKeys.reversed() {
+            activeFlags.remove(mod.flag)
+            if let modUp = CGEvent(keyboardEventSource: src, virtualKey: mod.code, keyDown: false) {
+                modUp.type = .flagsChanged
+                modUp.flags = activeFlags
+                modUp.post(tap: .cghidEventTap)
+            }
+        }
+        usleep(6_000)
+    }
+}
+
+func performMove(x: Double, y: Double) {
+    let src = makeIsolatedInputSource()
+    if let ev = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left) {
+        ev.flags = []
+        ev.post(tap: .cghidEventTap)
+    }
+}
+
+func performMouseButton(x: Double, y: Double, button: String, down: Bool) {
+    let src = makeIsolatedInputSource()
+    let right = button == "right"
+    let type: CGEventType = down ? (right ? .rightMouseDown : .leftMouseDown) : (right ? .rightMouseUp : .leftMouseUp)
+    let cgBtn: CGMouseButton = right ? .right : .left
+    if let ev = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: cgBtn) {
+        ev.flags = []
+        ev.post(tap: .cghidEventTap)
+    }
+}
+
+func performScroll(dy: Int32, dx: Int32) {
+    let src = makeIsolatedInputSource()
+    if let ev = CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 2, wheel1: -dy, wheel2: -dx, wheel3: 0) {
+        ev.flags = []
+        ev.post(tap: .cghidEventTap)
     }
 }
 
 func performClick(x: Double, y: Double, button: String, count: Int) {
+    let src = makeIsolatedInputSource()
     let pt = CGPoint(x: x, y: y)
     let downType: CGEventType = button == "right" ? .rightMouseDown : .leftMouseDown
     let upType: CGEventType = button == "right" ? .rightMouseUp : .leftMouseUp
     let cgBtn: CGMouseButton = button == "right" ? .right : .left
-    CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+    if let moved = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left) {
+        moved.flags = []
+        moved.post(tap: .cghidEventTap)
+    }
     usleep(12_000)
     for c in 1...max(1, count) {
-        let d = CGEvent(mouseEventSource: nil, mouseType: downType, mouseCursorPosition: pt, mouseButton: cgBtn)
-        d?.setIntegerValueField(.mouseEventClickState, value: Int64(c))
-        d?.post(tap: .cghidEventTap)
-        let u = CGEvent(mouseEventSource: nil, mouseType: upType, mouseCursorPosition: pt, mouseButton: cgBtn)
-        u?.setIntegerValueField(.mouseEventClickState, value: Int64(c))
-        u?.post(tap: .cghidEventTap)
+        if let d = CGEvent(mouseEventSource: src, mouseType: downType, mouseCursorPosition: pt, mouseButton: cgBtn) {
+            d.flags = []
+            d.setIntegerValueField(.mouseEventClickState, value: Int64(c))
+            d.post(tap: .cghidEventTap)
+        }
+        if let u = CGEvent(mouseEventSource: src, mouseType: upType, mouseCursorPosition: pt, mouseButton: cgBtn) {
+            u.flags = []
+            u.setIntegerValueField(.mouseEventClickState, value: Int64(c))
+            u.post(tap: .cghidEventTap)
+        }
     }
 }
 
 func performDrag(x1: Double, y1: Double, x2: Double, y2: Double) {
+    let src = makeIsolatedInputSource()
     let p1 = CGPoint(x: x1, y: y1)
     let p2 = CGPoint(x: x2, y: y2)
-    CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: p1, mouseButton: .left)?.post(tap: .cghidEventTap)
+    if let d = CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: p1, mouseButton: .left) {
+        d.flags = []
+        d.post(tap: .cghidEventTap)
+    }
     for i in 1...12 {
         let t = Double(i) / 12.0
         let pt = CGPoint(x: x1 + (x2 - x1) * t, y: y1 + (y2 - y1) * t)
-        CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        if let drag = CGEvent(mouseEventSource: src, mouseType: .leftMouseDragged, mouseCursorPosition: pt, mouseButton: .left) {
+            drag.flags = []
+            drag.post(tap: .cghidEventTap)
+        }
         usleep(8000)
     }
-    CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: p2, mouseButton: .left)?.post(tap: .cghidEventTap)
+    if let u = CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: p2, mouseButton: .left) {
+        u.flags = []
+        u.post(tap: .cghidEventTap)
+    }
 }
 
 func releaseAllInputs() {
-    for code: CGKeyCode in [56, 59, 58, 55] {
-        CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)?.post(tap: .cghidEventTap)
+    let src = makeIsolatedInputSource()
+    for code: CGKeyCode in [54, 55, 56, 58, 59, 60, 61, 62] {
+        if let ev = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false) {
+            ev.type = .flagsChanged
+            ev.flags = []
+            ev.post(tap: .cghidEventTap)
+        }
+        if let globalEv = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) {
+            globalEv.type = .flagsChanged
+            globalEv.flags = []
+            globalEv.post(tap: .cghidEventTap)
+        }
     }
     let pt = currentGlobalCursorPoint()
-    CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+    if let mouseUp = CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left) {
+        mouseUp.flags = []
+        mouseUp.post(tap: .cghidEventTap)
+    }
+}
+
+// MARK: - Non-Cursor-Hijacking AX Semantic Actions & URL Launch
+
+struct AxActionOutcome {
+    let ok: Bool
+    let fallbackNeeded: Bool
+    let role: String?
+    let title: String?
+    let error: String?
+}
+
+func isPrivacyBlockedPid(_ pid: pid_t) -> Bool {
+    if IsSecureEventInputEnabled() { return true }
+    guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
+    let bid = (app.bundleIdentifier ?? "").lowercased()
+    if bid == overlayBundleID || protectedBundleIDs.contains(bid) {
+        return true
+    }
+    return false
+}
+
+func axStringAttr(_ el: AXUIElement, _ attr: String) -> String? {
+    var ref: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(el, attr as CFString, &ref) == .success else { return nil }
+    return ref as? String
+}
+
+func axRoleName(_ el: AXUIElement) -> String {
+    axStringAttr(el, kAXRoleAttribute) ?? ""
+}
+
+func axShortLabel(_ el: AXUIElement) -> String {
+    for attr in [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXValueAttribute] {
+        if let s = axStringAttr(el, attr) {
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return String(trimmed.prefix(80))
+            }
+        }
+    }
+    return ""
+}
+
+func axParent(_ el: AXUIElement) -> AXUIElement? {
+    var ref: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &ref) == .success,
+          let parent = ref else { return nil }
+    return (parent as! AXUIElement)
+}
+
+func axElementInsideWebArea(_ el: AXUIElement) -> Bool {
+    var cur: AXUIElement? = el
+    for _ in 0..<10 {
+        guard let node = cur else { break }
+        let role = axRoleName(node)
+        if role == "AXWebArea" { return true }
+        if role == "AXWindow" || role == "AXApplication" { break }
+        cur = axParent(node)
+    }
+    return false
+}
+
+func axTitlesCompatible(_ candidateLabel: String, expectedTitle: String?) -> Bool {
+    guard let rawExpected = expectedTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !rawExpected.isEmpty else {
+        return true
+    }
+    let genericRolePlaceholders: Set<String> = ["textarea", "textfield", "searchfield", "combobox", "button"]
+    let expected = rawExpected.lowercased()
+    let candidate = candidateLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if candidate.isEmpty {
+        return true
+    }
+    if genericRolePlaceholders.contains(expected) || genericRolePlaceholders.contains(candidate) {
+        return true
+    }
+    return candidate == expected || candidate.contains(expected) || expected.contains(candidate)
+}
+
+func axRolesCompatible(_ candidateShortRole: String, expectedRole: String?) -> Bool {
+    guard let rawExpected = expectedRole?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !rawExpected.isEmpty else {
+        return true
+    }
+    let expected = rawExpected.replacingOccurrences(of: "AX", with: "").lowercased()
+    let candidate = candidateShortRole.replacingOccurrences(of: "AX", with: "").lowercased()
+    return candidate == expected
+}
+
+func axDistance(_ pt: CGPoint, to rect: CGRect) -> CGFloat {
+    let dx = max(rect.minX - pt.x, 0, pt.x - rect.maxX)
+    let dy = max(rect.minY - pt.y, 0, pt.y - rect.maxY)
+    return hypot(dx, dy)
+}
+
+func elementSupportsSettableValue(_ el: AXUIElement) -> Bool {
+    var settable = DarwinBoolean(false)
+    return AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &settable) == .success && settable.boolValue
+}
+
+let nonAxPressRoles: Set<String> = [
+    "textfield", "textarea", "searchfield", "combobox",
+    "webarea", "statictext", "group", "genericelement"
+]
+
+func isElectronOrBrowserApp(_ fm: FrontmostInfo?) -> Bool {
+    guard let fm = fm else { return false }
+    let hay = "\(fm.app) \(fm.bundleId)".lowercased()
+    let tokens = [
+        "electron", "chromium", "chrome", "arc", "edge", "brave", "firefox", "webkit", "safari",
+        "lark", "feishu", "slack", "discord", "vscode", "visual studio code", "cursor",
+        "wechat", "weixin", "xinwechat", "wework", "wecom", "dingtalk",
+        "obsidian", "notion", "figma", "spotify", "whatsapp", "telegram"
+    ]
+    return tokens.contains { hay.contains($0) }
+}
+
+func findAxElementInFrontmostTree(
+    pid: pid_t,
+    x: Double?,
+    y: Double?,
+    role: String?,
+    title: String?,
+    index: Int?,
+    forPress: Bool,
+    forInput: Bool
+) -> AXUIElement? {
+    let fm = frontmostAppInfo()
+    let target = targetDisplayForSnapshot(frontmost: fm)
+    let logicalW = Int(target.bounds.width.rounded())
+    let logicalH = Int(target.bounds.height.rounded())
+    let screenRect = CGRect(x: 0, y: 0, width: logicalW, height: logicalH)
+    let records = collectAxInteractiveRecords(
+        pid: pid,
+        displayOrigin: target.bounds.origin,
+        screenRect: screenRect,
+        viewportRect: screenRect,
+        somEnabled: true,
+        limit: 40,
+        timeBudgetSec: 0.12
+    )
+
+    let targetPt: CGPoint? = (x != nil && y != nil) ? CGPoint(x: x!, y: y!) : nil
+
+    // 1. Coordinate containment match inside real window (bypasses transparent Watermark overlays)
+    if let pt = targetPt {
+        let hits = records.filter { rec in
+            guard rec.globalRect.insetBy(dx: -6, dy: -6).contains(pt) else { return false }
+            guard axTitlesCompatible(rec.info.label, expectedTitle: title),
+                  axRolesCompatible(rec.info.role, expectedRole: role) else {
+                return false
+            }
+            if forPress { return elementSupportsPress(rec.element) }
+            if forInput { return elementSupportsSettableValue(rec.element) }
+            return true
+        }
+        if let smallest = hits.min(by: {
+            ($0.globalRect.width * $0.globalRect.height) < ($1.globalRect.width * $1.globalRect.height)
+        }) {
+            return smallest.element
+        }
+    }
+
+    // 2. Verified SoM #N match: refuse if label/role or geometry drifted (prevents clicking wrong sidebar tabs)
+    if let targetIdx = index {
+        if let rec = records.first(where: { $0.info.somId == targetIdx }) {
+            let labelOk = axTitlesCompatible(rec.info.label, expectedTitle: title)
+            let roleOk = axRolesCompatible(rec.info.role, expectedRole: role)
+            let distOk = targetPt.map { axDistance($0, to: rec.globalRect) <= 80.0 } ?? true
+            if labelOk && roleOk && distOk {
+                return rec.element
+            }
+        }
+        return nil
+    }
+
+    // 3. Semantic (role + title) match when no SoM index was provided
+    if (role != nil && !role!.isEmpty) || (title != nil && !title!.isEmpty) {
+        if let rec = records.first(where: { rec in
+            let roleOk = axRolesCompatible(rec.info.role, expectedRole: role)
+            let titleOk = axTitlesCompatible(rec.info.label, expectedTitle: title)
+            let distOk = targetPt.map { axDistance($0, to: rec.globalRect) <= 80.0 } ?? true
+            return roleOk && titleOk && distOk
+        }) {
+            return rec.element
+        }
+    }
+
+    return nil
+}
+
+func resolveTargetAxElement(
+    x: Double?,
+    y: Double?,
+    role: String?,
+    title: String?,
+    index: Int?,
+    forPress: Bool,
+    forInput: Bool
+) -> (element: AXUIElement?, privacyBlocked: Bool) {
+    if let fm = frontmostAppInfo(), fm.privacyBlocked {
+        return (nil, true)
+    }
+
+    if let gx = x, let gy = y {
+        let sysWide = AXUIElementCreateSystemWide()
+        var hitRef: AXUIElement?
+        if AXUIElementCopyElementAtPosition(sysWide, Float(gx), Float(gy), &hitRef) == .success,
+           let hit = hitRef {
+            var hitPid: pid_t = 0
+            AXUIElementGetPid(hit, &hitPid)
+            if isPrivacyBlockedPid(hitPid) {
+                return (nil, true)
+            }
+            var cur: AXUIElement? = hit
+            var hitWatermark = false
+            var matchedNode: AXUIElement? = nil
+            for _ in 0..<6 {
+                guard let node = cur else { break }
+                if isWatermarkOverlayElement(node) {
+                    hitWatermark = true
+                    break
+                }
+                let rawRole = axRoleName(node)
+                if rawRole == "AXSecureTextField" {
+                    return (nil, true)
+                }
+                if rawRole == "AXWindow" || rawRole == "AXApplication" {
+                    break
+                }
+                if matchedNode == nil {
+                    if forPress && elementSupportsPress(node) {
+                        matchedNode = node
+                    } else if forInput && elementSupportsSettableValue(node) {
+                        matchedNode = node
+                    }
+                }
+                cur = axParent(node)
+            }
+            if !hitWatermark, let node = matchedNode {
+                let candidateRole = axRoleName(node)
+                let candidateLabel = axShortLabel(node)
+                if axTitlesCompatible(candidateLabel, expectedTitle: title)
+                    && axRolesCompatible(candidateRole, expectedRole: role) {
+                    return (node, false)
+                }
+            }
+        }
+    }
+
+    if let app = NSWorkspace.shared.frontmostApplication {
+        let pid = app.processIdentifier
+        if isPrivacyBlockedPid(pid) {
+            return (nil, true)
+        }
+        if (x != nil && y != nil) || index != nil || (role != nil && !role!.isEmpty) || (title != nil && !title!.isEmpty) {
+            if let matched = findAxElementInFrontmostTree(
+                pid: pid,
+                x: x,
+                y: y,
+                role: role,
+                title: title,
+                index: index,
+                forPress: forPress,
+                forInput: forInput
+            ) {
+                return (matched, false)
+            }
+        }
+        if forInput && x == nil && y == nil {
+            let axApp = AXUIElementCreateApplication(pid)
+            var focusedRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(axApp, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+               let focused = focusedRef {
+                let el = focused as! AXUIElement
+                if axRoleName(el) == "AXSecureTextField" {
+                    return (nil, true)
+                }
+                return (el, false)
+            }
+        }
+    }
+
+    return (nil, false)
+}
+
+func performAxPress(x: Double?, y: Double?, role: String?, title: String?, index: Int?) -> AxActionOutcome {
+    if let rawRole = role?.replacingOccurrences(of: "AX", with: "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+       !rawRole.isEmpty,
+       nonAxPressRoles.contains(rawRole) {
+        return AxActionOutcome(ok: false, fallbackNeeded: true, role: rawRole, title: title, error: "Role '\(rawRole)' requires CGEvent click for reliable focus")
+    }
+    if let fm = frontmostAppInfo() {
+        if fm.privacyBlocked {
+            return AxActionOutcome(ok: false, fallbackNeeded: false, role: nil, title: nil, error: "Blocked by Privacy Shield")
+        }
+        if isElectronOrBrowserApp(fm) {
+            return AxActionOutcome(ok: false, fallbackNeeded: true, role: role, title: title, error: "Electron/browser window uses fast CGEvent click")
+        }
+    }
+
+    let resolved = resolveTargetAxElement(
+        x: x,
+        y: y,
+        role: role,
+        title: title,
+        index: index,
+        forPress: true,
+        forInput: false
+    )
+    if resolved.privacyBlocked {
+        return AxActionOutcome(ok: false, fallbackNeeded: false, role: nil, title: nil, error: "Blocked by Privacy Shield")
+    }
+    guard let el = resolved.element, !isWatermarkOverlayElement(el) else {
+        return AxActionOutcome(ok: false, fallbackNeeded: true, role: nil, title: nil, error: "No pressable AX element found at target")
+    }
+    let elRole = axRoleName(el).replacingOccurrences(of: "AX", with: "").lowercased()
+    let elTitle = axShortLabel(el)
+    if nonAxPressRoles.contains(elRole) || axElementInsideWebArea(el) {
+        return AxActionOutcome(ok: false, fallbackNeeded: true, role: elRole, title: elTitle, error: "WebArea/input element requires CGEvent click")
+    }
+    if !axTitlesCompatible(elTitle, expectedTitle: title) || !axRolesCompatible(elRole, expectedRole: role) {
+        return AxActionOutcome(ok: false, fallbackNeeded: true, role: elRole, title: elTitle, error: "AX target semantic mismatch; fallback needed")
+    }
+    guard elementSupportsPress(el) else {
+        return AxActionOutcome(ok: false, fallbackNeeded: true, role: elRole, title: elTitle, error: "Target element does not support kAXPressAction")
+    }
+    let err = AXUIElementPerformAction(el, kAXPressAction as CFString)
+    if err == .success {
+        return AxActionOutcome(ok: true, fallbackNeeded: false, role: elRole, title: elTitle, error: nil)
+    }
+    return AxActionOutcome(ok: false, fallbackNeeded: true, role: elRole, title: elTitle, error: "AXPress failed (code \(err.rawValue))")
+}
+
+func performAxSetValue(
+    text: String,
+    x: Double?,
+    y: Double?,
+    role: String?,
+    title: String?,
+    index: Int?,
+    focus: Bool,
+    submit: Bool
+) -> AxActionOutcome {
+    let resolved = resolveTargetAxElement(
+        x: x,
+        y: y,
+        role: role,
+        title: title,
+        index: index,
+        forPress: false,
+        forInput: true
+    )
+    if resolved.privacyBlocked {
+        return AxActionOutcome(ok: false, fallbackNeeded: false, role: nil, title: nil, error: "Blocked by Privacy Shield")
+    }
+    guard let el = resolved.element else {
+        return AxActionOutcome(ok: false, fallbackNeeded: true, role: nil, title: nil, error: "No AX input element found")
+    }
+
+    let rawRole = axRoleName(el)
+    if rawRole == "AXSecureTextField" {
+        return AxActionOutcome(ok: false, fallbackNeeded: false, role: "securetextfield", title: nil, error: "Blocked secure text field")
+    }
+    let elRole = rawRole.replacingOccurrences(of: "AX", with: "").lowercased()
+    let elTitle = axShortLabel(el)
+
+    // Web/Electron DOM inputs inside AXWebArea frequently ignore kAXValueAttribute synthetic JS events
+    if axElementInsideWebArea(el) {
+        return AxActionOutcome(ok: false, fallbackNeeded: true, role: elRole, title: elTitle, error: "Web/Electron input requires paste fallback")
+    }
+
+    var isSettable = DarwinBoolean(false)
+    let settableStatus = AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &isSettable)
+    guard settableStatus == .success, isSettable.boolValue else {
+        return AxActionOutcome(ok: false, fallbackNeeded: true, role: elRole, title: elTitle, error: "AXValue is not settable on target control")
+    }
+
+    if focus {
+        _ = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    }
+
+    let setErr = AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, text as CFTypeRef)
+    guard setErr == .success else {
+        return AxActionOutcome(ok: false, fallbackNeeded: true, role: elRole, title: elTitle, error: "AXSetValue failed (code \(setErr.rawValue))")
+    }
+
+    // Read-back verification to ensure custom-drawn controls did not silently no-op
+    var verifyRef: CFTypeRef?
+    if AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &verifyRef) != .success ||
+       (verifyRef as? String) != text {
+        return AxActionOutcome(ok: false, fallbackNeeded: true, role: elRole, title: elTitle, error: "AXValue verification mismatch; fallback needed")
+    }
+
+    if submit {
+        postChord("enter")
+    }
+    return AxActionOutcome(ok: true, fallbackNeeded: false, role: elRole, title: elTitle, error: nil)
+}
+
+func performOpenUrl(_ rawUrl: String) -> (ok: Bool, url: String?, error: String?) {
+    let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(), !scheme.isEmpty else {
+        return (false, nil, "Invalid URL: '\(rawUrl)'")
+    }
+    guard scheme == "http" || scheme == "https" else {
+        return (false, nil, "Blocked unsafe URL scheme '\(scheme)': only http and https are allowed")
+    }
+    guard let host = url.host, !host.isEmpty else {
+        return (false, nil, "Invalid URL host: '\(rawUrl)'")
+    }
+    let opened = NSWorkspace.shared.open(url)
+    if opened {
+        return (true, url.absoluteString, nil)
+    }
+    return (false, url.absoluteString, "Failed to open URL: \(url.absoluteString)")
 }
 
 func runDaemon(fps: Int) {
@@ -1352,12 +2200,35 @@ func runDaemon(fps: Int) {
             let quality = (req["quality"] as? Double) ?? (req["quality"] as? Int).map { Double($0) } ?? 0.55
             let somEnabled = (req["somEnabled"] as? Bool) ?? true
             let focusWindowCrop = (req["focusWindowCrop"] as? Bool) ?? true
+            let includeThumbnail = (req["includeThumbnail"] as? Bool) ?? true
+            let blockedApps: [String] = (req["blockedApps"] as? [String])
+                ?? (req["blockedApps"] as? [Any])?.compactMap { $0 as? String }
+                ?? []
+            var requestedCropRegion: CropRegionInput? = nil
+            if let cropDict = req["cropRegion"] as? [String: Any],
+               let rx = (cropDict["x"] as? NSNumber)?.doubleValue,
+               let ry = (cropDict["y"] as? NSNumber)?.doubleValue,
+               let rw = (cropDict["width"] as? NSNumber)?.doubleValue,
+               let rh = (cropDict["height"] as? NSNumber)?.doubleValue,
+               rw > 0, rh > 0 {
+                requestedCropRegion = CropRegionInput(
+                    x: Int(rx.rounded()),
+                    y: Int(ry.rounded()),
+                    width: Int(rw.rounded()),
+                    height: Int(rh.rounded()),
+                    imageWidth: (cropDict["imageWidth"] as? NSNumber)?.intValue,
+                    imageHeight: (cropDict["imageHeight"] as? NSNumber)?.intValue
+                )
+            }
             let snap = buildSnapshot(
                 drawCursor: drawCursor,
                 maxEdge: maxEdge,
                 quality: quality,
                 somEnabled: somEnabled,
                 focusWindowCrop: focusWindowCrop,
+                requestedCropRegion: requestedCropRegion,
+                blockedApps: blockedApps,
+                includeThumbnail: includeThumbnail,
                 streamCache: streamCache
             )
             if let encoded = try? JSONEncoder().encode(snap),
@@ -1367,7 +2238,7 @@ func runDaemon(fps: Int) {
         case "move":
             let x = (req["x"] as? Double) ?? 0
             let y = (req["y"] as? Double) ?? 0
-            CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)?.post(tap: .cghidEventTap)
+            performMove(x: x, y: y)
         case "click":
             performClick(
                 x: (req["x"] as? Double) ?? 0,
@@ -1378,13 +2249,11 @@ func runDaemon(fps: Int) {
         case "down":
             let x = (req["x"] as? Double) ?? 0
             let y = (req["y"] as? Double) ?? 0
-            let right = ((req["button"] as? String) ?? "left") == "right"
-            CGEvent(mouseEventSource: nil, mouseType: right ? .rightMouseDown : .leftMouseDown, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: right ? .right : .left)?.post(tap: .cghidEventTap)
+            performMouseButton(x: x, y: y, button: (req["button"] as? String) ?? "left", down: true)
         case "up":
             let x = (req["x"] as? Double) ?? 0
             let y = (req["y"] as? Double) ?? 0
-            let right = ((req["button"] as? String) ?? "left") == "right"
-            CGEvent(mouseEventSource: nil, mouseType: right ? .rightMouseUp : .leftMouseUp, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: right ? .right : .left)?.post(tap: .cghidEventTap)
+            performMouseButton(x: x, y: y, button: (req["button"] as? String) ?? "left", down: false)
         case "drag":
             performDrag(
                 x1: (req["x1"] as? Double) ?? 0,
@@ -1395,7 +2264,7 @@ func runDaemon(fps: Int) {
         case "scroll":
             let dy = Int32((req["dy"] as? Int) ?? 0)
             let dx = Int32((req["dx"] as? Int) ?? 0)
-            CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: -dy, wheel2: -dx, wheel3: 0)?.post(tap: .cghidEventTap)
+            performScroll(dy: dy, dx: dx)
         case "type":
             postTextReliably((req["text"] as? String) ?? "", delayMs: (req["delayMs"] as? Int) ?? 8)
         case "press":
@@ -1413,6 +2282,63 @@ func runDaemon(fps: Int) {
             } else {
                 responseObj["ok"] = false
                 responseObj["error"] = res.error ?? "Failed to open '\(appName)'"
+            }
+        case "ax-press":
+            let x = (req["x"] as? NSNumber)?.doubleValue
+            let y = (req["y"] as? NSNumber)?.doubleValue
+            let role = req["role"] as? String
+            let title = (req["title"] as? String) ?? (req["label"] as? String)
+            let index = (req["index"] as? NSNumber)?.intValue
+            let outcome = performAxPress(x: x, y: y, role: role, title: title, index: index)
+            responseObj["ok"] = outcome.ok
+            responseObj["fallbackNeeded"] = outcome.fallbackNeeded
+            if outcome.ok {
+                responseObj["data"] = [
+                    "method": "ax-press",
+                    "role": outcome.role ?? "",
+                    "title": outcome.title ?? ""
+                ]
+            } else {
+                responseObj["error"] = outcome.error ?? "ax-press failed"
+            }
+        case "ax-set-value":
+            let text = (req["text"] as? String) ?? ""
+            let x = (req["x"] as? NSNumber)?.doubleValue
+            let y = (req["y"] as? NSNumber)?.doubleValue
+            let role = req["role"] as? String
+            let title = (req["title"] as? String) ?? (req["label"] as? String)
+            let index = (req["index"] as? NSNumber)?.intValue
+            let focus = (req["focus"] as? Bool) ?? true
+            let submit = (req["submit"] as? Bool) ?? false
+            let outcome = performAxSetValue(
+                text: text,
+                x: x,
+                y: y,
+                role: role,
+                title: title,
+                index: index,
+                focus: focus,
+                submit: submit
+            )
+            responseObj["ok"] = outcome.ok
+            responseObj["fallbackNeeded"] = outcome.fallbackNeeded
+            if outcome.ok {
+                responseObj["data"] = [
+                    "method": "ax-set-value",
+                    "role": outcome.role ?? "",
+                    "title": outcome.title ?? ""
+                ]
+            } else {
+                responseObj["error"] = outcome.error ?? "ax-set-value failed"
+            }
+        case "open-url":
+            let rawUrl = (req["url"] as? String) ?? ""
+            let res = performOpenUrl(rawUrl)
+            if res.ok {
+                responseObj["data"] = ["url": res.url ?? rawUrl]
+            } else {
+                responseObj["ok"] = false
+                responseObj["error"] = res.error ?? "Failed to open URL"
             }
         default:
             responseObj["ok"] = false
@@ -1432,7 +2358,7 @@ struct OpenDiveBridge {
     static func main() {
         let args = CommandLine.arguments
         guard args.count >= 2 else {
-            fputs("Usage: opendive-mac-bridge <daemon|snapshot|frontmost|move|click|down|up|drag|scroll|type|press|release|open>\n", stderr)
+            fputs("Usage: opendive-mac-bridge <daemon|snapshot|frontmost|move|click|down|up|drag|scroll|type|press|release|open|ax-press|ax-set-value|open-url>\n", stderr)
             exit(1)
         }
 
@@ -1458,18 +2384,16 @@ struct OpenDiveBridge {
             }
         case "move":
             guard args.count >= 4, let x = Double(args[2]), let y = Double(args[3]) else { exit(2) }
-            CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)?.post(tap: .cghidEventTap)
+            performMove(x: x, y: y)
         case "click":
             guard args.count >= 4, let x = Double(args[2]), let y = Double(args[3]) else { exit(2) }
             performClick(x: x, y: y, button: args.count >= 5 ? args[4] : "left", count: args.count >= 6 ? (Int(args[5]) ?? 1) : 1)
         case "down":
             guard args.count >= 4, let x = Double(args[2]), let y = Double(args[3]) else { exit(2) }
-            let right = args.count >= 5 && args[4] == "right"
-            CGEvent(mouseEventSource: nil, mouseType: right ? .rightMouseDown : .leftMouseDown, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: right ? .right : .left)?.post(tap: .cghidEventTap)
+            performMouseButton(x: x, y: y, button: args.count >= 5 ? args[4] : "left", down: true)
         case "up":
             guard args.count >= 4, let x = Double(args[2]), let y = Double(args[3]) else { exit(2) }
-            let right = args.count >= 5 && args[4] == "right"
-            CGEvent(mouseEventSource: nil, mouseType: right ? .rightMouseUp : .leftMouseUp, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: right ? .right : .left)?.post(tap: .cghidEventTap)
+            performMouseButton(x: x, y: y, button: args.count >= 5 ? args[4] : "left", down: false)
         case "drag":
             guard args.count >= 6,
                   let x1 = Double(args[2]), let y1 = Double(args[3]),
@@ -1478,7 +2402,7 @@ struct OpenDiveBridge {
         case "scroll":
             guard args.count >= 3, let dy = Int32(args[2]) else { exit(2) }
             let dx: Int32 = args.count >= 4 ? (Int32(args[3]) ?? 0) : 0
-            CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: -dy, wheel2: -dx, wheel3: 0)?.post(tap: .cghidEventTap)
+            performScroll(dy: dy, dx: dx)
         case "type":
             guard args.count >= 3 else { exit(2) }
             postTextReliably(args[2], delayMs: args.count >= 4 ? (Int(args[3]) ?? 8) : 8)
@@ -1498,6 +2422,67 @@ struct OpenDiveBridge {
                 }
             } else {
                 fputs("\(res.error ?? "Failed to open app")\n", stderr)
+                exit(1)
+            }
+        case "ax-press":
+            let x = args.count >= 3 ? Double(args[2]) : nil
+            let y = args.count >= 4 ? Double(args[3]) : nil
+            let role = args.count >= 5 ? args[4] : nil
+            let title = args.count >= 6 ? args[5] : nil
+            let index = args.count >= 7 ? Int(args[6]) : nil
+            let res = performAxPress(x: x, y: y, role: role, title: title, index: index)
+            let out: [String: Any] = [
+                "ok": res.ok,
+                "fallbackNeeded": res.fallbackNeeded,
+                "role": res.role ?? "",
+                "title": res.title ?? "",
+                "error": res.error ?? ""
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: out),
+               let str = String(data: data, encoding: .utf8) {
+                print(str)
+            }
+            if !res.ok { exit(1) }
+        case "ax-set-value":
+            guard args.count >= 3 else { exit(2) }
+            let text = args[2]
+            let submit = args.contains("--submit")
+            let numericArgs = args.dropFirst(3).filter { $0 != "--submit" }
+            let x = numericArgs.first.flatMap { Double($0) }
+            let y = numericArgs.dropFirst().first.flatMap { Double($0) }
+            let res = performAxSetValue(
+                text: text,
+                x: x,
+                y: y,
+                role: nil,
+                title: nil,
+                index: nil,
+                focus: true,
+                submit: submit
+            )
+            let out: [String: Any] = [
+                "ok": res.ok,
+                "fallbackNeeded": res.fallbackNeeded,
+                "role": res.role ?? "",
+                "title": res.title ?? "",
+                "error": res.error ?? ""
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: out),
+               let str = String(data: data, encoding: .utf8) {
+                print(str)
+            }
+            if !res.ok { exit(1) }
+        case "open-url":
+            guard args.count >= 3 else { exit(2) }
+            let res = performOpenUrl(args[2])
+            if res.ok {
+                let out: [String: String] = ["ok": "true", "url": res.url ?? args[2]]
+                if let data = try? JSONSerialization.data(withJSONObject: out),
+                   let str = String(data: data, encoding: .utf8) {
+                    print(str)
+                }
+            } else {
+                fputs("\(res.error ?? "Failed to open URL")\n", stderr)
                 exit(1)
             }
         default:

@@ -29,7 +29,7 @@ import { GlassComposer } from "./components/GlassComposer";
 import { InkwashOverlay } from "./components/InkwashOverlay";
 import { MacControlConsole } from "./components/MacControlConsole";
 import { SettingsModal } from "./components/SettingsModal";
-import { getUiCopy, saveLanguage, type UILanguage } from "./i18n";
+import { getInitialLanguage, getUiCopy, saveLanguage, type UILanguage } from "./i18n";
 
 export const App: React.FC = () => {
   const [connected, setConnected] = useState(false);
@@ -45,7 +45,7 @@ export const App: React.FC = () => {
     annotations: [],
     pendingConfirm: null,
     canvases: ["desktop"],
-    label: "Connecting to /realtime/od...",
+    label: getUiCopy(getInitialLanguage()).connectingLabel,
     launcherState: "visible",
     bgHighlightEnabled: false,
     bgHighlightColor: "#fde047"
@@ -56,6 +56,7 @@ export const App: React.FC = () => {
   const [tasks, setTasks] = useState<OpenDiveTask[]>([]);
   const [macros, setMacros] = useState<OpenDiveMacro[]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [historyRefreshSignal, setHistoryRefreshSignal] = useState(0);
   const [notes, setNotes] = useState<VfsNote[]>([]);
   const [permissions, setPermissions] = useState<PermissionsStateResponse | null>(null);
   const [permissionsLoading, setPermissionsLoading] = useState(false);
@@ -113,11 +114,27 @@ export const App: React.FC = () => {
     [refreshPermissions]
   );
 
+  const refreshMacros = useCallback(async () => {
+    try {
+      const res = await fetch("/api/macros");
+      if (!res.ok) return;
+      const d = (await res.json()) as { macros?: OpenDiveMacro[] };
+      if (Array.isArray(d.macros)) {
+        setMacros(d.macros);
+      }
+    } catch {
+      // Ignore transient fetch errors
+    }
+  }, []);
+
   const refreshState = useCallback(async () => {
     try {
-      const res = await fetch("/api/state");
-      if (!res.ok) return;
-      const d = (await res.json()) as {
+      const [stateRes, macrosRes] = await Promise.all([
+        fetch("/api/state"),
+        fetch("/api/macros").catch(() => null)
+      ]);
+      if (!stateRes.ok) return;
+      const d = (await stateRes.json()) as {
         platform?: PlatformName;
         settings: OpenDiveSettings;
         overlay: OverlayStateSnapshot;
@@ -137,7 +154,18 @@ export const App: React.FC = () => {
       setSnapshot(d.snapshot);
       if (d.sandboxState) setSandboxState(d.sandboxState);
       setTasks(d.tasks);
-      if (Array.isArray(d.macros)) setMacros(d.macros);
+      if (macrosRes && macrosRes.ok) {
+        const enriched = (await macrosRes.json().catch(() => null)) as {
+          macros?: OpenDiveMacro[];
+        } | null;
+        if (enriched && Array.isArray(enriched.macros)) {
+          setMacros(enriched.macros);
+        } else if (Array.isArray(d.macros)) {
+          setMacros(d.macros);
+        }
+      } else if (Array.isArray(d.macros)) {
+        setMacros(d.macros);
+      }
       if (Array.isArray(d.history)) setHistory(d.history);
       setNotes(d.notes);
       setTelemetry(d.telemetry);
@@ -223,6 +251,7 @@ export const App: React.FC = () => {
             if (d.telemetry) setTelemetry(d.telemetry as TelemetrySummary);
             if (Array.isArray(d.providers)) setProviders(d.providers as ProviderDescriptor[]);
             if (d.providerCatalog) setProviderCatalog(d.providerCatalog as ProviderCatalog);
+            setHistoryRefreshSignal((n) => n + 1);
             void refreshState();
           } else if (env.type === "settings.updated") {
             setSettings((prev) => ({
@@ -249,6 +278,7 @@ export const App: React.FC = () => {
             }
           } else if (env.type === "telemetry.report" || env.type === "task.finish") {
             if (env.data.summary) setTelemetry(env.data.summary as TelemetrySummary);
+            setHistoryRefreshSignal((n) => n + 1);
             void refreshState();
           } else if (env.type === "tool.result.submit" && env.data.kind === "speech_reply") {
             const text = String(env.data.text ?? "");
@@ -483,6 +513,7 @@ export const App: React.FC = () => {
               tasks={tasks}
               macros={macros}
               history={history}
+              historyRefreshSignal={historyRefreshSignal}
               telemetry={telemetry}
               pendingConfirm={overlay.pendingConfirm}
               permissions={permissions}
@@ -490,7 +521,7 @@ export const App: React.FC = () => {
               openingPermission={openingPermission}
               onRefreshPermissions={() => void refreshPermissions()}
               onOpenPermission={(key) => void handleOpenPermission(key)}
-              onRefreshMacros={refreshState}
+              onRefreshMacros={refreshMacros}
               onUpdateSettings={handleUpdateSettings}
               onOpenSettings={() => setSettingsOpen(true)}
               onApproveConfirm={() => sendWs("confirm.approve")}
@@ -507,6 +538,8 @@ export const App: React.FC = () => {
               label={overlay.label}
               settings={settings}
               onSubmit={(prompt, source) => sendWs("input.text.append", { text: prompt, source })}
+              onApproveConfirm={() => sendWs("confirm.approve")}
+              onCancelConfirm={() => sendWs("confirm.cancel")}
               onStop={() => sendWs("computer.input.nack", { scope: "stop_button", reason: "Stopped by user" })}
               onClearAnnotations={() => sendWs("annotations.clear")}
               onModeChange={(mode: ExecutionMode) => handleUpdateSettings({ mode })}
@@ -564,6 +597,8 @@ export const App: React.FC = () => {
               label={overlay.label}
               settings={settings}
               onSubmit={(prompt, source) => sendWs("input.text.append", { text: prompt, source })}
+              onApproveConfirm={() => sendWs("confirm.approve")}
+              onCancelConfirm={() => sendWs("confirm.cancel")}
               onStop={() => sendWs("computer.input.nack", { scope: "stop_button", reason: "Stopped by user" })}
               onClearAnnotations={() => sendWs("annotations.clear")}
               onModeChange={(mode: ExecutionMode) => handleUpdateSettings({ mode })}
@@ -580,6 +615,8 @@ export const App: React.FC = () => {
           telemetry={telemetry}
           tasks={tasks}
           notes={notes}
+          historyRefreshSignal={historyRefreshSignal}
+          onRefreshMacros={refreshMacros}
           onExecuteDsl={(lines) => sendWs("computer.commands", { lines })}
         />
       </main>

@@ -24,7 +24,9 @@ export class GeminiProvider implements PlannerProvider {
 
   async *streamPlan(req: PlanRequest): AsyncIterable<string> {
     if (!this.apiKey) throw new Error("GEMINI_API_KEY is not configured.");
-    const systemPrompt = buildOpenDiveSystemPrompt(req);
+    const systemPrompt = req.systemPromptOverride?.trim()
+      ? req.systemPromptOverride
+      : buildOpenDiveSystemPrompt(req);
     const parts: Array<Record<string, unknown>> = [{ text: req.prompt }];
 
     if (req.snapshot.frameDataUrl && !req.snapshot.privacyBlocked) {
@@ -47,7 +49,7 @@ export class GeminiProvider implements PlannerProvider {
       body: JSON.stringify({
         system_instruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: "user", parts }],
-        generationConfig: { temperature: 0.1, maxOutputTokens: 512 }
+        generationConfig: { temperature: 0.1, maxOutputTokens: req.maxTokens ?? 512 }
       })
     });
 
@@ -59,6 +61,8 @@ export class GeminiProvider implements PlannerProvider {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let sseBuf = "";
+    let inputTokens = 0;
+    let outputTokens = 0;
 
     while (true) {
       const { value, done } = await reader.read();
@@ -71,13 +75,29 @@ export class GeminiProvider implements PlannerProvider {
         try {
           const ev = JSON.parse(raw.slice(5).trim()) as {
             candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+            usageMetadata?: {
+              promptTokenCount?: number;
+              candidatesTokenCount?: number;
+            };
           };
+          if (ev.usageMetadata) {
+            if (typeof ev.usageMetadata.promptTokenCount === "number") {
+              inputTokens = Math.max(inputTokens, ev.usageMetadata.promptTokenCount);
+            }
+            if (typeof ev.usageMetadata.candidatesTokenCount === "number") {
+              outputTokens = Math.max(outputTokens, ev.usageMetadata.candidatesTokenCount);
+            }
+          }
           const text = ev.candidates?.[0]?.content?.parts?.[0]?.text;
           if (text) yield text;
         } catch {
           // Ignore keepalives
         }
       }
+    }
+
+    if (req.onUsage && (inputTokens > 0 || outputTokens > 0)) {
+      req.onUsage({ inputTokens, outputTokens });
     }
   }
 }

@@ -134,6 +134,40 @@ export function parseOpenDiveLine(
     return { command: { kind: "text", raw: line, content } };
   }
 
+  // Handle SoM-targeted `type #N "<text>"` or `type #N <text>`
+  if (/^type\s+/i.test(line)) {
+    if (holdState && holdState.heldKeys.size > 0) {
+      return { error: "Use release before text when any keys or modifiers are held." };
+    }
+    const somMatch = line.match(/^type\s+(#\S+)(?:\s+([\s\S]+))?$/i);
+    if (somMatch) {
+      const somId = parseSomRef(somMatch[1]);
+      if (somId === null) {
+        return { error: "Invalid SoM element reference in type: use #1, #2, ..." };
+      }
+      const rawContent = (somMatch[2] ?? "").trim();
+      if (!rawContent) {
+        return { error: 'Use type #N "<text>".' };
+      }
+      let content = rawContent;
+      if (
+        (rawContent.startsWith('"') && rawContent.endsWith('"') && rawContent.length >= 2) ||
+        (rawContent.startsWith("'") && rawContent.endsWith("'") && rawContent.length >= 2)
+      ) {
+        content = rawContent.slice(1, -1).replace(/\\(["'])/g, "$1");
+      }
+      if (content.length > 4096) {
+        return { error: "Oversized text command." };
+      }
+      return { command: { kind: "text", raw: line, content, somId } };
+    }
+    const content = line.slice(line.indexOf(" ") + 1);
+    if (content.length > 4096) {
+      return { error: "Oversized text command." };
+    }
+    return { command: { kind: "text", raw: line, content } };
+  }
+
   if (/^label\s+/.test(line)) {
     return { command: { kind: "label", raw: line, text: line.slice(6).trim() } };
   }
@@ -142,11 +176,23 @@ export function parseOpenDiveLine(
     return { command: { kind: "speak", raw: line, text: line.slice(6).trim() } };
   }
 
+  if (/^open[_-]url\s+/i.test(line)) {
+    const rawUrl = line.replace(/^open[_-]url\s+/i, "").trim();
+    const url = rawUrl.replace(/^["'](.+)["']$/, "$1").trim();
+    if (!url) {
+      return { error: "Use open_url <url>." };
+    }
+    return { command: { kind: "open_url", raw: line, url } };
+  }
+
   if (/^open\s+/.test(line)) {
     const rawApp = line.slice(5).trim();
     const unquoted = rawApp.replace(/^["'](.+)["']$/, "$1").trim();
     if (!unquoted) {
       return { error: "Use open <AppName>." };
+    }
+    if (/^https?:\/\//i.test(unquoted)) {
+      return { command: { kind: "open_url", raw: line, url: unquoted } };
     }
     return { command: { kind: "open_app", raw: line, app: unquoted } };
   }

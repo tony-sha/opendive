@@ -112,6 +112,19 @@ export function buildSettingsSections(settings: OpenDiveSettings): SettingsSecti
           hint: "Automatically blocks screen capture and input on Bitwarden, 1Password, Keychain, Proton Pass, and Incognito windows."
         },
         {
+          id: "approvalPolicy",
+          label: "Approval Policy",
+          kind: "choice",
+          value: settings.approvalPolicy ?? (settings.autoReview === false ? "full_access" : "smart_risk"),
+          enabled: true,
+          hint: "Controls when OpenDive prompts for confirmation before acting.",
+          choices: [
+            { value: "always_ask", label: "Ask for approval", caption: "Always ask before editing files, clicking submit, or using the web" },
+            { value: "smart_risk", label: "Auto-approve safe actions", caption: "Only ask for approval on detected risky actions" },
+            { value: "full_access", label: "Full access", caption: "Run desktop actions without confirmation prompts" }
+          ]
+        },
+        {
           id: "autoReview",
           label: "Auto-Review Confirmations",
           kind: "toggle",
@@ -133,6 +146,22 @@ export function buildSettingsSections(settings: OpenDiveSettings): SettingsSecti
           value: String(Boolean(settings.continuousVoice)),
           enabled: true,
           hint: "Keep listening continuously and submit utterances automatically on short pauses."
+        },
+        {
+          id: "autoRefineVoice",
+          label: "Auto-Refine Voice Transcripts",
+          kind: "toggle",
+          value: String(settings.autoRefineVoice !== false),
+          enabled: true,
+          hint: "Lightly fix homophones and punctuation on voice pause/stop without altering meaning."
+        },
+        {
+          id: "incognitoMode",
+          label: "Incognito History Mode",
+          kind: "toggle",
+          value: String(Boolean(settings.incognitoMode)),
+          enabled: true,
+          hint: "Skip persisting new tasks and step thumbnails to history.sqlite3."
         }
       ]
     }
@@ -223,8 +252,16 @@ export class OpenDiveSettingsSocketServer {
       if (Number.isFinite(fps) && fps >= 1 && fps <= 60) patch.maxFps = fps;
     } else if (id === "privacyShield") patch.privacyShield = value === "true";
     else if (id === "autoReview") patch.autoReview = value === "true";
+    else if (
+      id === "approvalPolicy" &&
+      (value === "always_ask" || value === "smart_risk" || value === "full_access")
+    ) {
+      patch.approvalPolicy = value;
+    }
     else if (id === "showCommands") patch.showCommands = value === "true";
     else if (id === "continuousVoice") patch.continuousVoice = value === "true";
+    else if (id === "autoRefineVoice") patch.autoRefineVoice = value === "true";
+    else if (id === "incognitoMode") patch.incognitoMode = value === "true";
     else if (id === "language" && (value === "zh-CN" || value === "en-US")) patch.language = value;
     else if (id === "customBaseUrl") patch.customBaseUrl = value.trim() || undefined;
     else if (

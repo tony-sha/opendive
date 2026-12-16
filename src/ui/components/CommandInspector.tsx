@@ -6,6 +6,7 @@ import React, { useState } from "react";
 import type { TelemetrySummary } from "../../core/telemetry";
 import type { OpenDiveEnvelope, OpenDiveLanguage, OpenDiveTask, VfsNote } from "../../core/types";
 import { getUiCopy } from "../i18n";
+import { HistoryPanel } from "./HistoryPanel";
 
 interface CommandInspectorProps {
   visible: boolean;
@@ -15,6 +16,8 @@ interface CommandInspectorProps {
   telemetry: TelemetrySummary | null;
   tasks: OpenDiveTask[];
   notes: VfsNote[];
+  historyRefreshSignal?: number;
+  onRefreshMacros?: () => Promise<void> | void;
   onExecuteDsl: (lines: string[]) => void;
 }
 
@@ -24,8 +27,10 @@ export const CommandInspector: React.FC<CommandInspectorProps> = ({
   events,
   dslHistory,
   telemetry,
-  tasks,
+  tasks: _tasks,
   notes,
+  historyRefreshSignal = 0,
+  onRefreshMacros,
   onExecuteDsl
 }) => {
   const [tab, setTab] = useState<"dsl" | "wire" | "clocks" | "memory">("dsl");
@@ -240,48 +245,12 @@ export const CommandInspector: React.FC<CommandInspectorProps> = ({
               </div>
             ))}
 
-            <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 600, marginTop: 4 }}>
-              {copy.taskHistoryTitle} ({tasks.length})
-            </div>
-            {tasks.slice(0, 12).map((t) => (
-              <div
-                key={t.id}
-                style={{
-                  padding: "6px 8px",
-                  borderRadius: 7,
-                  background: "rgba(255,255,255,0.035)",
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  fontSize: 11.5
-                }}
-              >
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 210 }}>
-                  #{t.id} {t.title}
-                </span>
-                <span
-                  style={{
-                    fontSize: 10,
-                    padding: "2px 6px",
-                    borderRadius: 999,
-                    background:
-                      t.state === "completed"
-                        ? "rgba(16,185,129,0.2)"
-                        : t.state === "aborted"
-                          ? "rgba(244,63,94,0.2)"
-                          : "rgba(56,189,248,0.2)",
-                    color:
-                      t.state === "completed"
-                        ? "#6ee7b7"
-                        : t.state === "aborted"
-                          ? "#fda4af"
-                          : "#7dd3fc"
-                  }}
-                >
-                  {t.state}
-                </span>
-              </div>
-            ))}
+            <HistoryPanel
+              lang={language ?? "zh-CN"}
+              compact
+              refreshSignal={historyRefreshSignal}
+              onRefreshMacros={onRefreshMacros}
+            />
           </div>
         )}
       </div>

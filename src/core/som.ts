@@ -25,6 +25,30 @@ export function getElementCenter(el: AxElement): Point {
 }
 
 /**
+ * Finds the smallest non-secure AX element whose bounding rectangle contains `(x, y)`.
+ * Choosing the smallest-area match prevents outer container groups from shadowing nested buttons/inputs.
+ */
+export function findSmallestAxElementAtPoint(
+  elements: AxElement[],
+  x: number,
+  y: number
+): AxElement | undefined {
+  let best: AxElement | undefined;
+  let bestArea = Infinity;
+  for (const el of elements) {
+    if (el.secure) continue;
+    if (x >= el.x && x <= el.x + el.width && y >= el.y && y <= el.y + el.height) {
+      const area = Math.max(1, el.width * el.height);
+      if (area < bestArea) {
+        best = el;
+        bestArea = area;
+      }
+    }
+  }
+  return best;
+}
+
+/**
  * Finds an element by its assigned Set-of-Mark ID (`somId`) in the snapshot.
  */
 export function resolveSomElement(somId: number, snapshot: DesktopSnapshot): AxElement | null {
@@ -147,6 +171,29 @@ export function resolveSomCommand(
         to
       },
       resolvedElements
+    };
+  }
+
+  if (cmd.kind === "text" && cmd.somId !== undefined) {
+    const el = resolveSomElement(cmd.somId, snapshot);
+    if (!el) {
+      return {
+        error: `SoM element #${cmd.somId} not found in current snapshot (available: ${formatAvailableSomIds(snapshot.elements)}).`
+      };
+    }
+    if (el.secure) {
+      return {
+        error: `SoM element #${cmd.somId} is a secure field and cannot be targeted.`
+      };
+    }
+    const center = getElementCenter(el);
+    return {
+      command: {
+        ...cmd,
+        x: center.x,
+        y: center.y
+      },
+      resolvedElements: [el]
     };
   }
 

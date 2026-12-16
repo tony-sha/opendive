@@ -126,4 +126,193 @@ describe("/realtime/od (& /realtime/sd compat) WebSocket Protocol & End-to-End S
     expect(legacyBoot.type).toBe("session.created");
     legacyWs.close();
   }, 15_000);
+
+  it("aligns HUD protocol for ConfirmRing, AgentCursor label+cursor updates, and PlatterGlassCard annotations.remove", async () => {
+    srv = await startOpenDiveServer({ port: 0, platform: "sandbox", enableSettingsSocket: false });
+
+    const ws = new WebSocket(srv.wsUrl);
+    const received: OpenDiveEnvelope[] = [];
+
+    await new Promise<void>((resolve) => {
+      ws.on("message", (raw) => {
+        const env = JSON.parse(raw.toString("utf8")) as OpenDiveEnvelope;
+        received.push(env);
+        if (env.type === "session.created") resolve();
+      });
+    });
+
+    // 1. text1 glass cards + single annotations.remove + annotations.clear
+    const twoCardsDone = new Promise<OpenDiveEnvelope>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("Timed out waiting for text1 annotations")), 4000);
+      ws.on("message", (raw) => {
+        const env = JSON.parse(raw.toString("utf8")) as OpenDiveEnvelope;
+        if (
+          env.type === "overlay.state" &&
+          Array.isArray(env.data.annotations) &&
+          env.data.annotations.length === 2
+        ) {
+          clearTimeout(timeout);
+          resolve(env);
+        }
+      });
+    });
+
+    ws.send(
+      JSON.stringify({
+        type: "computer.commands",
+        data: {
+          lines: [
+            "move 220,310",
+            "pen1 #38bdf8 4 100,100 180,100 180,160 100,160",
+            "pen1 #38bdf8 4 180,130 220,310",
+            "pen1 #10b981 4 400,320 440,380",
+            "text1 #38bdf8 14 220,310:Card One",
+            "text1 #10b981 15 440,380:Card Two"
+          ]
+        }
+      })
+    );
+
+    const twoCardsEnv = await twoCardsDone;
+    const annotations = twoCardsEnv.data.annotations as Array<{
+      id: string;
+      x: number;
+      y: number;
+      text: string;
+      color: string;
+      size: number;
+    }>;
+    const strokes = twoCardsEnv.data.strokes as Array<{ id: string; color: string }>;
+    expect(strokes).toHaveLength(3);
+    expect(annotations[0]).toMatchObject({
+      x: 220,
+      y: 310,
+      text: "Card One",
+      color: "#38bdf8",
+      size: 14
+    });
+    expect(annotations[1]).toMatchObject({
+      x: 440,
+      y: 380,
+      text: "Card Two",
+      color: "#10b981",
+      size: 15
+    });
+
+    // Verify computer.label.updated carries cursor coordinates from move
+    const labelWithCursor = received.find(
+      (e) =>
+        e.type === "computer.label.updated" &&
+        e.data.cursor &&
+        typeof (e.data.cursor as { x?: number }).x === "number"
+    );
+    expect(labelWithCursor).toBeTruthy();
+
+    // Remove Card One AND its 2 associated cyan strokes (circle + leader) via batch annotations.remove
+    const removedOne = new Promise<OpenDiveEnvelope>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("Timed out waiting for annotations.remove")), 3000);
+      ws.on("message", (raw) => {
+        const env = JSON.parse(raw.toString("utf8")) as OpenDiveEnvelope;
+        if (
+          env.type === "overlay.state" &&
+          Array.isArray(env.data.annotations) &&
+          env.data.annotations.length === 1 &&
+          Array.isArray(env.data.strokes) &&
+          env.data.strokes.length === 1
+        ) {
+          clearTimeout(timeout);
+          resolve(env);
+        }
+      });
+    });
+    ws.send(
+      JSON.stringify({
+        type: "annotations.remove",
+        data: {
+          id: annotations[0].id,
+          ids: [annotations[0].id, strokes[0].id, strokes[1].id]
+        }
+      })
+    );
+    const oneLeft = await removedOne;
+    expect((oneLeft.data.annotations as Array<{ id: string }>)[0].id).toBe(annotations[1].id);
+    expect((oneLeft.data.strokes as Array<{ id: string }>)[0].id).toBe(strokes[2].id);
+    expect(received.some((e) => e.type === "annotations.remove" && e.data.id === annotations[0].id)).toBe(true);
+
+    // Clear all remaining annotations
+    const clearedAll = new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("Timed out waiting for annotations.clear")), 3000);
+      ws.on("message", (raw) => {
+        const env = JSON.parse(raw.toString("utf8")) as OpenDiveEnvelope;
+        if (
+          env.type === "overlay.state" &&
+          Array.isArray(env.data.annotations) &&
+          env.data.annotations.length === 0
+        ) {
+          clearTimeout(timeout);
+          resolve();
+        }
+      });
+    });
+    ws.send(JSON.stringify({ type: "annotations.clear", data: {} }));
+    await clearedAll;
+
+    // 2. Confirm ring payload completeness (x, y, timeoutMs, durationMs, startedAt, reason, id) & id matching
+    const confirmEventPromise = new Promise<OpenDiveEnvelope>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("Timed out waiting for confirm event")), 4000);
+      ws.on("message", (raw) => {
+        const env = JSON.parse(raw.toString("utf8")) as OpenDiveEnvelope;
+        if (env.type === "confirm") {
+          clearTimeout(timeout);
+          resolve(env);
+        }
+      });
+    });
+
+    const batchDonePromise = new Promise<OpenDiveEnvelope>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("Timed out waiting for confirm batch result")), 4000);
+      ws.on("message", (raw) => {
+        const env = JSON.parse(raw.toString("utf8")) as OpenDiveEnvelope;
+        if (
+          env.type === "computer.command.results" &&
+          Array.isArray(env.data.results) &&
+          (env.data.results as Array<{ raw: string }>).some((r) => r.raw.startsWith("confirm "))
+        ) {
+          clearTimeout(timeout);
+          resolve(env);
+        }
+      });
+    });
+
+    ws.send(
+      JSON.stringify({
+        type: "computer.commands",
+        data: { lines: ["confirm 4000 320,240 Verify Confirm Ring"] }
+      })
+    );
+
+    const confirmEvt = await confirmEventPromise;
+    expect(confirmEvt.data).toMatchObject({
+      x: 320,
+      y: 240,
+      timeoutMs: 4000,
+      durationMs: 4000,
+      reason: "Verify Confirm Ring"
+    });
+    expect(typeof confirmEvt.data.id).toBe("string");
+    expect(typeof confirmEvt.data.startedAt).toBe("number");
+
+    // Stale/wrong confirm id should NOT resolve pending confirm
+    ws.send(JSON.stringify({ type: "confirm.cancel", data: { id: "cfm_wrong_id" } }));
+    await new Promise((r) => setTimeout(r, 60));
+    expect(srv.session.getOverlayState().pendingConfirm?.id).toBe(confirmEvt.data.id);
+
+    // Matching confirm id approves cleanly
+    ws.send(JSON.stringify({ type: "confirm.approve", data: { id: confirmEvt.data.id } }));
+    const batchRes = await batchDonePromise;
+    const confirmResults = batchRes.data.results as Array<{ ok: boolean; raw: string }>;
+    expect(confirmResults[0].ok).toBe(true);
+
+    ws.close();
+  }, 15_000);
 });
