@@ -89,7 +89,10 @@ swiftc -O "$SCRIPT_DIR/OpenDiveMacApp.swift" \
   -framework Security \
   -o "$APP_DIR/Contents/MacOS/OpenDive"
 
-cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
+APP_VERSION="$(node -e 'try{const v=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).version;if(v)process.stdout.write(String(v));}catch{}' "$ROOT_DIR/package.json" 2>/dev/null || true)"
+APP_VERSION="${OPENDIVE_VERSION:-${APP_VERSION:-0.1.1}}"
+
+cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -107,7 +110,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>2.1.0</string>
+  <string>${APP_VERSION}</string>
   <key>LSUIElement</key>
   <true/>
   <key>NSHighResolutionCapable</key>
