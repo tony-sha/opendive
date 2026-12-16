@@ -4,11 +4,13 @@
 // Strictly redacts/excludes all API keys, OAuth tokens, refresh tokens, cookies, and PII/emails.
 
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { OpenDiveSettings } from "../core/types.js";
+import { joinUrlPath, proxyFetch, sanitizeStatusText } from "./http.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -17,7 +19,8 @@ export type ProviderSourceId =
   | "claude"
   | "agy"
   | "deepseek"
-  | "magpie";
+  | "magpie"
+  | "custom";
 
 export type ProviderSourceStatus =
   | "connected"
@@ -36,6 +39,7 @@ export interface ProviderDescriptor {
   contextWindow?: number;
   supportsVision?: boolean;
   viaMagpie?: boolean;
+  viaCustomGateway?: boolean;
 }
 
 export interface ProviderSourceGroup {
@@ -112,7 +116,8 @@ interface LocalMetadataSnapshot {
 }
 
 const DEFAULT_CACHE_TTL_MS = 30_000;
-const DEFAULT_TIMEOUT_MS = 2_000;
+const DEFAULT_LOCAL_TIMEOUT_MS = 2_000;
+const DEFAULT_REMOTE_TIMEOUT_MS = 6_000;
 
 let cachedCatalog: { catalog: ProviderCatalog; expiresAt: number; key: string } | null = null;
 let inFlightDiscovery: { promise: Promise<ProviderCatalog>; key: string } | null = null;
@@ -133,25 +138,53 @@ export function getCachedProviderCatalog(): ProviderCatalog | null {
   return cachedCatalog.catalog;
 }
 
-export function sanitizeStatusText(raw: string): string {
-  return raw
-    .replace(/([?&]key=)[^&\s]+/gi, "$1<redacted>")
-    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1<redacted>")
-    .replace(/\b(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,})\b/g, "<redacted>")
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "<redacted>");
-}
+export { sanitizeStatusText };
 
 export function normalizeV1BaseUrl(raw: string): string {
-  const trimmed = raw.trim().replace(/\/+$/, "");
-  if (!trimmed) return trimmed;
-  if (/\/v\d+(?:beta)?$/i.test(trimmed)) return trimmed;
-  return `${trimmed}/v1`;
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
+    if (
+      /\/v\d+(?:beta)?$/i.test(cleanPath) ||
+      /\/openai(?:\/deployments\/[^/]+)?$/i.test(cleanPath)
+    ) {
+      parsed.pathname = cleanPath || "/";
+    } else {
+      parsed.pathname = `${cleanPath}/v1`;
+    }
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    const qIdx = trimmed.indexOf("?");
+    const basePart = (qIdx === -1 ? trimmed : trimmed.slice(0, qIdx)).replace(/\/+$/, "");
+    const queryPart = qIdx === -1 ? "" : trimmed.slice(qIdx);
+    if (
+      /\/v\d+(?:beta)?$/i.test(basePart) ||
+      /\/openai(?:\/deployments\/[^/]+)?$/i.test(basePart)
+    ) {
+      return `${basePart}${queryPart}`;
+    }
+    return `${basePart}/v1${queryPart}`;
+  }
 }
 
 export function isLocalGatewayUrl(raw?: string): boolean {
   if (!raw) return false;
-  return /^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(raw.trim()) ||
-    raw.toLowerCase().includes("magpie");
+  return (
+    /^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])(:\d+)?(\/|\?|$)/i.test(raw.trim()) ||
+    raw.toLowerCase().includes("magpie")
+  );
+}
+
+export function isMagpieGatewayUrl(raw?: string): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return false;
+  return (
+    trimmed.includes("magpie") ||
+    /^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]):3425(\/|\?|$)/.test(trimmed)
+  );
 }
 
 function readGatewayAddr(homeDir: string, fsImpl: DiscoveryFs): string | undefined {
@@ -182,10 +215,10 @@ export function resolveMagpieCandidateBaseUrl(
   if (gwAddr) {
     return normalizeV1BaseUrl(gwAddr);
   }
-  if (isLocalGatewayUrl(settings?.customBaseUrl)) {
+  if (isMagpieGatewayUrl(settings?.customBaseUrl)) {
     return normalizeV1BaseUrl(settings!.customBaseUrl!);
   }
-  if (isLocalGatewayUrl(env.OPENAI_BASE_URL)) {
+  if (isMagpieGatewayUrl(env.OPENAI_BASE_URL)) {
     return normalizeV1BaseUrl(env.OPENAI_BASE_URL!);
   }
   return "http://127.0.0.1:3425/v1";
@@ -403,23 +436,28 @@ function parseMagpieProvidersText(raw: string): MagpieProviderCliSummary[] {
 }
 
 async function fetchJsonWithTimeout(
-  fetchImpl: typeof fetch,
   url: string,
   headers: Record<string, string>,
-  timeoutMs: number
-): Promise<{ ok: boolean; status: number; data?: Record<string, unknown>; error?: string }> {
+  timeoutMs: number,
+  env: NodeJS.ProcessEnv,
+  customFetchImpl?: typeof fetch
+): Promise<{ ok: boolean; status: number; data?: unknown; error?: string }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetchImpl(url, {
-      method: "GET",
-      headers,
-      signal: controller.signal
-    });
+    const res = await proxyFetch(
+      url,
+      {
+        method: "GET",
+        headers,
+        signal: controller.signal
+      },
+      { env, fetchImpl: customFetchImpl }
+    );
     if (!res.ok) {
       return { ok: false, status: res.status, error: `HTTP ${res.status}` };
     }
-    const data = (await res.json()) as Record<string, unknown>;
+    const data: unknown = await res.json();
     return { ok: true, status: res.status, data };
   } catch (err) {
     return {
@@ -430,6 +468,136 @@ async function fetchJsonWithTimeout(
   } finally {
     clearTimeout(timer);
   }
+}
+
+interface ParsedModelEntry {
+  id: string;
+  ownedBy?: string;
+  displayName?: string;
+  contextWindow?: number;
+  raw?: Record<string, unknown>;
+}
+
+export function extractRawModelEntries(payload: unknown): ParsedModelEntry[] {
+  let rawList: unknown[] = [];
+  if (Array.isArray(payload)) {
+    rawList = payload;
+  } else if (payload && typeof payload === "object") {
+    const obj = payload as Record<string, unknown>;
+    if (Array.isArray(obj.data)) {
+      rawList = obj.data;
+    } else if (Array.isArray(obj.models)) {
+      rawList = obj.models;
+    }
+  }
+
+  const out: ParsedModelEntry[] = [];
+  for (const item of rawList) {
+    if (typeof item === "string") {
+      const id = item.trim();
+      if (id) out.push({ id });
+      continue;
+    }
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const rawId =
+      typeof rec.id === "string"
+        ? rec.id
+        : typeof rec.model === "string"
+          ? rec.model
+          : typeof rec.name === "string"
+            ? rec.name.replace(/^models\//, "")
+            : "";
+    const id = rawId.trim();
+    if (!id) continue;
+
+    const ownedBy =
+      typeof rec.owned_by === "string"
+        ? rec.owned_by
+        : typeof rec.ownedBy === "string"
+          ? rec.ownedBy
+          : undefined;
+    const displayName =
+      typeof rec.display_name === "string" && rec.display_name.trim()
+        ? rec.display_name.trim()
+        : typeof rec.displayName === "string" && rec.displayName.trim()
+          ? rec.displayName.trim()
+          : undefined;
+    const contextWindow =
+      typeof rec.context_length === "number" && Number.isFinite(rec.context_length)
+        ? rec.context_length
+        : typeof rec.contextWindow === "number" && Number.isFinite(rec.contextWindow)
+          ? rec.contextWindow
+          : undefined;
+
+    out.push({ id, ownedBy, displayName, contextWindow, raw: rec });
+  }
+  return out;
+}
+
+const NON_CHAT_MODEL_RE =
+  /(?:text-embedding|(?:^|[-_/:])embedding(?:$|[-_/:0-9])|embed-|whisper|(?:^|[-_/:])tts(?:$|[-_/:0-9])|text-to-speech|dall-e|gpt-image|imagen|omni-moderation|moderation|babbage|davinci|realtime|transcribe|diarize|rerank|sora|veo|(?:^|[-_/:])aqa(?:$|[-_/:]))/i;
+
+export function isNonChatUtilityModel(modelId: string): boolean {
+  return NON_CHAT_MODEL_RE.test(modelId.trim());
+}
+
+export function inferModelSupportsVision(opts: {
+  modelId: string;
+  vendor: "openai" | "anthropic" | "gemini" | "deepseek" | "custom" | "magpie";
+  rawItem?: Record<string, unknown>;
+  dshMeta?: DshModelMeta;
+}): boolean {
+  if (opts.vendor === "magpie") {
+    return opts.dshMeta?.supportsVision ?? true;
+  }
+
+  // Check explicit multimodal metadata if provided by gateway (e.g. OpenRouter architecture)
+  const arch =
+    opts.rawItem?.architecture && typeof opts.rawItem.architecture === "object"
+      ? (opts.rawItem.architecture as Record<string, unknown>)
+      : undefined;
+  const inputModalities = Array.isArray(arch?.input_modalities)
+    ? arch!.input_modalities
+    : Array.isArray(opts.rawItem?.input_modalities)
+      ? (opts.rawItem!.input_modalities as unknown[])
+      : Array.isArray(opts.rawItem?.modalities)
+        ? (opts.rawItem!.modalities as unknown[])
+        : null;
+  if (inputModalities && inputModalities.length > 0) {
+    return inputModalities.some((m) => /image|vision/i.test(String(m)));
+  }
+  if (typeof arch?.modality === "string" && arch.modality.includes("->")) {
+    const inputSide = arch.modality.split("->")[0] ?? "";
+    return /image|vision/i.test(inputSide);
+  }
+
+  const lower = opts.modelId.trim().toLowerCase();
+  const bare = lower.includes("/") ? lower.split("/").pop()! : lower;
+
+  // Explicit vision / multimodal markers always support vision
+  if (
+    /(?:vision|[-_]vl(?:[-_]|$)|4v|pixtral|llava|internvl|cogvlm|minicpm-v)/i.test(bare)
+  ) {
+    return true;
+  }
+
+  // Direct official DeepSeek API models (deepseek-chat / deepseek-reasoner) do not accept image_url
+  if (opts.vendor === "deepseek") {
+    return false;
+  }
+
+  // Known text-only models on direct/custom APIs
+  if (/^deepseek-(?:chat|reasoner|coder|r1|v3)(?:$|[-_:])/i.test(bare)) {
+    return false;
+  }
+  if (/^gpt-3\.5/i.test(bare)) return false;
+  if (/^(?:o1-mini|o1-preview|o3-mini)(?:$|[-_:])/i.test(bare)) return false;
+  if (/^gpt-4(?:-\d{4}|-32k(?:-\d{4})?)?$/i.test(bare)) return false;
+  if (/^(?:claude-2|claude-instant)/i.test(bare)) return false;
+  if (/^(?:gemini-1\.0-pro|gemini-pro)$/i.test(bare)) return false;
+
+  return true;
 }
 
 function classifyMagpieModelSource(modelId: string, ownedBy?: string): ProviderSourceId {
@@ -456,10 +624,58 @@ function classifyMagpieModelSource(modelId: string, ownedBy?: string): ProviderS
   return "magpie";
 }
 
+export function classifyCustomGatewayModelSource(modelId: string, ownedBy?: string): ProviderSourceId {
+  const lower = modelId.toLowerCase();
+  const owner = (ownedBy ?? "").toLowerCase();
+  if (lower.includes("claude") || lower.includes("anthropic") || owner === "anthropic" || owner === "claude") {
+    return "claude";
+  }
+  if (
+    lower.includes("gemini") ||
+    lower.includes("antigravity") ||
+    owner === "google" ||
+    owner === "gemini" ||
+    owner === "antigravity"
+  ) {
+    return "agy";
+  }
+  if (lower.includes("deepseek") || owner === "deepseek") {
+    return "deepseek";
+  }
+  if (
+    /(?:^|\/)(?:gpt-|chatgpt|o[134](?:-|$))/.test(lower) ||
+    owner === "openai" ||
+    owner === "chatgpt"
+  ) {
+    return "chatgpt";
+  }
+  return "custom";
+}
+
+function formatCustomGatewayLabel(baseUrl: string): string {
+  const lower = baseUrl.toLowerCase();
+  if (lower.includes("openrouter.ai")) return "OpenRouter";
+  if (lower.includes("siliconflow")) return "SiliconFlow";
+  if (lower.includes("volces.com") || lower.includes("ark.")) return "Volcengine Ark";
+  if (lower.includes("azure.com")) return "Azure";
+  if (lower.includes(":11434")) return "Ollama";
+  if (lower.includes(":1234")) return "LM Studio";
+  try {
+    const parsed = new URL(baseUrl);
+    return parsed.hostname || "Custom Gateway";
+  } catch {
+    return "Custom Gateway";
+  }
+}
+
 function inferProviderSourceId(spec: string): ProviderSourceId | undefined {
   const lower = spec.trim().toLowerCase();
   if (lower.startsWith("magpie:")) {
     return "magpie";
+  }
+  if (lower.startsWith("custom:")) {
+    const model = lower.slice(lower.indexOf(":") + 1);
+    return classifyCustomGatewayModelSource(model);
   }
   if (lower.startsWith("chatgpt:") || lower.startsWith("openai:") || lower.startsWith("openai-responses:")) {
     const model = lower.slice(lower.indexOf(":") + 1);
@@ -482,6 +698,35 @@ function formatMagpieModelLabel(modelId: string, dshMeta?: DshModelMeta): string
     return `${dshMeta.name} (${modelId})`;
   }
   return `${modelId} (Magpie)`;
+}
+
+function computeSecretsDigest(
+  settings: Partial<OpenDiveSettings> | undefined,
+  env: NodeJS.ProcessEnv
+): string {
+  const hash = crypto.createHash("sha256");
+  const secretFields = [
+    settings?.customApiKey ?? "",
+    settings?.providerKeys?.openai ?? "",
+    settings?.providerKeys?.anthropic ?? "",
+    settings?.providerKeys?.gemini ?? "",
+    settings?.providerKeys?.deepseek ?? "",
+    settings?.providerKeys?.custom ?? "",
+    env.MAGPIE_API_KEY ?? "",
+    env.OPENAI_API_KEY ?? "",
+    env.ANTHROPIC_API_KEY ?? "",
+    env.GEMINI_API_KEY ?? "",
+    env.DEEPSEEK_API_KEY ?? "",
+    env.HTTPS_PROXY ?? env.https_proxy ?? "",
+    env.HTTP_PROXY ?? env.http_proxy ?? "",
+    env.ALL_PROXY ?? env.all_proxy ?? "",
+    env.NO_PROXY ?? env.no_proxy ?? ""
+  ];
+  for (const item of secretFields) {
+    hash.update(item);
+    hash.update("\0");
+  }
+  return hash.digest("hex");
 }
 
 function checkMagpieSubStatus(
@@ -533,16 +778,27 @@ export async function discoverProviderCatalog(
   const env = options.env ?? process.env;
   const settings = options.settings;
   const homeDir = options.homeDir ?? os.homedir();
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const customFetchImpl = options.fetchImpl;
   const execCommand = options.execCommand ?? defaultExecCommand;
   const fsImpl = options.fsImpl ?? fs;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const localTimeoutMs = options.timeoutMs ?? DEFAULT_LOCAL_TIMEOUT_MS;
+  const remoteTimeoutMs = options.timeoutMs ?? DEFAULT_REMOTE_TIMEOUT_MS;
   const cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
 
   const isCustomHarness = Boolean(
     options.fetchImpl || options.execCommand || options.fsImpl || options.homeDir || options.env
   );
-  const cacheKey = `${settings?.provider ?? ""}|${settings?.customBaseUrl ?? ""}|${Boolean(settings?.customApiKey)}`;
+  const secretsDigest = computeSecretsDigest(settings, env);
+  const cacheKey = [
+    settings?.provider ?? "",
+    settings?.customBaseUrl ?? "",
+    env.MAGPIE_BASE_URL ?? "",
+    env.OPENAI_BASE_URL ?? "",
+    env.ANTHROPIC_BASE_URL ?? "",
+    env.GEMINI_BASE_URL ?? "",
+    env.DEEPSEEK_BASE_URL ?? "",
+    secretsDigest
+  ].join("|");
   if (!isCustomHarness && !options.forceRefresh && cachedCatalog && Date.now() < cachedCatalog.expiresAt && cachedCatalog.key === cacheKey) {
     return cachedCatalog.catalog;
   }
@@ -550,29 +806,62 @@ export async function discoverProviderCatalog(
     return inFlightDiscovery.promise;
   }
 
+  const timeoutForUrl = (url: string): number =>
+    isLocalGatewayUrl(url) ? localTimeoutMs : remoteTimeoutMs;
+
   const runDiscovery = async (): Promise<ProviderCatalog> => {
 
   const localMeta = readLocalMetadata(homeDir, fsImpl);
   const magpieCandidate = resolveMagpieCandidateBaseUrl(env, settings, homeDir, fsImpl);
 
-  const openaiKey = (settings?.customApiKey || env.OPENAI_API_KEY || "").trim();
+  const rawCustomBase = (settings?.customBaseUrl || "").trim();
+  const customGatewayBase = rawCustomBase ? normalizeV1BaseUrl(rawCustomBase) : "";
+  const hasIndependentCustomGateway = Boolean(
+    customGatewayBase &&
+      !isMagpieGatewayUrl(customGatewayBase) &&
+      customGatewayBase !== magpieCandidate
+  );
+  const customGatewayKey = (
+    settings?.providerKeys?.custom ||
+    settings?.customApiKey ||
+    ""
+  ).trim();
+
+  const openaiKey = (
+    settings?.providerKeys?.openai ||
+    (!hasIndependentCustomGateway && !isMagpieGatewayUrl(rawCustomBase) ? settings?.customApiKey : "") ||
+    env.OPENAI_API_KEY ||
+    ""
+  ).trim();
   const hasRealOpenAIKey = Boolean(openaiKey && openaiKey.toLowerCase() !== "magpie");
   const openaiDirectBase = normalizeV1BaseUrl(
-    (!isLocalGatewayUrl(settings?.customBaseUrl) && settings?.customBaseUrl) ||
-      (!isLocalGatewayUrl(env.OPENAI_BASE_URL) && env.OPENAI_BASE_URL) ||
+    (!isLocalGatewayUrl(env.OPENAI_BASE_URL) && env.OPENAI_BASE_URL) ||
       "https://api.openai.com/v1"
   );
 
-  const anthropicKey = (env.ANTHROPIC_API_KEY || "").trim();
+  const anthropicKey = (settings?.providerKeys?.anthropic || env.ANTHROPIC_API_KEY || "").trim();
   const anthropicBase = normalizeV1BaseUrl(env.ANTHROPIC_BASE_URL || "https://api.anthropic.com/v1");
 
-  const geminiKey = (env.GEMINI_API_KEY || "").trim();
+  const geminiKey = (settings?.providerKeys?.gemini || env.GEMINI_API_KEY || "").trim();
   const geminiBase = (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
 
-  const deepseekKey = (env.DEEPSEEK_API_KEY || "").trim();
+  const deepseekKey = (settings?.providerKeys?.deepseek || env.DEEPSEEK_API_KEY || "").trim();
   const deepseekBase = normalizeV1BaseUrl(env.DEEPSEEK_BASE_URL || "https://api.deepseek.com/v1");
 
-  // Run all probes in parallel with bounded timeouts
+  const magpieProbeKey =
+    env.MAGPIE_API_KEY ||
+    (isMagpieGatewayUrl(rawCustomBase) ? customGatewayKey : "") ||
+    "magpie";
+
+  const customGatewayHeaders: Record<string, string> = {};
+  if (customGatewayKey) {
+    customGatewayHeaders.Authorization = `Bearer ${customGatewayKey}`;
+    if (/azure\.com/i.test(customGatewayBase)) {
+      customGatewayHeaders["api-key"] = customGatewayKey;
+    }
+  }
+
+  // Run all probes in parallel with bounded local vs remote timeouts
   const [
     magpieRes,
     magpieAccountsRaw,
@@ -580,46 +869,61 @@ export async function discoverProviderCatalog(
     openaiRes,
     anthropicRes,
     geminiRes,
-    deepseekRes
+    deepseekRes,
+    customGatewayRes
   ] = await Promise.all([
     fetchJsonWithTimeout(
-      fetchImpl,
-      `${magpieCandidate}/models`,
-      { Authorization: `Bearer ${env.MAGPIE_API_KEY || openaiKey || "magpie"}` },
-      timeoutMs
+      joinUrlPath(magpieCandidate, "/models"),
+      { Authorization: `Bearer ${magpieProbeKey}` },
+      timeoutForUrl(magpieCandidate),
+      env,
+      customFetchImpl
     ),
-    runMagpieCli(["accounts", "--json"], homeDir, timeoutMs, execCommand, fsImpl),
-    runMagpieCli(["providers"], homeDir, timeoutMs, execCommand, fsImpl),
+    runMagpieCli(["accounts", "--json"], homeDir, localTimeoutMs, execCommand, fsImpl),
+    runMagpieCli(["providers"], homeDir, localTimeoutMs, execCommand, fsImpl),
     hasRealOpenAIKey
       ? fetchJsonWithTimeout(
-          fetchImpl,
-          `${openaiDirectBase}/models`,
+          joinUrlPath(openaiDirectBase, "/models"),
           { Authorization: `Bearer ${openaiKey}` },
-          timeoutMs
+          timeoutForUrl(openaiDirectBase),
+          env,
+          customFetchImpl
         )
       : Promise.resolve(null),
     anthropicKey
       ? fetchJsonWithTimeout(
-          fetchImpl,
-          `${anthropicBase}/models`,
+          joinUrlPath(anthropicBase, "/models"),
           { "x-api-key": anthropicKey, "anthropic-version": "2023-06-01" },
-          timeoutMs
+          timeoutForUrl(anthropicBase),
+          env,
+          customFetchImpl
         )
       : Promise.resolve(null),
     geminiKey
       ? fetchJsonWithTimeout(
-          fetchImpl,
-          `${geminiBase}/models?key=${encodeURIComponent(geminiKey)}`,
+          `${joinUrlPath(geminiBase, "/models")}${geminiBase.includes("?") ? "&" : "?"}key=${encodeURIComponent(geminiKey)}`,
           {},
-          timeoutMs
+          timeoutForUrl(geminiBase),
+          env,
+          customFetchImpl
         )
       : Promise.resolve(null),
     deepseekKey
       ? fetchJsonWithTimeout(
-          fetchImpl,
-          `${deepseekBase}/models`,
+          joinUrlPath(deepseekBase, "/models"),
           { Authorization: `Bearer ${deepseekKey}` },
-          timeoutMs
+          timeoutForUrl(deepseekBase),
+          env,
+          customFetchImpl
+        )
+      : Promise.resolve(null),
+    hasIndependentCustomGateway
+      ? fetchJsonWithTimeout(
+          joinUrlPath(customGatewayBase, "/models"),
+          customGatewayHeaders,
+          timeoutForUrl(customGatewayBase),
+          env,
+          customFetchImpl
         )
       : Promise.resolve(null)
   ]);
@@ -627,21 +931,26 @@ export async function discoverProviderCatalog(
   const accounts = magpieAccountsRaw ? parseMagpieAccountsJson(magpieAccountsRaw) : [];
   const cliProviders = magpieProvidersRaw ? parseMagpieProvidersText(magpieProvidersRaw) : [];
 
-  const magpieRawList =
-    magpieRes.ok && Array.isArray(magpieRes.data?.data)
-      ? (magpieRes.data!.data as Array<{ id?: unknown; owned_by?: unknown }>)
-      : [];
-  const magpieReachable = magpieRes.ok && Array.isArray(magpieRes.data?.data);
+  const magpieEntries = magpieRes.ok ? extractRawModelEntries(magpieRes.data) : [];
+  const magpieReachable =
+    magpieRes.ok &&
+    (Array.isArray(magpieRes.data) ||
+      Boolean(
+        magpieRes.data &&
+          typeof magpieRes.data === "object" &&
+          (Array.isArray((magpieRes.data as Record<string, unknown>).data) ||
+            Array.isArray((magpieRes.data as Record<string, unknown>).models))
+      ));
   const magpieBaseUrl = magpieReachable ? magpieCandidate : null;
   if (!isCustomHarness && magpieBaseUrl) {
     lastDiscoveredMagpieBaseUrl = magpieBaseUrl;
   }
 
   const magpieDescriptors: ProviderDescriptor[] = [];
-  for (const item of magpieRawList) {
-    if (typeof item.id !== "string" || !item.id.trim()) continue;
-    const modelId = item.id.trim();
-    const ownedBy = typeof item.owned_by === "string" ? item.owned_by : undefined;
+  for (const item of magpieEntries) {
+    const modelId = item.id;
+    if (isNonChatUtilityModel(modelId)) continue;
+    const ownedBy = item.ownedBy;
     const sourceId = classifyMagpieModelSource(modelId, ownedBy);
     const dshMeta = localMeta.dshModels.get(modelId);
     magpieDescriptors.push({
@@ -652,28 +961,70 @@ export async function discoverProviderCatalog(
       sourceId,
       modelId,
       ownedBy,
-      contextWindow: dshMeta?.contextWindow,
-      supportsVision: dshMeta?.supportsVision ?? true,
+      contextWindow: dshMeta?.contextWindow ?? item.contextWindow,
+      supportsVision: inferModelSupportsVision({
+        modelId,
+        vendor: "magpie",
+        rawItem: item.raw,
+        dshMeta
+      }),
       viaMagpie: true
     });
   }
 
+  // Custom OpenAI-compatible gateway models (OpenRouter / OneAPI / SiliconFlow / Ark / Ollama / LM Studio / Azure)
+  const customGatewayModels: ProviderDescriptor[] = [];
+  if (hasIndependentCustomGateway && customGatewayRes?.ok) {
+    const gwLabel = formatCustomGatewayLabel(customGatewayBase);
+    const entries = extractRawModelEntries(customGatewayRes.data);
+    for (const item of entries) {
+      const id = item.id;
+      if (isNonChatUtilityModel(id)) continue;
+      const sourceId = classifyCustomGatewayModelSource(id, item.ownedBy);
+      const display = item.displayName || id;
+      customGatewayModels.push({
+        spec: `custom:${id}`,
+        label: `${display} (${gwLabel})`,
+        requiresKey: !isLocalGatewayUrl(customGatewayBase),
+        configured: Boolean(customGatewayKey) || isLocalGatewayUrl(customGatewayBase),
+        sourceId,
+        modelId: id,
+        ownedBy: item.ownedBy,
+        contextWindow: item.contextWindow,
+        supportsVision: inferModelSupportsVision({
+          modelId: id,
+          vendor: "custom",
+          rawItem: item.raw
+        }),
+        viaMagpie: false,
+        viaCustomGateway: true
+      });
+    }
+  }
+
   // 1. ChatGPT Subscription Group
-  const chatgptModels: ProviderDescriptor[] = magpieDescriptors.filter(
-    (m) => m.sourceId === "chatgpt"
-  );
-  if (openaiRes?.ok && Array.isArray(openaiRes.data?.data)) {
-    for (const item of openaiRes.data!.data as Array<{ id?: unknown }>) {
-      if (typeof item.id !== "string" || !item.id.trim()) continue;
-      const id = item.id.trim();
+  const chatgptModels: ProviderDescriptor[] = [
+    ...magpieDescriptors.filter((m) => m.sourceId === "chatgpt"),
+    ...customGatewayModels.filter((m) => m.sourceId === "chatgpt")
+  ];
+  if (openaiRes?.ok) {
+    for (const item of extractRawModelEntries(openaiRes.data)) {
+      const id = item.id;
+      if (isNonChatUtilityModel(id)) continue;
       chatgptModels.push({
         spec: `openai:${id}`,
-        label: `${id} (OpenAI API)`,
+        label: `${item.displayName || id} (OpenAI API)`,
         requiresKey: true,
         configured: true,
         sourceId: "chatgpt",
         modelId: id,
-        ownedBy: "openai",
+        ownedBy: item.ownedBy ?? "openai",
+        contextWindow: item.contextWindow,
+        supportsVision: inferModelSupportsVision({
+          modelId: id,
+          vendor: "openai",
+          rawItem: item.raw
+        }),
         viaMagpie: false
       });
     }
@@ -686,23 +1037,28 @@ export async function discoverProviderCatalog(
       sourceId: "chatgpt",
       modelId: "gpt-4o",
       ownedBy: "openai",
+      supportsVision: true,
       viaMagpie: false
     });
   }
 
   const codexSub = checkMagpieSubStatus(["codex", "chatgpt"], accounts, cliProviders);
   let chatgptStatus: ProviderSourceStatus = "unconfigured";
-  let chatgptDetail = "未检测到 Codex / ChatGPT 订阅登录或 OPENAI_API_KEY";
+  let chatgptDetail = "未检测到 Codex / ChatGPT 订阅登录或 OpenAI API Key";
   if (chatgptModels.length > 0) {
     chatgptStatus = "connected";
     const parts: string[] = [];
     const magpieCount = chatgptModels.filter((m) => m.viaMagpie).length;
-    const directCount = chatgptModels.filter((m) => !m.viaMagpie).length;
+    const customCount = chatgptModels.filter((m) => m.viaCustomGateway).length;
+    const directCount = chatgptModels.filter((m) => !m.viaMagpie && !m.viaCustomGateway).length;
     if (magpieCount > 0) {
       parts.push(`Magpie Codex 已连接 (${magpieCount} 个模型${codexSub.plan ? ` · ${codexSub.plan}` : ""})`);
     }
     if (directCount > 0) {
       parts.push(`OpenAI API 已连接 (${directCount} 个模型)`);
+    }
+    if (customCount > 0) {
+      parts.push(`自定义网关 (${customCount} 个模型)`);
     }
     if (localMeta.codexLocalAuth) {
       parts.push(`检测到本地 ~/.codex${localMeta.codexAuthMode ? ` (${localMeta.codexAuthMode})` : ""}`);
@@ -713,21 +1069,22 @@ export async function discoverProviderCatalog(
     chatgptDetail = `Codex 订阅已在 Magpie 中关闭${codexSub.modelsSummary ? ` (${codexSub.modelsSummary})` : ""}，可运行: ${codexSub.enableHint}`;
   } else if (hasRealOpenAIKey && openaiRes && !openaiRes.ok) {
     chatgptStatus = "unavailable";
-    chatgptDetail = `已配置 OPENAI_API_KEY，但拉取模型失败 (${openaiRes.error ?? "unreachable"})`;
+    chatgptDetail = `已配置 OpenAI API Key，但拉取模型失败 (${openaiRes.error ?? "unreachable"})`;
   } else if (localMeta.codexLocalAuth) {
     chatgptStatus = "disabled";
-    chatgptDetail = "检测到本机 ~/.codex 已登录，但未连接 Magpie 网关且未配置直连 OPENAI_API_KEY";
+    chatgptDetail = "检测到本机 ~/.codex 已登录，但未连接 Magpie 网关且未配置直连 OpenAI API Key";
   }
 
   // 2. Claude Subscription Group
-  const claudeModels: ProviderDescriptor[] = magpieDescriptors.filter(
-    (m) => m.sourceId === "claude"
-  );
-  if (anthropicRes?.ok && Array.isArray(anthropicRes.data?.data)) {
-    for (const item of anthropicRes.data!.data as Array<{ id?: unknown; display_name?: unknown }>) {
-      if (typeof item.id !== "string" || !item.id.trim()) continue;
-      const id = item.id.trim();
-      const display = typeof item.display_name === "string" && item.display_name ? item.display_name : id;
+  const claudeModels: ProviderDescriptor[] = [
+    ...magpieDescriptors.filter((m) => m.sourceId === "claude"),
+    ...customGatewayModels.filter((m) => m.sourceId === "claude")
+  ];
+  if (anthropicRes?.ok) {
+    for (const item of extractRawModelEntries(anthropicRes.data)) {
+      const id = item.id;
+      if (isNonChatUtilityModel(id)) continue;
+      const display = item.displayName || id;
       claudeModels.push({
         spec: `anthropic:${id}`,
         label: `${display} (Anthropic API)`,
@@ -735,7 +1092,13 @@ export async function discoverProviderCatalog(
         configured: true,
         sourceId: "claude",
         modelId: id,
-        ownedBy: "anthropic",
+        ownedBy: item.ownedBy ?? "anthropic",
+        contextWindow: item.contextWindow,
+        supportsVision: inferModelSupportsVision({
+          modelId: id,
+          vendor: "anthropic",
+          rawItem: item.raw
+        }),
         viaMagpie: false
       });
     }
@@ -748,13 +1111,14 @@ export async function discoverProviderCatalog(
       sourceId: "claude",
       modelId: "claude-sonnet-4-20250514",
       ownedBy: "anthropic",
+      supportsVision: true,
       viaMagpie: false
     });
   }
 
   const claudeSub = checkMagpieSubStatus(["claude", "anthropic"], accounts, cliProviders);
   let claudeStatus: ProviderSourceStatus = "unconfigured";
-  let claudeDetail = "未检测到 Claude 订阅或 ANTHROPIC_API_KEY";
+  let claudeDetail = "未检测到 Claude 订阅或 Anthropic API Key";
   if (claudeModels.length > 0) {
     claudeStatus = "connected";
     claudeDetail = `已连接 (${claudeModels.length} 个模型)`;
@@ -763,30 +1127,26 @@ export async function discoverProviderCatalog(
     claudeDetail = `Claude 订阅已在 Magpie 中关闭，可运行: ${claudeSub.enableHint}`;
   } else if (anthropicKey && anthropicRes && !anthropicRes.ok) {
     claudeStatus = "unavailable";
-    claudeDetail = `已配置 ANTHROPIC_API_KEY，但拉取模型失败 (${anthropicRes.error ?? "unreachable"})`;
+    claudeDetail = `已配置 Anthropic API Key，但拉取模型失败 (${anthropicRes.error ?? "unreachable"})`;
   } else if (localMeta.claudeLocalDir) {
     claudeStatus = "unconfigured";
-    claudeDetail = "检测到本机 ~/.claude (Claude Code)，未登录 Magpie Claude 订阅且未配置 ANTHROPIC_API_KEY";
+    claudeDetail = "检测到本机 ~/.claude (Claude Code)，未登录 Magpie Claude 订阅且未配置 Anthropic API Key";
   }
 
   // 3. AGY Subscription Group (Antigravity / Gemini)
-  const agyModels: ProviderDescriptor[] = magpieDescriptors.filter(
-    (m) => m.sourceId === "agy"
-  );
-  if (geminiRes?.ok && Array.isArray(geminiRes.data?.models)) {
-    for (const item of geminiRes.data!.models as Array<{
-      name?: unknown;
-      displayName?: unknown;
-      supportedGenerationMethods?: unknown;
-    }>) {
-      if (typeof item.name !== "string") continue;
-      const methods = Array.isArray(item.supportedGenerationMethods)
-        ? item.supportedGenerationMethods.map(String)
+  const agyModels: ProviderDescriptor[] = [
+    ...magpieDescriptors.filter((m) => m.sourceId === "agy"),
+    ...customGatewayModels.filter((m) => m.sourceId === "agy")
+  ];
+  if (geminiRes?.ok) {
+    for (const item of extractRawModelEntries(geminiRes.data)) {
+      const methods = Array.isArray(item.raw?.supportedGenerationMethods)
+        ? (item.raw!.supportedGenerationMethods as unknown[]).map(String)
         : [];
       if (methods.length > 0 && !methods.includes("generateContent")) continue;
-      const id = item.name.replace(/^models\//, "").trim();
-      if (!id) continue;
-      const display = typeof item.displayName === "string" && item.displayName ? item.displayName : id;
+      const id = item.id;
+      if (!id || isNonChatUtilityModel(id)) continue;
+      const display = item.displayName || id;
       agyModels.push({
         spec: `gemini:${id}`,
         label: `${display} (Gemini API)`,
@@ -794,7 +1154,13 @@ export async function discoverProviderCatalog(
         configured: true,
         sourceId: "agy",
         modelId: id,
-        ownedBy: "google",
+        ownedBy: item.ownedBy ?? "google",
+        contextWindow: item.contextWindow,
+        supportsVision: inferModelSupportsVision({
+          modelId: id,
+          vendor: "gemini",
+          rawItem: item.raw
+        }),
         viaMagpie: false
       });
     }
@@ -807,13 +1173,14 @@ export async function discoverProviderCatalog(
       sourceId: "agy",
       modelId: "gemini-2.5-flash",
       ownedBy: "google",
+      supportsVision: true,
       viaMagpie: false
     });
   }
 
   const agySub = checkMagpieSubStatus(["antigravity", "gemini", "agy"], accounts, cliProviders);
   let agyStatus: ProviderSourceStatus = "unconfigured";
-  let agyDetail = "未检测到 AGY (Antigravity / Gemini) 订阅或 GEMINI_API_KEY";
+  let agyDetail = "未检测到 AGY (Antigravity / Gemini) 订阅或 Gemini API Key";
   if (agyModels.length > 0) {
     agyStatus = "connected";
     agyDetail = `已连接 (${agyModels.length} 个模型)`;
@@ -822,28 +1189,35 @@ export async function discoverProviderCatalog(
     agyDetail = `已检测到 Gemini/AGY 登录，但在 Magpie 中处于关闭状态${agySub.modelsSummary ? ` (${agySub.modelsSummary})` : ""}，可运行: ${agySub.enableHint}`;
   } else if (geminiKey && geminiRes && !geminiRes.ok) {
     agyStatus = "unavailable";
-    agyDetail = `已配置 GEMINI_API_KEY，但拉取模型失败 (${geminiRes.error ?? "unreachable"})`;
+    agyDetail = `已配置 Gemini API Key，但拉取模型失败 (${geminiRes.error ?? "unreachable"})`;
   } else if (localMeta.geminiLocalDir) {
     agyStatus = "unconfigured";
-    agyDetail = "检测到本机 ~/.gemini，未开启 Magpie Gemini/AGY 且未配置 GEMINI_API_KEY";
+    agyDetail = "检测到本机 ~/.gemini，未开启 Magpie Gemini/AGY 且未配置 Gemini API Key";
   }
 
   // 4. DeepSeek Subscription Group
-  const deepseekModels: ProviderDescriptor[] = magpieDescriptors.filter(
-    (m) => m.sourceId === "deepseek"
-  );
-  if (deepseekRes?.ok && Array.isArray(deepseekRes.data?.data)) {
-    for (const item of deepseekRes.data!.data as Array<{ id?: unknown }>) {
-      if (typeof item.id !== "string" || !item.id.trim()) continue;
-      const id = item.id.trim();
+  const deepseekModels: ProviderDescriptor[] = [
+    ...magpieDescriptors.filter((m) => m.sourceId === "deepseek"),
+    ...customGatewayModels.filter((m) => m.sourceId === "deepseek")
+  ];
+  if (deepseekRes?.ok) {
+    for (const item of extractRawModelEntries(deepseekRes.data)) {
+      const id = item.id;
+      if (isNonChatUtilityModel(id)) continue;
       deepseekModels.push({
         spec: `deepseek:${id}`,
-        label: `${id} (DeepSeek API)`,
+        label: `${item.displayName || id} (DeepSeek API)`,
         requiresKey: true,
         configured: true,
         sourceId: "deepseek",
         modelId: id,
-        ownedBy: "deepseek",
+        ownedBy: item.ownedBy ?? "deepseek",
+        contextWindow: item.contextWindow,
+        supportsVision: inferModelSupportsVision({
+          modelId: id,
+          vendor: "deepseek",
+          rawItem: item.raw
+        }),
         viaMagpie: false
       });
     }
@@ -856,6 +1230,7 @@ export async function discoverProviderCatalog(
       sourceId: "deepseek",
       modelId: "deepseek-chat",
       ownedBy: "deepseek",
+      supportsVision: false,
       viaMagpie: false
     });
   }
@@ -880,15 +1255,17 @@ export async function discoverProviderCatalog(
 
   const deepseekSub = checkMagpieSubStatus(["deepseek"], accounts, cliProviders);
   let deepseekStatus: ProviderSourceStatus = "unconfigured";
-  let deepseekDetail = "未检测到 DeepSeek 订阅或 DEEPSEEK_API_KEY";
+  let deepseekDetail = "未检测到 DeepSeek 订阅或 DeepSeek API Key";
   const usableDeepseek = deepseekModels.filter((m) => m.configured);
   if (usableDeepseek.length > 0) {
     deepseekStatus = "connected";
     const viaMagpieCount = usableDeepseek.filter((m) => m.viaMagpie).length;
-    const directCount = usableDeepseek.filter((m) => !m.viaMagpie).length;
+    const viaCustomCount = usableDeepseek.filter((m) => m.viaCustomGateway).length;
+    const directCount = usableDeepseek.filter((m) => !m.viaMagpie && !m.viaCustomGateway).length;
     const parts: string[] = [];
     if (viaMagpieCount > 0) parts.push(`Magpie 已连接 (${viaMagpieCount} 个 DeepSeek 模型)`);
     if (directCount > 0) parts.push(`DeepSeek 直连 API (${directCount} 个模型)`);
+    if (viaCustomCount > 0) parts.push(`自定义网关 (${viaCustomCount} 个模型)`);
     if (localMeta.dshExists) parts.push("已同步 ~/.dsh 模型元数据");
     deepseekDetail = parts.join(" · ");
   } else if (deepseekSub.switchedOff) {
@@ -896,10 +1273,10 @@ export async function discoverProviderCatalog(
     deepseekDetail = `DeepSeek 订阅在 Magpie 中已关闭，可运行: ${deepseekSub.enableHint}`;
   } else if (deepseekKey && deepseekRes && !deepseekRes.ok) {
     deepseekStatus = "unavailable";
-    deepseekDetail = `已配置 DEEPSEEK_API_KEY，但拉取模型失败 (${deepseekRes.error ?? "unreachable"})`;
+    deepseekDetail = `已配置 DeepSeek API Key，但拉取模型失败 (${deepseekRes.error ?? "unreachable"})`;
   } else if (localMeta.dshExists) {
     deepseekStatus = "disabled";
-    deepseekDetail = "检测到本机 ~/.dsh/settings.yaml，但未连接 Magpie 且未配置 DEEPSEEK_API_KEY";
+    deepseekDetail = "检测到本机 ~/.dsh/settings.yaml，但未连接 Magpie 且未配置 DeepSeek API Key";
   }
 
   // 5. Magpie All Available Models Group
@@ -960,6 +1337,30 @@ export async function discoverProviderCatalog(
     }
   ];
 
+  // 6. Optional Custom OpenAI-Compatible Gateway Group (only added when customBaseUrl is configured independently)
+  if (hasIndependentCustomGateway) {
+    let customStatus: ProviderSourceStatus = "unavailable";
+    let customDetail = `自定义网关拉取失败 (${customGatewayBase})`;
+    if (customGatewayRes?.ok) {
+      if (customGatewayModels.length > 0) {
+        customStatus = "connected";
+        customDetail = `已连接 ${formatCustomGatewayLabel(customGatewayBase)} (${customGatewayModels.length} 个模型)`;
+      } else {
+        customStatus = "disabled";
+        customDetail = `自定义网关已响应 (${formatCustomGatewayLabel(customGatewayBase)})，但未返回可用对话模型`;
+      }
+    } else if (customGatewayRes && !customGatewayRes.ok) {
+      customDetail = `自定义网关连接失败 (${customGatewayRes.error ?? "unreachable"})`;
+    }
+    sources.push({
+      id: "custom",
+      label: "自定义网关",
+      status: customStatus,
+      statusDetail: customDetail,
+      models: dedupeDescriptors(customGatewayModels)
+    });
+  }
+
   // Build deduplicated flat model list; also preserve active/env custom spec if not present (excluding demo/ollama)
   const flatModels = dedupeDescriptors(sources.flatMap((s) => s.models));
   const seenSpecs = new Set(flatModels.map((m) => m.spec));
@@ -974,7 +1375,8 @@ export async function discoverProviderCatalog(
       requiresKey: true,
       configured: true,
       sourceId: inferProviderSourceId(spec),
-      viaMagpie: spec.startsWith("magpie:") || /^openai:[^/\s]+\/[^/\s]+/i.test(spec)
+      viaMagpie: spec.startsWith("magpie:") || /^openai:[^/\s]+\/[^/\s]+/i.test(spec),
+      viaCustomGateway: spec.startsWith("custom:")
     });
   }
 

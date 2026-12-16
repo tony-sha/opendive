@@ -13,10 +13,12 @@ import { DesktopSession } from "../core/session.js";
 import { OpenDiveMemoryStore } from "../core/store.js";
 import type { PlatformName, OpenDiveEnvelope, OpenDiveSettings } from "../core/types.js";
 import {
+  clearProviderCatalogCache,
   discoverProviderCatalog,
   getCachedProviderCatalog,
   listProviderDescriptors,
   resolveProvider,
+  sanitizeStatusText,
   type ProviderCatalog
 } from "../providers/index.js";
 import { OpenAIRealtimeVoiceBridge } from "../providers/openai-realtime-voice.js";
@@ -216,6 +218,9 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
 
       if (pathname === "/api/settings" && req.method === "POST") {
         const patch = (await readJsonBody(req)) as Partial<OpenDiveSettings>;
+        if ("providerKeys" in patch || "customApiKey" in patch || "customBaseUrl" in patch) {
+          clearProviderCatalogCache();
+        }
         const updated = session.updateSettings(patch);
         sendJson(res, 200, { settings: updated });
         return;
@@ -336,7 +341,9 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
 
       sendJson(res, 404, { error: "Not found" });
     } catch (err) {
-      sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+      sendJson(res, 500, {
+        error: sanitizeStatusText(err instanceof Error ? err.message : String(err))
+      });
     }
   });
 
@@ -488,7 +495,11 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
             break;
           }
           case "settings.update": {
-            session.updateSettings(data as Partial<OpenDiveSettings>);
+            const patch = data as Partial<OpenDiveSettings>;
+            if ("providerKeys" in patch || "customApiKey" in patch || "customBaseUrl" in patch) {
+              clearProviderCatalogCache();
+            }
+            session.updateSettings(patch);
             break;
           }
           case "input.audio.start": {

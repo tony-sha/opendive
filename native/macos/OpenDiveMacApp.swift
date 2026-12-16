@@ -911,6 +911,7 @@ struct ProviderModelItem: Decodable, Equatable {
     let modelId: String?
     let ownedBy: String?
     let configured: Bool?
+    let supportsVision: Bool?
 }
 
 struct ProviderSourceItem: Decodable, Equatable {
@@ -1836,18 +1837,28 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     }
 
     private func setupMenuBar() {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem?.button {
             button.image = makeBlossomStatusBarImage()
-            button.imagePosition = .imageLeading
+            button.title = ""
+            button.imagePosition = .imageOnly
             button.imageScaling = .scaleProportionallyDown
+            button.toolTip = "OpenDive"
+            button.setAccessibilityTitle("OpenDive")
         }
         rebuildMenus()
     }
 
     private func buildActionMenu(isStatusMenu: Bool) -> NSMenu {
         let missingCritical = !permSnapshot.criticalMissing.isEmpty
-        statusItem?.button?.title = missingCritical ? "OpenDive ⚠️" : "OpenDive"
+        if let button = statusItem?.button {
+            button.title = ""
+            button.imagePosition = .imageOnly
+            button.toolTip = missingCritical
+                ? (isEnglish ? "OpenDive — Permissions required" : "OpenDive — 缺少关键系统权限")
+                : "OpenDive"
+            button.setAccessibilityTitle("OpenDive")
+        }
 
         let menu = NSMenu()
         menu.delegate = self
@@ -2143,6 +2154,8 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
             return isEnglish ? "DeepSeek Subscription" : "DeepSeek 订阅"
         case "magpie":
             return isEnglish ? "Magpie Models" : "Magpie 可用模型"
+        case "custom":
+            return isEnglish ? "Custom Gateway" : "自定义网关"
         default:
             return source.label
         }
@@ -2208,16 +2221,22 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         if let catalog = providerCatalog, !catalog.sources.isEmpty {
             for source in catalog.sources {
                 let groupName = localizedSourceName(source)
-                if !source.models.isEmpty {
+                let visibleModels = source.models.filter {
+                    $0.supportsVision != false || $0.spec == activeSpec
+                }
+                if !visibleModels.isEmpty {
                     let groupItem = NSMenuItem(
-                        title: "\(groupName) (\(source.models.count))",
+                        title: "\(groupName) (\(visibleModels.count))",
                         action: nil,
                         keyEquivalent: ""
                     )
                     let groupMenu = NSMenu()
                     var containsActive = false
-                    for model in source.models {
-                        let title = model.label.isEmpty ? (model.modelId ?? model.spec) : model.label
+                    for model in visibleModels {
+                        let baseTitle = model.label.isEmpty ? (model.modelId ?? model.spec) : model.label
+                        let title = model.supportsVision == false
+                            ? "\(baseTitle) [\(isEnglish ? "No Vision" : "无视觉")]"
+                            : baseTitle
                         let item = NSMenuItem(
                             title: title,
                             action: #selector(selectModelFromMenu(_:)),
@@ -2233,6 +2252,16 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                     }
                     groupItem.state = containsActive ? .on : .off
                     groupItem.submenu = groupMenu
+                    submenu.addItem(groupItem)
+                } else if !source.models.isEmpty {
+                    let textOnlyHint = isEnglish ? "Text-only, no vision" : "仅纯文本模型，不支持视觉"
+                    let groupItem = NSMenuItem(
+                        title: "\(groupName) (\(textOnlyHint))",
+                        action: nil,
+                        keyEquivalent: ""
+                    )
+                    groupItem.isEnabled = false
+                    groupItem.toolTip = source.statusDetail
                     submenu.addItem(groupItem)
                 } else {
                     let statusText = localizedSourceStatus(source.status)
@@ -2263,8 +2292,11 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                 }
             }
         } else if let catalog = providerCatalog, !catalog.models.isEmpty {
-            for model in catalog.models {
-                let title = model.label.isEmpty ? (model.modelId ?? model.spec) : model.label
+            for model in catalog.models where model.supportsVision != false || model.spec == activeSpec {
+                let baseTitle = model.label.isEmpty ? (model.modelId ?? model.spec) : model.label
+                let title = model.supportsVision == false
+                    ? "\(baseTitle) [\(isEnglish ? "No Vision" : "无视觉")]"
+                    : baseTitle
                 let item = NSMenuItem(
                     title: title,
                     action: #selector(selectModelFromMenu(_:)),

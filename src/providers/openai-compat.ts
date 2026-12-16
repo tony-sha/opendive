@@ -1,6 +1,7 @@
 // Model-Agnostic OpenAI-Compatible Streaming Vision Planner
 // Supports: OpenAI, OpenRouter, Ollama, LM Studio, vLLM, DeepSeek, Volcengine Ark
 
+import { formatProviderHttpError, joinUrlPath, proxyFetch } from "./http.js";
 import {
   buildEffortFallbacks,
   buildOpenDiveSystemPrompt,
@@ -53,7 +54,7 @@ export async function* streamChatCompletionsSse(opts: {
     ...(opts.extraHeaders ?? {})
   };
 
-  const endpoint = `${opts.baseUrl.replace(/\/$/, "")}/chat/completions`;
+  const endpoint = joinUrlPath(opts.baseUrl, "/chat/completions");
   const efforts = buildEffortFallbacks(resolveReasoningEffort(opts.model, req.settings.modelSpeed));
 
   let res: Response | null = null;
@@ -73,7 +74,7 @@ export async function* streamChatCompletionsSse(opts: {
       body.reasoning_effort = effort;
     }
 
-    const attempt = await fetch(endpoint, {
+    const attempt = await proxyFetch(endpoint, {
       method: "POST",
       headers,
       signal: req.signal,
@@ -89,7 +90,7 @@ export async function* streamChatCompletionsSse(opts: {
     if (i < efforts.length - 1 && isEffortParameterError(attempt.status, errText)) {
       continue;
     }
-    throw new Error(`${opts.name} HTTP ${attempt.status}: ${errText.slice(0, 240)}`);
+    throw formatProviderHttpError(opts.name, opts.model, attempt.status, errText);
   }
 
   if (!res || !res.body) {

@@ -1,5 +1,6 @@
 // Google Gemini Multimodal Streaming Vision Planner (Direct Fetch SSE, Zero SDK)
 
+import { formatProviderHttpError, joinUrlPath, proxyFetch } from "./http.js";
 import { buildOpenDiveSystemPrompt, type PlanRequest, type PlannerProvider } from "./types.js";
 
 export class GeminiProvider implements PlannerProvider {
@@ -33,8 +34,13 @@ export class GeminiProvider implements PlannerProvider {
       }
     }
 
-    const url = `${this.baseUrl}/models/${encodeURIComponent(this.model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(this.apiKey)}`;
-    const res = await fetch(url, {
+    const endpoint = joinUrlPath(
+      this.baseUrl,
+      `/models/${encodeURIComponent(this.model)}:streamGenerateContent`
+    );
+    const sep = endpoint.includes("?") ? "&" : "?";
+    const url = `${endpoint}${sep}alt=sse&key=${encodeURIComponent(this.apiKey)}`;
+    const res = await proxyFetch(url, {
       method: "POST",
       signal: req.signal,
       headers: { "Content-Type": "application/json" },
@@ -47,7 +53,7 @@ export class GeminiProvider implements PlannerProvider {
 
     if (!res.ok || !res.body) {
       const errText = await res.text().catch(() => res.statusText);
-      throw new Error(`Gemini HTTP ${res.status}: ${errText.slice(0, 200)}`);
+      throw formatProviderHttpError("Gemini", this.model, res.status, errText);
     }
 
     const reader = res.body.getReader();

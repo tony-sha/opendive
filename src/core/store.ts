@@ -14,9 +14,58 @@ import type {
   OpenDiveMacro,
   OpenDiveSettings,
   OpenDiveTask,
+  ProviderKeys,
   TaskState,
   VfsNote
 } from "./types.js";
+
+const PROVIDER_KEY_VENDORS: ReadonlyArray<keyof ProviderKeys> = [
+  "openai",
+  "anthropic",
+  "gemini",
+  "deepseek",
+  "custom"
+];
+
+function isMaskedOrEmptyKey(val: unknown): boolean {
+  if (typeof val !== "string") return true;
+  const trimmed = val.trim();
+  if (!trimmed) return true;
+  if (trimmed === "<redacted>") return true;
+  return /^[•*]+$/.test(trimmed);
+}
+
+/**
+ * Merges incoming providerKeys patch into existing keys without letting blank/masked
+ * values overwrite saved keys. Passing `null` for a vendor explicitly clears that key.
+ */
+export function mergeProviderKeys(
+  existing?: ProviderKeys,
+  incoming?: unknown
+): ProviderKeys | undefined {
+  const next: ProviderKeys = {};
+  if (existing && typeof existing === "object") {
+    for (const k of PROVIDER_KEY_VENDORS) {
+      const val = existing[k];
+      if (!isMaskedOrEmptyKey(val)) {
+        next[k] = val!.trim();
+      }
+    }
+  }
+  if (incoming && typeof incoming === "object" && !Array.isArray(incoming)) {
+    const patchObj = incoming as Record<string, unknown>;
+    for (const k of PROVIDER_KEY_VENDORS) {
+      if (!(k in patchObj)) continue;
+      const rawVal = patchObj[k];
+      if (rawVal === null) {
+        delete next[k];
+      } else if (!isMaskedOrEmptyKey(rawVal)) {
+        next[k] = String(rawVal).trim();
+      }
+    }
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
 
 interface PersistedState {
   nextTaskId: number;
@@ -32,7 +81,16 @@ interface PersistedState {
 
 function sanitizePersistedSettings(settings?: Partial<OpenDiveSettings>): Partial<OpenDiveSettings> | undefined {
   if (!settings || typeof settings !== "object") return undefined;
-  const { customApiKey: _redacted, ...rest } = settings;
+  const {
+    customApiKey: _redacted,
+    configuredProviderKeys: _computed,
+    providerKeys: rawKeys,
+    ...rest
+  } = settings;
+  const cleanKeys = mergeProviderKeys(undefined, rawKeys);
+  if (cleanKeys) {
+    return { ...rest, providerKeys: cleanKeys };
+  }
   return rest;
 }
 
@@ -97,6 +155,12 @@ export class OpenDiveMemoryStore {
         };
         if (sourcePath === legacyPath && this.persistPath) {
           this.flush();
+        } else if (this.persistPath && this.state.settings?.providerKeys) {
+          try {
+            fs.chmodSync(this.persistPath, 0o600);
+          } catch {
+            // Non-fatal permission enforcement failure
+          }
         }
       } catch {
         // Start clean if persisted store is corrupted
@@ -105,17 +169,34 @@ export class OpenDiveMemoryStore {
   }
 
   getSettings(): Partial<OpenDiveSettings> | undefined {
-    return this.state.settings ? { ...this.state.settings } : undefined;
+    if (!this.state.settings) return undefined;
+    return {
+      ...this.state.settings,
+      ...(this.state.settings.providerKeys
+        ? { providerKeys: { ...this.state.settings.providerKeys } }
+        : {})
+    };
   }
 
   getSavedSettings(): Partial<OpenDiveSettings> {
-    return this.state.settings ? { ...this.state.settings } : {};
+    return this.getSettings() ?? {};
   }
 
   saveSettings(patch: Partial<OpenDiveSettings>): void {
-    const clean = sanitizePersistedSettings(patch);
+    if (!patch || typeof patch !== "object") return;
+    const prevKeys = this.state.settings?.providerKeys;
+    const hasIncomingKeys = "providerKeys" in patch;
+    const mergedKeys = hasIncomingKeys ? mergeProviderKeys(prevKeys, patch.providerKeys) : prevKeys;
+    const clean = sanitizePersistedSettings({
+      ...patch,
+      providerKeys: mergedKeys
+    });
     if (!clean) return;
-    this.state.settings = { ...(this.state.settings ?? {}), ...clean };
+    const next: Partial<OpenDiveSettings> = { ...(this.state.settings ?? {}), ...clean };
+    if (!mergedKeys) {
+      delete next.providerKeys;
+    }
+    this.state.settings = next;
     this.flush();
   }
 
@@ -140,8 +221,12 @@ export class OpenDiveMemoryStore {
   private flush(): void {
     if (!this.persistPath) return;
     try {
-      fs.mkdirSync(path.dirname(this.persistPath), { recursive: true });
-      fs.writeFileSync(this.persistPath, JSON.stringify(this.state, null, 2), "utf8");
+      fs.mkdirSync(path.dirname(this.persistPath), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(this.persistPath, JSON.stringify(this.state, null, 2), {
+        encoding: "utf8",
+        mode: 0o600
+      });
+      fs.chmodSync(this.persistPath, 0o600);
     } catch {
       // Non-fatal persistence failure
     }

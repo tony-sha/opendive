@@ -45,6 +45,19 @@ export interface UiCopy {
   apiBaseLabel: string;
   apiBaseHint: string;
   apiBasePlaceholder: string;
+  apiKeysToggleLabel: string;
+  apiKeysHint: string;
+  keyConfiguredBadge: string;
+  keyNotConfiguredBadge: string;
+  keyInputPlaceholder: string;
+  saveKeysAndRefresh: string;
+  keysSavedNotice: string;
+  clearKeyBtn: string;
+  customGatewayKeyLabel: string;
+  showTextOnlyLabel: string;
+  hideTextOnlyLabel: string;
+  textOnlyBadge: string;
+  textOnlyHiddenHint: string;
   maxTurnsLabel: string;
   executionModeLabel: string;
   executionModeHint: string;
@@ -135,11 +148,24 @@ const ZH_COPY: UiCopy = {
   sourceFilterAll: "全部来源",
   noMatchingModels: "未找到匹配的模型，请调整关键词或点击刷新。",
   apiKeyLabel: "API Key（可选覆盖）",
-  apiKeyHint: "仅保存在内存中，绝不落盘或暴露到接口响应。",
-  apiKeyPlaceholder: "sk-...（留空则使用环境变量或 Magpie）",
-  apiBaseLabel: "API Base URL（可选覆盖）",
-  apiBaseHint: "选中 Magpie 模型时自动路由网关，通常无需手动填写。",
-  apiBasePlaceholder: "自动路由（或填自定义网关地址）",
+  apiKeyHint: "保存于本地 0600 权限状态文件，接口响应与日志绝不返回明文。",
+  apiKeyPlaceholder: "sk-...（留空则保持已有 Key 或使用环境变量）",
+  apiBaseLabel: "自定义兼容网关 Base URL（OpenRouter / Ark / Ollama / Azure）",
+  apiBaseHint: "独立于 Magpie 共存；支持带 ?api-version=... 的地址。",
+  apiBasePlaceholder: "https://openrouter.ai/api/v1 或 http://127.0.0.1:1234/v1",
+  apiKeysToggleLabel: "多厂商 API Key 与自定义网关配置（免环境变量）",
+  apiKeysHint: "留空不会覆盖已保存的 Key；密钥仅写入 0600 权限本地状态文件，绝不回传给前端或日志。",
+  keyConfiguredBadge: "已配置",
+  keyNotConfiguredBadge: "未配置",
+  keyInputPlaceholder: "输入新 Key（留空保持不变）",
+  saveKeysAndRefresh: "保存配置并刷新模型",
+  keysSavedNotice: "配置已保存（0600 加密权限落盘），正在刷新模型目录...",
+  clearKeyBtn: "清除",
+  customGatewayKeyLabel: "自定义网关 API Key",
+  showTextOnlyLabel: "显示纯文本模型",
+  hideTextOnlyLabel: "隐藏纯文本模型",
+  textOnlyBadge: "纯文本 · 无视觉",
+  textOnlyHiddenHint: "个纯文本模型已默认隐藏（不支持桌面看屏）",
   maxTurnsLabel: "闭环视觉最大轮数",
   executionModeLabel: "执行模式",
   executionModeHint: "Guide（引导）模式严格禁止所有键鼠操作，仅绘制标注。",
@@ -197,7 +223,8 @@ const ZH_COPY: UiCopy = {
     claude: "Claude 订阅",
     agy: "AGY 订阅",
     deepseek: "DeepSeek 订阅",
-    magpie: "Magpie 可用模型"
+    magpie: "Magpie 可用模型",
+    custom: "自定义网关"
   },
   statusNames: {
     connected: "已连接",
@@ -244,12 +271,25 @@ const EN_COPY: UiCopy = {
   applyCustomSpec: "Apply Spec",
   sourceFilterAll: "All Sources",
   noMatchingModels: "No matching models found. Try adjusting search or refreshing.",
-  apiKeyLabel: "API Key (Optional Override)",
-  apiKeyHint: "Kept in memory only; never persisted to disk or returned by APIs.",
-  apiKeyPlaceholder: "sk-... (or use env / Magpie)",
-  apiBaseLabel: "API Base URL (Optional)",
-  apiBaseHint: "Auto-routed for Magpie & direct providers; leave empty unless overriding.",
-  apiBasePlaceholder: "Auto-routed (or custom gateway URL)",
+  apiKeyLabel: "API Key (Optional)",
+  apiKeyHint: "Stored locally with 0600 permissions; never returned in API responses or logs.",
+  apiKeyPlaceholder: "sk-... (leave empty to keep existing or use env)",
+  apiBaseLabel: "Custom Gateway Base URL (OpenRouter / Ark / Ollama / Azure)",
+  apiBaseHint: "Coexists with Magpie; supports query strings like ?api-version=...",
+  apiBasePlaceholder: "https://openrouter.ai/api/v1 or http://127.0.0.1:1234/v1",
+  apiKeysToggleLabel: "Provider API Keys & Custom Gateway (No .zshrc Needed)",
+  apiKeysHint: "Blank inputs will not overwrite saved keys. Keys are stored in a 0600 file and never exposed back over HTTP/WS.",
+  keyConfiguredBadge: "Configured",
+  keyNotConfiguredBadge: "Not Set",
+  keyInputPlaceholder: "Enter new key (leave blank to keep)",
+  saveKeysAndRefresh: "Save Keys & Refresh Models",
+  keysSavedNotice: "Saved (0600 permissions); refreshing model catalog...",
+  clearKeyBtn: "Clear",
+  customGatewayKeyLabel: "Custom Gateway API Key",
+  showTextOnlyLabel: "Show text-only",
+  hideTextOnlyLabel: "Hide text-only",
+  textOnlyBadge: "Text-only · No Vision",
+  textOnlyHiddenHint: "text-only models hidden by default (cannot see screen)",
   maxTurnsLabel: "Closed-Loop Visual Max Turns",
   executionModeLabel: "Execution Mode",
   executionModeHint: "Guide mode strictly blocks every mouse/keyboard command.",
@@ -307,7 +347,8 @@ const EN_COPY: UiCopy = {
     claude: "Claude Subscription",
     agy: "AGY Subscription",
     deepseek: "DeepSeek Subscription",
-    magpie: "Magpie Models"
+    magpie: "Magpie Models",
+    custom: "Custom Gateway"
   },
   statusNames: {
     connected: "Connected",

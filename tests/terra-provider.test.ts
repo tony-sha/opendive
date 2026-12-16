@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SandboxDesktopAdapter } from "../src/adapters/sandbox.js";
 import { DesktopSession } from "../src/core/session.js";
 import { DEFAULT_OPENDIVE_SETTINGS } from "../src/core/types.js";
+import { AnthropicProvider } from "../src/providers/anthropic.js";
+import { GeminiProvider } from "../src/providers/gemini.js";
 import { listProviderDescriptors, resolveProvider } from "../src/providers/index.js";
 import { OpenAICompatProvider } from "../src/providers/openai-compat.js";
 import { OpenAITerraProvider, parseResponsesSseStream } from "../src/providers/openai-responses.js";
@@ -9,6 +11,7 @@ import { deriveRealtimeWsUrl, OpenAIRealtimeVoiceBridge } from "../src/providers
 import { resolveReasoningEffort, type PlanRequest, type PlannerProvider } from "../src/providers/types.js";
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -253,5 +256,130 @@ describe("GPT-6.1 Terra Responses API & Multi-Turn Closed-Loop Execution", () =>
     ]);
     expect(calls[0].body.reasoning).toEqual({ effort: "none" });
     expect(calls[1].body.reasoning).toEqual({ effort: "low" });
+  });
+
+  it("falls back to /chat/completions when /responses returns HTTP 400 indicating unsupported endpoint/path", async () => {
+    const urls: string[] = [];
+    const encoder = new TextEncoder();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        urls.push(url);
+        if (url.endsWith("/responses")) {
+          return new Response(
+            JSON.stringify({ error: { message: "Unknown url: POST /v1/responses" } }),
+            { status: 400 }
+          );
+        }
+        const sse = 'data: {"choices":[{"delta":{"content":"done\\n"}}]}\n\ndata: [DONE]\n\n';
+        return new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(encoder.encode(sse));
+              c.close();
+            }
+          }),
+          { status: 200 }
+        );
+      })
+    );
+
+    const provider = new OpenAITerraProvider({
+      id: "openai:gpt-6.1-terra",
+      name: "Terra",
+      baseUrl: "https://custom-gw.example.com/v1",
+      apiKey: "test-key",
+      model: "gpt-6.1-terra"
+    });
+
+    const out: string[] = [];
+    for await (const tok of provider.streamPlan({
+      prompt: "test",
+      snapshot: {
+        timestamp: Date.now(),
+        dimensions: { width: 1080, height: 1920, scaleFactor: 2 },
+        cursor: { x: 100, y: 100 },
+        frontmostWindow: null,
+        windows: [],
+        elements: [],
+        frameSeq: 1,
+        cursorComposited: false
+      },
+      settings: { ...DEFAULT_OPENDIVE_SETTINGS, modelSpeed: "Fastest" },
+      history: [],
+      signal: new AbortController().signal
+    })) {
+      out.push(tok);
+    }
+
+    expect(out.join("")).toBe("done\n");
+    expect(urls).toEqual([
+      "https://custom-gw.example.com/v1/responses",
+      "https://custom-gw.example.com/v1/chat/completions"
+    ]);
+  });
+
+  it("surfaces actionable bilingual vision-unsupported errors across all four providers", async () => {
+    const req = {
+      prompt: "click",
+      snapshot: {
+        timestamp: Date.now(),
+        dimensions: { width: 1280, height: 760, scaleFactor: 1 },
+        cursor: { x: 0, y: 0 },
+        frontmostWindow: null,
+        windows: [],
+        elements: [],
+        frameDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+        frameSeq: 1,
+        cursorComposited: false
+      },
+      settings: DEFAULT_OPENDIVE_SETTINGS,
+      history: [],
+      signal: new AbortController().signal
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({ error: { message: "This model does not support image_url input." } }),
+          { status: 400 }
+        )
+      )
+    );
+
+    const providers = [
+      new OpenAICompatProvider({
+        id: "deepseek:deepseek-chat",
+        name: "DeepSeek",
+        baseUrl: "https://api.deepseek.com/v1",
+        apiKey: "k",
+        model: "deepseek-chat"
+      }),
+      new OpenAITerraProvider({
+        id: "openai:gpt-text",
+        name: "OpenAI",
+        baseUrl: "https://api.openai.com/v1",
+        apiKey: "k",
+        model: "gpt-text"
+      }),
+      new AnthropicProvider("claude-2.1", "k"),
+      new GeminiProvider("gemini-1.0-pro", "k")
+    ];
+
+    for (const p of providers) {
+      let caught: Error | null = null;
+      try {
+        for await (const _ of p.streamPlan(req)) {
+          // consume
+        }
+      } catch (err) {
+        caught = err as Error;
+      }
+      expect(caught).not.toBeNull();
+      expect(caught!.message).toContain("不支持图片/多模态输入");
+      expect(caught!.message).toContain("Switch to a vision-capable model");
+    }
   });
 });

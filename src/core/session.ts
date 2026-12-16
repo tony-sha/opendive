@@ -22,7 +22,7 @@ import {
 } from "./macros.js";
 import { checkPrivacyShield, evaluateCommandSafety, PhysicalInputGuard } from "./safety.js";
 import { resolveSomCommand } from "./som.js";
-import { OpenDiveMemoryStore } from "./store.js";
+import { mergeProviderKeys, OpenDiveMemoryStore } from "./store.js";
 import { SixClockProfiler } from "./telemetry.js";
 import {
   DEFAULT_OPENDIVE_SETTINGS,
@@ -102,12 +102,29 @@ export class DesktopSession extends EventEmitter {
   }
 
   getSettings(): OpenDiveSettings {
-    return { ...this.settings };
+    return {
+      ...this.settings,
+      ...(this.settings.providerKeys ? { providerKeys: { ...this.settings.providerKeys } } : {})
+    };
   }
 
   getPublicSettings(): OpenDiveSettings {
-    const { customApiKey: _redacted, ...rest } = this.settings;
-    return rest;
+    const {
+      customApiKey: _redacted,
+      providerKeys: rawKeys,
+      configuredProviderKeys: _ignored,
+      ...rest
+    } = this.settings;
+    return {
+      ...rest,
+      configuredProviderKeys: {
+        openai: Boolean(rawKeys?.openai?.trim()),
+        anthropic: Boolean(rawKeys?.anthropic?.trim()),
+        gemini: Boolean(rawKeys?.gemini?.trim()),
+        deepseek: Boolean(rawKeys?.deepseek?.trim()),
+        custom: Boolean((rawKeys?.custom ?? this.settings.customApiKey)?.trim())
+      }
+    };
   }
 
   private isEnglish(): boolean {
@@ -122,7 +139,44 @@ export class DesktopSession extends EventEmitter {
 
   updateSettings(patch: Partial<OpenDiveSettings>): OpenDiveSettings {
     const prevLang = this.settings.language;
-    this.settings = { ...this.settings, ...patch };
+    const {
+      configuredProviderKeys: _computed,
+      providerKeys: incomingKeys,
+      customApiKey: incomingCustomKey,
+      customBaseUrl: incomingBaseUrl,
+      ...restPatch
+    } = patch as Partial<OpenDiveSettings> & { customBaseUrl?: string | null };
+
+    const next: OpenDiveSettings = { ...this.settings, ...restPatch };
+
+    if ("providerKeys" in patch) {
+      const merged = mergeProviderKeys(this.settings.providerKeys, incomingKeys);
+      if (merged) {
+        next.providerKeys = merged;
+      } else {
+        delete next.providerKeys;
+      }
+    }
+
+    if ("customApiKey" in patch) {
+      const trimmed = typeof incomingCustomKey === "string" ? incomingCustomKey.trim() : "";
+      if (incomingCustomKey === null || incomingCustomKey === "") {
+        delete next.customApiKey;
+      } else if (trimmed && trimmed !== "<redacted>" && !/^[•*]+$/.test(trimmed)) {
+        next.customApiKey = trimmed;
+      }
+    }
+
+    if ("customBaseUrl" in patch) {
+      const trimmed = typeof incomingBaseUrl === "string" ? incomingBaseUrl.trim() : "";
+      if (!trimmed) {
+        delete next.customBaseUrl;
+      } else {
+        next.customBaseUrl = trimmed;
+      }
+    }
+
+    this.settings = next;
     if (patch.language && patch.language !== prevLang && this.launcherState === "visible") {
       this.currentLabel = this.readyLabel();
     }
