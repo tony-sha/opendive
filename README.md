@@ -92,10 +92,10 @@
 ### Option 2: Homebrew Cask
 
 ```bash
-# Install directly from the repository formula
-brew install --cask ./packaging/homebrew/opendive.rb
+brew tap tony-sha/tap
+brew install --cask opendive
 
-# If Gatekeeper blocks first launch on ad-hoc signed builds:
+# If Gatekeeper blocks first launch on locally-signed builds:
 xattr -cr /Applications/OpenDive.app
 ```
 

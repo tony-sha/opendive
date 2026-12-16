@@ -92,8 +92,8 @@
 ### 方式二：Homebrew Cask 安装
 
 ```bash
-# 从本仓库 Formula 本地安装
-brew install --cask ./packaging/homebrew/opendive.rb
+brew tap tony-sha/tap
+brew install --cask opendive
 
 # 若首次启动被 Gatekeeper 拦截，执行一次解除隔离属性：
 xattr -cr /Applications/OpenDive.app
