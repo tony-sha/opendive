@@ -290,9 +290,13 @@ final class LaunchAgentManager {
             "KeepAlive": false
         ]
         if let root = repoRoot, !root.isEmpty {
-            plist["EnvironmentVariables"] = [
-                "OPENDIVE_ROOT": root
-            ]
+            let bundlePrefix = Bundle.main.bundleURL.standardizedFileURL.path
+            let normalizedRoot = (root as NSString).standardizingPath
+            if !normalizedRoot.hasPrefix(bundlePrefix) {
+                plist["EnvironmentVariables"] = [
+                    "OPENDIVE_ROOT": root
+                ]
+            }
         }
 
         if let data = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) {
@@ -318,6 +322,7 @@ final class LocalServerSupervisor {
 
     private(set) var state: SupervisorState = .starting
     private(set) var discoveredRoot: String?
+    private(set) var isBundledRuntime: Bool = false
     private(set) var modelDisplayName: String = "—"
 
     private var managedProcess: Process?
@@ -337,7 +342,13 @@ final class LocalServerSupervisor {
     init(host: String = "127.0.0.1", port: Int = 8765) {
         self.host = host
         self.port = port
-        self.discoveredRoot = Self.locateRepoRoot()
+        if let resolved = Self.locateServerRoot() {
+            self.discoveredRoot = resolved.root
+            self.isBundledRuntime = resolved.isBundled
+        } else {
+            self.discoveredRoot = nil
+            self.isBundledRuntime = false
+        }
     }
 
     func start() {
@@ -502,21 +513,36 @@ final class LocalServerSupervisor {
     }
 
     private func launchManagedNodeServer() {
-        guard let root = discoveredRoot ?? Self.locateRepoRoot() else {
+        let resolved: (root: String, isBundled: Bool)?
+        if let existingRoot = discoveredRoot {
+            let cliCheck = (existingRoot as NSString).appendingPathComponent("dist-server/server/cli.js")
+            if FileManager.default.fileExists(atPath: cliCheck) {
+                resolved = (existingRoot, isBundledRuntime)
+            } else {
+                resolved = Self.locateServerRoot()
+            }
+        } else {
+            resolved = Self.locateServerRoot()
+        }
+
+        guard let serverTarget = resolved else {
             setState(.stopped)
             emitStatus(L(
-                "未找到 OpenDive 仓库根目录（缺少 dist-server/server/cli.js），请先运行 npm run build",
-                "OpenDive repo root not found (missing dist-server/server/cli.js). Run npm run build first."
+                "未找到 OpenDive 服务端（包内 Contents/Resources/app 与仓库目录均缺少 dist-server/server/cli.js），请先运行 npm run build",
+                "OpenDive server not found (missing dist-server/server/cli.js in app bundle or repo root). Run npm run build first."
             ))
             return
         }
+        let root = serverTarget.root
+        let bundled = serverTarget.isBundled
         discoveredRoot = root
+        isBundledRuntime = bundled
 
         guard let nodeBin = Self.locateNodeBinary() else {
             setState(.stopped)
             emitStatus(L(
-                "未找到 Node.js 可执行文件，请安装 Node 20+ 或配置 OPENDIVE_NODE_BIN",
-                "Node.js binary not found. Install Node 20+ or set OPENDIVE_NODE_BIN."
+                "未找到 Node.js 可执行文件（包内 Contents/Helpers/node 与系统均缺失），请安装 Node 20+ 或配置 OPENDIVE_NODE_BIN",
+                "Node.js binary not found in app bundle or system PATH. Install Node 20+ or set OPENDIVE_NODE_BIN."
             ))
             return
         }
@@ -538,10 +564,28 @@ final class LocalServerSupervisor {
         if FileManager.default.fileExists(atPath: staticPath) {
             args.append(contentsOf: ["--static", staticPath])
         }
-        proc.arguments = args
-        proc.currentDirectoryURL = URL(fileURLWithPath: root)
 
+        var workingDirPath = root
         var env = ProcessInfo.processInfo.environment
+        let explicitDb = (env["OPENDIVE_DB"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !explicitDb.isEmpty {
+            let dbDir = (explicitDb as NSString).deletingLastPathComponent
+            if !dbDir.isEmpty {
+                try? FileManager.default.createDirectory(atPath: dbDir, withIntermediateDirectories: true)
+            }
+            args.append(contentsOf: ["--db", explicitDb])
+            if bundled {
+                workingDirPath = dbDir.isEmpty ? NSHomeDirectory() : dbDir
+            }
+        } else if bundled {
+            let dbPath = Self.resolveBundledDatabasePath()
+            args.append(contentsOf: ["--db", dbPath])
+            workingDirPath = (dbPath as NSString).deletingLastPathComponent
+        }
+
+        proc.arguments = args
+        proc.currentDirectoryURL = URL(fileURLWithPath: workingDirPath)
+
         // 清洗从父终端/代理进程继承的失效 TMPDIR，避免 Node os.tmpdir() 触发 ENOENT
         let rawTmpDir = (env["TMPDIR"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var tmpIsDir = ObjCBool(false)
@@ -698,6 +742,53 @@ final class LocalServerSupervisor {
         logHandle = nil
     }
 
+    static func locateBundledAppRoot() -> String? {
+        let fm = FileManager.default
+        let bundledApp = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/app").path
+        let cli = (bundledApp as NSString).appendingPathComponent("dist-server/server/cli.js")
+        return fm.fileExists(atPath: cli) ? bundledApp : nil
+    }
+
+    static func locateServerRoot() -> (root: String, isBundled: Bool)? {
+        if let bundled = locateBundledAppRoot() {
+            return (bundled, true)
+        }
+        if let repo = locateRepoRoot() {
+            return (repo, false)
+        }
+        return nil
+    }
+
+    static func resolveBundledDatabasePath() -> String {
+        let fm = FileManager.default
+        let appSupportDir = fm.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/OpenDive").path
+        try? fm.createDirectory(atPath: appSupportDir, withIntermediateDirectories: true)
+        let dbPath = (appSupportDir as NSString).appendingPathComponent("state.json")
+
+        if !fm.fileExists(atPath: dbPath) {
+            var legacyCandidates: [String] = [
+                (appSupportDir as NSString).appendingPathComponent(".opendive-state.json"),
+                (appSupportDir as NSString).appendingPathComponent(".skydive-state.json"),
+                fm.homeDirectoryForCurrentUser.appendingPathComponent(".opendive-state.json").path,
+                fm.homeDirectoryForCurrentUser.appendingPathComponent(".skydive-state.json").path
+            ]
+            if let repoRoot = locateRepoRoot() {
+                legacyCandidates.append((repoRoot as NSString).appendingPathComponent(".opendive-state.json"))
+                legacyCandidates.append((repoRoot as NSString).appendingPathComponent(".skydive-state.json"))
+            }
+            for candidate in legacyCandidates where fm.fileExists(atPath: candidate) {
+                if let attrs = try? fm.attributesOfItem(atPath: candidate),
+                   let size = attrs[.size] as? NSNumber,
+                   size.intValue > 2,
+                   (try? fm.copyItem(atPath: candidate, toPath: dbPath)) != nil {
+                    break
+                }
+            }
+        }
+        return dbPath
+    }
+
     static func locateRepoRoot() -> String? {
         let fm = FileManager.default
         var candidates: [String] = []
@@ -740,6 +831,9 @@ final class LocalServerSupervisor {
     static func locateNodeBinary() -> String? {
         let fm = FileManager.default
         var candidates: [String] = []
+
+        let bundledNode = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/node").path
+        candidates.append(bundledNode)
 
         if let envNode = ProcessInfo.processInfo.environment["OPENDIVE_NODE_BIN"], !envNode.isEmpty {
             candidates.append(envNode)

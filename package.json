@@ -19,6 +19,7 @@
     "mcp": "tsx src/mcp/server.ts",
     "demo": "tsx src/server/cli.ts demo",
     "mac:build": "bash native/macos/build-mac.sh",
+    "mac:dmg": "bash native/macos/package-dmg.sh",
     "mac:start": "bash native/macos/start-mac.sh"
   },
   "dependencies": {

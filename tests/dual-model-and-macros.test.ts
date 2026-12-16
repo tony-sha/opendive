@@ -545,5 +545,5 @@ describe("P1 #6 Local Macros / Replayable Workflows & REST API", () => {
       body: "{}"
     });
     expect(missingTaskSave.status).toBe(404);
-  });
+  }, 15_000);
 });

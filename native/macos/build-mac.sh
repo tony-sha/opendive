@@ -7,14 +7,18 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BUILD_DIR="$SCRIPT_DIR/build"
 APP_DIR="$BUILD_DIR/OpenDive.app"
 ICON_SRC="$SCRIPT_DIR/assets/AppIcon-1024.png"
 ICONSET_DIR="$BUILD_DIR/OpenDive.iconset"
 ICNS_OUT="$APP_DIR/Contents/Resources/OpenDive.icns"
+APP_RUNTIME_DIR="$APP_DIR/Contents/Resources/app"
 ENTITLEMENTS_PLIST="$SCRIPT_DIR/entitlements.plist"
+NODE_ENTITLEMENTS_PLIST="$SCRIPT_DIR/node-entitlements.plist"
 HELPER_DIR="$APP_DIR/Contents/Helpers"
 HELPER_BRIDGE="$HELPER_DIR/opendive-mac-bridge"
+HELPER_NODE="$HELPER_DIR/node"
 
 mkdir -p "$BUILD_DIR" "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$HELPER_DIR"
 
@@ -25,6 +29,21 @@ fi
 
 if [[ ! -f "$ENTITLEMENTS_PLIST" ]]; then
   echo "缺少 Hardened Runtime 权限配置文件: $ENTITLEMENTS_PLIST"
+  exit 1
+fi
+
+if [[ ! -f "$NODE_ENTITLEMENTS_PLIST" ]]; then
+  echo "缺少 Node.js 运行时权限配置文件: $NODE_ENTITLEMENTS_PLIST"
+  exit 1
+fi
+
+if [[ ! -d "$ROOT_DIR/dist" || ! -f "$ROOT_DIR/dist-server/server/cli.js" ]]; then
+  echo "[0/5] 未检测到 dist/ 或 dist-server/，自动执行 npm run build..."
+  (cd "$ROOT_DIR" && npm run build)
+fi
+
+if [[ ! -d "$ROOT_DIR/node_modules/ws" ]]; then
+  echo "❌ 错误: 缺少运行时依赖 node_modules/ws，请先在仓库根目录运行 npm install" >&2
   exit 1
 fi
 
@@ -105,6 +124,41 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
+echo "[3.5/5] 打包自包含 Node.js 运行时与服务端产物 (Contents/Resources/app + Contents/Helpers/node)..."
+NODE_SRC="${OPENDIVE_NODE_BIN:-${SKYDIVE_NODE_BIN:-}}"
+if [[ -z "$NODE_SRC" ]]; then
+  NODE_SRC="$(command -v node || true)"
+fi
+if [[ -z "$NODE_SRC" || ! -x "$NODE_SRC" ]]; then
+  for candidate in "/opt/homebrew/bin/node" "/usr/local/bin/node"; do
+    if [[ -x "$candidate" ]]; then
+      NODE_SRC="$candidate"
+      break
+    fi
+  done
+fi
+if [[ -z "$NODE_SRC" || ! -x "$NODE_SRC" ]]; then
+  echo "❌ 错误: 未找到可用 Node.js 可执行文件，无法打包自包含应用（可通过 OPENDIVE_NODE_BIN 指定）。" >&2
+  exit 1
+fi
+
+cp -fL "$NODE_SRC" "$HELPER_NODE"
+chmod 755 "$HELPER_NODE"
+
+NODE_ARCHS="$(lipo -archs "$HELPER_NODE" 2>/dev/null || file "$HELPER_NODE")"
+echo "  -> 内置 Node.js: $NODE_SRC ($NODE_ARCHS)"
+if otool -L "$HELPER_NODE" | grep -qE '/opt/homebrew/|/usr/local/Cellar/'; then
+  echo "⚠️  警告: 当前 Node.js 依赖 Homebrew 动态库，可能无法在未安装 Homebrew 的机器上运行；建议使用官方/nvm 静态发布版 Node.js。" >&2
+fi
+
+rm -rf "$APP_RUNTIME_DIR"
+mkdir -p "$APP_RUNTIME_DIR/node_modules"
+cp -R "$ROOT_DIR/dist" "$APP_RUNTIME_DIR/dist"
+cp -R "$ROOT_DIR/dist-server" "$APP_RUNTIME_DIR/dist-server"
+cp -f "$ROOT_DIR/package.json" "$APP_RUNTIME_DIR/package.json"
+cp -R "$ROOT_DIR/node_modules/ws" "$APP_RUNTIME_DIR/node_modules/ws"
+find "$APP_DIR" -name ".DS_Store" -delete
+
 echo "[4/5] 探测签名证书并签名 (Info.plist + Entitlements + 校验)..."
 VALID_IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null | grep -E '^[[:space:]]*[0-9]+\)[[:space:]]+[0-9A-Fa-f]{40}[[:space:]]+"' || true)"
 
@@ -161,16 +215,20 @@ echo "  -> 使用签名身份: $SIGN_LABEL (mode: $SIGN_MODE)"
 if [[ "$SIGN_MODE" == "developer-id" ]]; then
   codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS_PLIST" --sign "$SIGN_ID" "$BUILD_DIR/opendive-mac-bridge"
   codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS_PLIST" --sign "$SIGN_ID" "$HELPER_BRIDGE"
+  codesign --force --options runtime --timestamp --entitlements "$NODE_ENTITLEMENTS_PLIST" --sign "$SIGN_ID" "$HELPER_NODE"
   codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS_PLIST" --sign "$SIGN_ID" "$APP_DIR/Contents/MacOS/OpenDive"
   codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS_PLIST" --sign "$SIGN_ID" "$APP_DIR"
 elif [[ "$SIGN_MODE" == "dev" ]]; then
   codesign --force --entitlements "$ENTITLEMENTS_PLIST" --sign "$SIGN_ID" "$BUILD_DIR/opendive-mac-bridge"
   codesign --force --entitlements "$ENTITLEMENTS_PLIST" --sign "$SIGN_ID" "$HELPER_BRIDGE"
+  codesign --force --entitlements "$NODE_ENTITLEMENTS_PLIST" --sign "$SIGN_ID" "$HELPER_NODE"
   codesign --force --entitlements "$ENTITLEMENTS_PLIST" --sign "$SIGN_ID" "$APP_DIR/Contents/MacOS/OpenDive"
   codesign --force --entitlements "$ENTITLEMENTS_PLIST" --sign "$SIGN_ID" "$APP_DIR"
 else
   codesign --force --sign - "$BUILD_DIR/opendive-mac-bridge"
   codesign --force --sign - "$HELPER_BRIDGE"
+  codesign --force --sign - "$HELPER_NODE"
+  codesign --force --sign - "$APP_DIR/Contents/MacOS/OpenDive"
   codesign --force --deep --sign - "$APP_DIR"
 fi
 
@@ -215,6 +273,8 @@ fi
 echo "✓ 编译完成:"
 echo "  - $BUILD_DIR/opendive-mac-bridge"
 echo "  - $HELPER_BRIDGE (包内自包含 helper)"
+echo "  - $HELPER_NODE (包内自包含 Node.js)"
+echo "  - $APP_RUNTIME_DIR (包内自包含服务端 + Web UI)"
 echo "  - $APP_DIR"
 if [[ -n "$INSTALLED_APP" ]]; then
   echo "  - $INSTALLED_APP (已安装)"

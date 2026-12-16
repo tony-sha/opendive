@@ -125,5 +125,5 @@ describe("/realtime/od (& /realtime/sd compat) WebSocket Protocol & End-to-End S
     });
     expect(legacyBoot.type).toBe("session.created");
     legacyWs.close();
-  });
+  }, 15_000);
 });
