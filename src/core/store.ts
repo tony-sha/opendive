@@ -168,6 +168,10 @@ export class OpenDiveMemoryStore {
     }
   }
 
+  getPersistPath(): string | null {
+    return this.persistPath;
+  }
+
   getSettings(): Partial<OpenDiveSettings> | undefined {
     if (!this.state.settings) return undefined;
     return {

@@ -4,49 +4,31 @@
 // Translates image-space coordinates seamlessly across multi-monitor Retina layouts and
 // propagates real OS/app-launch errors instead of swallowing them.
 
+import crypto from "node:crypto";
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { promisify } from "node:util";
+import { evaluateAppGuardrailDetail, type AppGuardrailsConfig } from "../core/app-guardrails.js";
+import { INPUT_AX_ROLES, resolveMacOSAppCandidates, shouldUseNativeAxPress } from "../core/hybrid-executor.js";
+import { checkPrivacyShield } from "../core/safety.js";
+import { findSmallestAxElementAtPoint } from "../core/som.js";
 import { resolveSafeTmpDir } from "../core/tmpdir.js";
 import type { AxElement, CropRegion, DesktopSnapshot, MouseButton, Point, WindowInfo } from "../core/types.js";
-import type { CaptureSnapshotOptions, DesktopAdapter } from "./types.js";
+import type {
+  AxActionResult,
+  AxPressTarget,
+  AxSetValueOptions,
+  CaptureSnapshotOptions,
+  ClickDispatchOptions,
+  DesktopAdapter,
+  TypeDispatchOptions
+} from "./types.js";
 
 const execFileAsync = promisify(execFile);
 
-const MACOS_APP_ALIASES: Record<string, string[]> = {
-  "飞书": ["Lark", "Feishu"],
-  feishu: ["Lark", "Feishu"],
-  lark: ["Lark"],
-  "微信": ["WeChat"],
-  wechat: ["WeChat"],
-  "企业微信": ["企业微信", "WeCom"],
-  "钉钉": ["DingTalk", "钉钉"],
-  "终端": ["Terminal"],
-  "谷歌浏览器": ["Google Chrome"],
-  "谷歌": ["Google Chrome"],
-  chrome: ["Google Chrome"],
-  "访达": ["Finder"],
-  "备忘录": ["Notes"],
-  "系统设置": ["System Settings", "System Preferences"],
-  "设置": ["System Settings", "System Preferences"],
-  "日历": ["Calendar"],
-  "邮件": ["Mail"],
-  "提醒事项": ["Reminders"],
-  "计算器": ["Calculator"],
-  "预览": ["Preview"],
-  "活动监视器": ["Activity Monitor"]
-};
-
-export function resolveMacOSAppCandidates(appName: string): string[] {
-  const trimmed = appName.trim();
-  const mapped = MACOS_APP_ALIASES[trimmed.toLowerCase()];
-  if (mapped) {
-    return Array.from(new Set([...mapped, trimmed]));
-  }
-  return [trimmed];
-}
+export { resolveMacOSAppCandidates };
 
 interface BridgeSnapshotJSON {
   width: number;
@@ -72,12 +54,118 @@ interface BridgeSnapshotJSON {
   };
   elements: AxElement[];
   frameDataUrl?: string;
+  thumbnailDataUrl?: string;
+  frameHash?: string;
+  lastSampleHash?: string | number;
+  privacyBlocked?: boolean;
   cursorComposited: boolean;
   cropRegion?: CropRegion;
   captureSource?: string;
   fps?: number;
   framesCaptured?: number;
   framesSkippedChangeGate?: number;
+}
+
+export type MacExecFileFn = (
+  file: string,
+  args: readonly string[],
+  options?: { timeout?: number; maxBuffer?: number }
+) => Promise<{ stdout: string; stderr?: string }>;
+
+export interface MacOSAdapterOptions {
+  frontmostProbe?: () => Promise<WindowInfo | null>;
+  execFile?: MacExecFileFn;
+  disableBridge?: boolean;
+}
+
+const JXA_FRONTMOST_SCRIPT = `
+ObjC.import("AppKit");
+var app = $.NSWorkspace.sharedWorkspace.frontmostApplication;
+if (!app) {
+  JSON.stringify(null);
+} else {
+  var name = app.localizedName ? String(ObjC.unwrap(app.localizedName)) : "";
+  var bid = app.bundleIdentifier ? String(ObjC.unwrap(app.bundleIdentifier)) : "";
+  JSON.stringify({ app: name, bundleId: bid, pid: Number(app.processIdentifier) });
+}
+`.trim();
+
+const JXA_KEYBOARD_SCRIPT = `
+function run(argv) {
+  var mode = String(argv[0] || "press");
+  var keyRaw = String(argv[1] || "");
+  var mods = [];
+  try { mods = JSON.parse(String(argv[2] || "[]")); } catch (_) {}
+  var se = Application("System Events");
+  var KEY_CODES = {
+    "return": 36, "enter": 36, "tab": 48, "space": 49,
+    "delete": 51, "backspace": 51, "escape": 53, "esc": 53,
+    "left": 123, "right": 124, "down": 125, "up": 126,
+    "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
+    "forwarddelete": 117
+  };
+  var MOD_KEYS = {
+    "cmd": "command down", "command": "command down",
+    "ctrl": "control down", "control": "control down",
+    "alt": "option down", "option": "option down",
+    "shift": "shift down"
+  };
+  var lower = keyRaw.toLowerCase();
+  if (mode === "type") {
+    se.keystroke(keyRaw);
+    return "ok";
+  }
+  if (mode === "keydown" || mode === "keyup") {
+    var modNames = {
+      "cmd": "command", "command": "command",
+      "ctrl": "control", "control": "control",
+      "alt": "option", "option": "option",
+      "shift": "shift"
+    };
+    var mName = modNames[lower];
+    if (mName) {
+      if (mode === "keydown") se.keyDown(mName);
+      else se.keyUp(mName);
+      return "ok";
+    }
+    var code = KEY_CODES[lower];
+    if (typeof code === "number") {
+      if (mode === "keydown") se.keyDown(code);
+      else se.keyUp(code);
+      return "ok";
+    }
+    if (keyRaw.length === 1) {
+      if (mode === "keydown") se.keyDown(keyRaw);
+      else se.keyUp(keyRaw);
+      return "ok";
+    }
+    throw new Error("Unsupported key for " + mode + ": " + keyRaw);
+  }
+  var usingMods = [];
+  for (var i = 0; i < mods.length; i++) {
+    var mapped = MOD_KEYS[String(mods[i]).toLowerCase()];
+    if (mapped) usingMods.push(mapped);
+  }
+  var keyCode = KEY_CODES[lower];
+  if (typeof keyCode === "number") {
+    if (usingMods.length > 0) se.keyCode(keyCode, { using: usingMods });
+    else se.keyCode(keyCode);
+  } else {
+    if (usingMods.length > 0) se.keystroke(keyRaw, { using: usingMods });
+    else se.keystroke(keyRaw);
+  }
+  return "ok";
+}
+`.trim();
+
+function cropRegionsMatch(a?: CropRegion | null, b?: CropRegion | null): boolean {
+  if (!a || !b) return false;
+  return (
+    Math.abs(a.x - b.x) <= 2 &&
+    Math.abs(a.y - b.y) <= 2 &&
+    Math.abs(a.width - b.width) <= 2 &&
+    Math.abs(a.height - b.height) <= 2
+  );
 }
 
 /** Resolve native `opendive-mac-bridge` binary path, preferring bundled app helpers first. */
@@ -109,7 +197,11 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
   private frameSeq = 0;
   private cursor: Point = { x: 720, y: 450 };
   private displayOrigin: Point = { x: 0, y: 0 };
+  private lastElements: AxElement[] = [];
+  private lastFrontmost: WindowInfo | null = null;
   private readonly bridgePath: string | null;
+  private readonly frontmostProbe?: () => Promise<WindowInfo | null>;
+  private readonly execFileFn: MacExecFileFn;
 
   // Persistent ScreenCaptureKit RPC daemon state
   private daemonProc: ChildProcessWithoutNullStreams | null = null;
@@ -120,8 +212,128 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
     { resolve: (val: Record<string, unknown>) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }
   >();
 
-  constructor(explicitBridgePath?: string) {
-    this.bridgePath = resolveMacBridgePath(explicitBridgePath);
+  constructor(explicitBridgePath?: string, options?: MacOSAdapterOptions) {
+    this.bridgePath = options?.disableBridge ? null : resolveMacBridgePath(explicitBridgePath);
+    this.frontmostProbe = options?.frontmostProbe;
+    this.execFileFn = options?.execFile ?? execFileAsync;
+  }
+
+  private isScriptMockBridge(): boolean {
+    if (!this.bridgePath) return false;
+    return /\.(?:m?js|cjs|sh)$/i.test(this.bridgePath);
+  }
+
+  private evaluatePreCaptureBlock(
+    frontmostWindow: WindowInfo | null,
+    options?: CaptureSnapshotOptions
+  ): DesktopSnapshot["privacyBlocked"] | null {
+    const privacy = checkPrivacyShield(frontmostWindow, options?.privacyShield ?? true);
+    if (privacy.blocked) {
+      return {
+        reason: privacy.reason ?? "Privacy Shield active",
+        app: privacy.app ?? frontmostWindow?.app ?? "Unknown",
+        bundleId: privacy.bundleId ?? frontmostWindow?.bundleId
+      };
+    }
+    if (options?.guardrails) {
+      const guardrail = evaluateAppGuardrailDetail(
+        {
+          appName: frontmostWindow?.app,
+          bundleId: frontmostWindow?.bundleId,
+          windowTitle: frontmostWindow?.title
+        },
+        options.guardrails
+      );
+      if (guardrail.decision === "block") {
+        return {
+          reason: guardrail.reason ?? "Blocked by app guardrail",
+          app: frontmostWindow?.app ?? "Unknown",
+          bundleId: frontmostWindow?.bundleId
+        };
+      }
+    }
+    return null;
+  }
+
+  private buildPrivacyBlockedSnapshot(
+    frontmostWindow: WindowInfo | null,
+    privacyBlocked: NonNullable<DesktopSnapshot["privacyBlocked"]>
+  ): DesktopSnapshot {
+    this.lastFrontmost = frontmostWindow;
+    this.lastElements = [];
+    return {
+      timestamp: Date.now(),
+      dimensions: {
+        width: frontmostWindow?.width ?? 1440,
+        height: frontmostWindow?.height ?? 900,
+        scaleFactor: 2
+      },
+      cursor: { ...this.cursor },
+      frontmostWindow,
+      windows: frontmostWindow ? [frontmostWindow] : [],
+      elements: [],
+      frameDataUrl: undefined,
+      frameSeq: this.frameSeq,
+      cursorComposited: false,
+      privacyBlocked
+    };
+  }
+
+  async getFrontmostWindow(): Promise<WindowInfo | null> {
+    if (this.frontmostProbe) {
+      return await this.frontmostProbe();
+    }
+    if (this.bridgePath && !this.isScriptMockBridge()) {
+      try {
+        const raw = await this.run(this.bridgePath, ["frontmost"], undefined, 1500);
+        const parsed = JSON.parse(raw) as {
+          app?: string;
+          bundleId?: string;
+          title?: string;
+          id?: string;
+          x?: number;
+          y?: number;
+          width?: number;
+          height?: number;
+          hasSecureInput?: boolean;
+        };
+        if (parsed && (parsed.app || parsed.bundleId)) {
+          return {
+            id: parsed.id ?? (parsed.bundleId || parsed.app || "frontmost"),
+            app: parsed.app || parsed.bundleId || "macOS",
+            bundleId: parsed.bundleId || undefined,
+            title: parsed.title ?? parsed.app ?? "",
+            x: parsed.x ?? 0,
+            y: parsed.y ?? 0,
+            width: parsed.width ?? 1440,
+            height: parsed.height ?? 900,
+            focused: true,
+            hasSecureInput: Boolean(parsed.hasSecureInput)
+          };
+        }
+      } catch {
+        // Fall through to lightweight JXA query
+      }
+    }
+    if (process.platform !== "darwin") return null;
+    try {
+      const raw = await this.run("osascript", ["-l", "JavaScript", "-e", JXA_FRONTMOST_SCRIPT], undefined, 1500);
+      const parsed = JSON.parse(raw) as { app?: string; bundleId?: string } | null;
+      if (!parsed || (!parsed.app && !parsed.bundleId)) return null;
+      return {
+        id: parsed.bundleId || parsed.app || "frontmost",
+        app: parsed.app || "macOS",
+        bundleId: parsed.bundleId || undefined,
+        title: parsed.app || "macOS",
+        x: 0,
+        y: 0,
+        width: 1440,
+        height: 900,
+        focused: true
+      };
+    } catch {
+      return null;
+    }
   }
 
   hasNativeBridge(): boolean {
@@ -216,14 +428,14 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
     return this.daemonReadyPromise;
   }
 
-  private async rpc(op: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+  private async rpcRaw(op: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
     const ready = await this.ensureDaemon();
     if (!ready || !this.daemonProc || this.daemonProc.killed) {
       throw new Error(`macOS native bridge daemon unavailable for op "${op}"`);
     }
 
     const id = ++this.rpcSeq;
-    const resp = await new Promise<Record<string, unknown>>((resolve, reject) => {
+    return await new Promise<Record<string, unknown>>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingRpc.delete(id);
         reject(new Error(`macOS daemon RPC timeout: ${op}`));
@@ -243,16 +455,102 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
         }
       });
     });
+  }
 
+  private async rpc(op: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    const resp = await this.rpcRaw(op, params);
     if (resp.ok === false) {
       throw new Error(String(resp.error ?? `macOS bridge op "${op}" failed`));
     }
     return resp;
   }
 
-  private async run(cmd: string, args: string[], maxBuffer = 16 * 1024 * 1024): Promise<string> {
-    const { stdout } = await execFileAsync(cmd, args, { timeout: 8000, maxBuffer });
+  private async run(
+    cmd: string,
+    args: string[],
+    maxBuffer = 16 * 1024 * 1024,
+    timeout = 8000
+  ): Promise<string> {
+    const { stdout } = await this.execFileFn(cmd, args, { timeout, maxBuffer });
     return stdout.trim();
+  }
+
+  private async cropFrameDataUrl(
+    frameDataUrl: string,
+    logicalWidth: number,
+    logicalHeight: number,
+    region: CropRegion
+  ): Promise<string> {
+    if (process.platform !== "darwin" || !frameDataUrl.startsWith("data:image/")) {
+      return frameDataUrl;
+    }
+    const match = frameDataUrl.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/);
+    if (!match || logicalWidth <= 0 || logicalHeight <= 0) {
+      return frameDataUrl;
+    }
+    const ext = match[1].toLowerCase() === "png" ? "png" : "jpg";
+    const tmpDir = resolveSafeTmpDir();
+    const stamp = `${process.pid}_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
+    const inPath = path.join(tmpDir, `opendive_crop_in_${stamp}.${ext}`);
+    const cropPath = path.join(tmpDir, `opendive_crop_mid_${stamp}.${ext}`);
+    const outPath = path.join(tmpDir, `opendive_crop_out_${stamp}.jpg`);
+
+    try {
+      fs.writeFileSync(inPath, Buffer.from(match[2], "base64"), { mode: 0o600 });
+      const dimsOut = await this.run("sips", ["-g", "pixelWidth", "-g", "pixelHeight", inPath]);
+      const wMatch = dimsOut.match(/pixelWidth:\s*(\d+)/);
+      const hMatch = dimsOut.match(/pixelHeight:\s*(\d+)/);
+      const srcW = wMatch ? Number(wMatch[1]) : 0;
+      const srcH = hMatch ? Number(hMatch[1]) : 0;
+      if (srcW <= 0 || srcH <= 0) return frameDataUrl;
+
+      const scaleX = srcW / logicalWidth;
+      const scaleY = srcH / logicalHeight;
+      const pxX = Math.max(0, Math.min(srcW - 1, Math.round(region.x * scaleX)));
+      const pxY = Math.max(0, Math.min(srcH - 1, Math.round(region.y * scaleY)));
+      const pxW = Math.max(1, Math.min(srcW - pxX, Math.round(region.width * scaleX)));
+      const pxH = Math.max(1, Math.min(srcH - pxY, Math.round(region.height * scaleY)));
+      const targetW = Math.max(1, Math.round(region.imageWidth ?? region.width * (region.zoomFactor ?? 2)));
+      const targetH = Math.max(1, Math.round(region.imageHeight ?? region.height * (region.zoomFactor ?? 2)));
+
+      await this.run("sips", [
+        "--cropToHeightWidth",
+        String(pxH),
+        String(pxW),
+        "--cropOffset",
+        String(pxY),
+        String(pxX),
+        inPath,
+        "--out",
+        cropPath
+      ]);
+      await this.run("sips", [
+        "-z",
+        String(targetH),
+        String(targetW),
+        "-s",
+        "format",
+        "jpeg",
+        "-s",
+        "formatOptions",
+        "78",
+        cropPath,
+        "--out",
+        outPath
+      ]);
+      if (fs.existsSync(outPath)) {
+        return `data:image/jpeg;base64,${fs.readFileSync(outPath).toString("base64")}`;
+      }
+      return frameDataUrl;
+    } catch {
+      return frameDataUrl;
+    } finally {
+      for (const f of [inPath, cropPath, outPath]) {
+        try {
+          if (fs.existsSync(f)) fs.unlinkSync(f);
+        } catch {}
+      }
+    }
   }
 
   private async writeClipboard(text: string): Promise<void> {
@@ -276,19 +574,43 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
   ): Promise<DesktopSnapshot> {
     this.frameSeq += 1;
     const somEnabled = options?.somEnabled ?? true;
-    const focusWindowCrop = options?.focusWindowCrop ?? true;
+    const requestedCrop = options?.cropRegion;
+    const focusWindowCrop = requestedCrop ? (options?.focusWindowCrop ?? false) : (options?.focusWindowCrop ?? true);
+
+    // Pre-capture Privacy Shield & blockedApps check BEFORE triggering any screen capture or /tmp write
+    const shouldPrecheckBridge =
+      Boolean(this.frontmostProbe) ||
+      (Boolean(this.bridgePath) &&
+        !this.isScriptMockBridge() &&
+        (Boolean(options?.guardrails?.blockedApps?.length) || options?.privacyShield !== false));
 
     if (this.bridgePath) {
+      if (shouldPrecheckBridge) {
+        const preFrontmost = await this.getFrontmostWindow().catch(() => null);
+        if (preFrontmost) {
+          const blocked = this.evaluatePreCaptureBlock(preFrontmost, options);
+          if (blocked) {
+            return this.buildPrivacyBlockedSnapshot(preFrontmost, blocked);
+          }
+        }
+      }
       try {
         const maxEdge = options?.maxImageEdge ?? 1280;
         const quality = options?.jpegQuality ?? 0.55;
-        const resp = await this.rpc("snapshot", {
+        const rpcParams: Record<string, unknown> = {
           cursor: drawCursorInVideo,
           maxEdge,
           quality,
           somEnabled,
           focusWindowCrop
-        });
+        };
+        if (requestedCrop) {
+          rpcParams.cropRegion = requestedCrop;
+        }
+        if (options?.guardrails?.blockedApps?.length) {
+          rpcParams.blockedApps = options.guardrails.blockedApps;
+        }
+        const resp = await this.rpc("snapshot", rpcParams);
         const parsed = (resp?.data ?? null) as BridgeSnapshotJSON | null;
         if (parsed) {
           this.displayOrigin = {
@@ -296,6 +618,7 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
             y: parsed.displayOriginY ?? 0
           };
           this.cursor = { x: parsed.cursorX, y: parsed.cursorY };
+          this.lastElements = Array.isArray(parsed.elements) ? parsed.elements : [];
           const frontmostWindow: WindowInfo | null = parsed.frontmost
             ? {
                 id: parsed.frontmost.id,
@@ -310,6 +633,55 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
                 hasSecureInput: parsed.frontmost.hasSecureInput
               }
             : null;
+          this.lastFrontmost = frontmostWindow;
+
+          const postBlocked =
+            parsed.privacyBlocked || parsed.frontmost?.privacyBlocked
+              ? {
+                  reason: "Privacy Shield active",
+                  app: parsed.frontmost?.app ?? "Unknown",
+                  bundleId: parsed.frontmost?.bundleId || undefined
+                }
+              : this.evaluatePreCaptureBlock(frontmostWindow, options);
+          if (postBlocked) {
+            return this.buildPrivacyBlockedSnapshot(frontmostWindow, postBlocked);
+          }
+
+          let finalFrameUrl = parsed.frameDataUrl;
+          let finalCropRegion = parsed.cropRegion;
+          if (requestedCrop) {
+            if (parsed.cropRegion && cropRegionsMatch(parsed.cropRegion, requestedCrop)) {
+              finalCropRegion = { ...requestedCrop, ...parsed.cropRegion };
+            } else if (parsed.cropRegion) {
+              finalCropRegion = {
+                ...(typeof requestedCrop.zoomFactor === "number"
+                  ? { zoomFactor: requestedCrop.zoomFactor }
+                  : {}),
+                ...parsed.cropRegion
+              };
+            } else {
+              if (finalFrameUrl) {
+                finalFrameUrl = await this.cropFrameDataUrl(
+                  finalFrameUrl,
+                  parsed.width,
+                  parsed.height,
+                  requestedCrop
+                );
+              }
+              finalCropRegion = requestedCrop;
+            }
+          }
+
+          const frameHash =
+            typeof parsed.frameHash === "string" && parsed.frameHash.length > 0
+              ? parsed.frameHash
+              : parsed.lastSampleHash !== undefined
+                ? String(parsed.lastSampleHash)
+                : parsed.captureSource === "ScreenCaptureKit" &&
+                    typeof parsed.framesCaptured === "number" &&
+                    parsed.framesCaptured > 0
+                  ? `sck:${parsed.displayId ?? 0}:${parsed.framesCaptured}`
+                  : undefined;
 
           return {
             timestamp: Date.now(),
@@ -318,14 +690,17 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
               height: parsed.height,
               scaleFactor: parsed.scaleFactor
             },
+            ...(typeof parsed.displayId === "number" ? { displayId: parsed.displayId } : {}),
             cursor: { ...this.cursor },
             frontmostWindow,
             windows: frontmostWindow ? [frontmostWindow] : [],
             elements: parsed.elements ?? [],
-            frameDataUrl: parsed.frameDataUrl,
+            frameDataUrl: finalFrameUrl,
+            ...(parsed.thumbnailDataUrl ? { thumbnailDataUrl: parsed.thumbnailDataUrl } : {}),
+            ...(frameHash ? { frameHash } : {}),
             frameSeq: this.frameSeq,
             cursorComposited: parsed.cursorComposited,
-            cropRegion: parsed.cropRegion
+            cropRegion: finalCropRegion
           };
         }
       } catch {
@@ -334,27 +709,37 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
     }
 
     let frontmostWindow: WindowInfo | null = null;
-    try {
-      const appInfo = await this.run("osascript", [
-        "-e",
-        'tell application "System Events" to set p to first application process whose frontmost is true',
-        "-e",
-        'return (name of p) & "|" & (bundle identifier of p)'
-      ]);
-      const [app, bundleId] = appInfo.split("|");
-      frontmostWindow = {
-        id: bundleId || app,
-        app: app || "macOS",
-        bundleId: bundleId || undefined,
-        title: app || "macOS",
-        x: 0,
-        y: 0,
-        width: 1440,
-        height: 900,
-        focused: true
-      };
-    } catch {
-      // Non-macOS or missing permission
+    if (this.frontmostProbe) {
+      frontmostWindow = await this.frontmostProbe().catch(() => null);
+    }
+    if (!frontmostWindow) {
+      try {
+        const appInfo = await this.run("osascript", [
+          "-e",
+          'tell application "System Events" to set p to first application process whose frontmost is true',
+          "-e",
+          'return (name of p) & "|" & (bundle identifier of p)'
+        ]);
+        const [app, bundleId] = appInfo.split("|");
+        frontmostWindow = {
+          id: bundleId || app,
+          app: app || "macOS",
+          bundleId: bundleId || undefined,
+          title: app || "macOS",
+          x: 0,
+          y: 0,
+          width: 1440,
+          height: 900,
+          focused: true
+        };
+      } catch {
+        // Non-macOS or missing permission
+      }
+    }
+
+    const fallbackBlocked = this.evaluatePreCaptureBlock(frontmostWindow, options);
+    if (fallbackBlocked) {
+      return this.buildPrivacyBlockedSnapshot(frontmostWindow, fallbackBlocked);
     }
 
     let frameDataUrl: string | undefined;
@@ -370,6 +755,10 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
       // Fallback
     }
 
+    if (requestedCrop && frameDataUrl) {
+      frameDataUrl = await this.cropFrameDataUrl(frameDataUrl, 1440, 900, requestedCrop);
+    }
+
     return {
       timestamp: Date.now(),
       dimensions: { width: 1440, height: 900, scaleFactor: 2 },
@@ -379,7 +768,8 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
       elements: [],
       frameDataUrl,
       frameSeq: this.frameSeq,
-      cursorComposited: drawCursorInVideo
+      cursorComposited: drawCursorInVideo,
+      ...(requestedCrop ? { cropRegion: requestedCrop } : {})
     };
   }
 
@@ -393,8 +783,130 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
     await this.run("cliclick", [`m:${global.x},${global.y}`]);
   }
 
-  async click(x: number, y: number, button: MouseButton, count: number): Promise<void> {
+  private findElementAt(x: number, y: number): AxElement | undefined {
+    return findSmallestAxElementAtPoint(this.lastElements, x, y);
+  }
+
+  async axPress(target: AxPressTarget): Promise<AxActionResult> {
+    if (!this.bridgePath) {
+      return { ok: false, fallbackNeeded: true, reason: "macOS native bridge unavailable" };
+    }
+    const params: Record<string, unknown> = {};
+    if (typeof target.x === "number" && typeof target.y === "number") {
+      const g = this.toGlobalPoint(target.x, target.y);
+      params.x = g.x;
+      params.y = g.y;
+    }
+    if (target.role) params.role = target.role;
+    if (target.title) params.title = target.title;
+    if (typeof target.index === "number") params.index = target.index;
+
+    try {
+      const resp = await this.rpcRaw("ax-press", params);
+      if (resp.ok === true) {
+        const data = (resp.data ?? {}) as Record<string, unknown>;
+        return {
+          ok: true,
+          fallbackNeeded: false,
+          method: typeof data.method === "string" ? data.method : "ax-press",
+          role: typeof data.role === "string" ? data.role : target.role,
+          title: typeof data.title === "string" ? data.title : target.title
+        };
+      }
+      return {
+        ok: false,
+        fallbackNeeded: resp.fallbackNeeded !== false,
+        reason: String(resp.error ?? "ax-press failed")
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        fallbackNeeded: true,
+        reason: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+
+  async axSetValue(text: string, options?: AxSetValueOptions): Promise<AxActionResult> {
+    if (!this.bridgePath) {
+      return { ok: false, fallbackNeeded: true, reason: "macOS native bridge unavailable" };
+    }
+    const params: Record<string, unknown> = {
+      text,
+      focus: options?.focus ?? true,
+      submit: options?.submit ?? false
+    };
+    if (typeof options?.x === "number" && typeof options?.y === "number") {
+      const g = this.toGlobalPoint(options.x, options.y);
+      params.x = g.x;
+      params.y = g.y;
+    }
+    if (options?.role) params.role = options.role;
+    if (options?.title) params.title = options.title;
+    if (typeof options?.index === "number") params.index = options.index;
+
+    try {
+      const resp = await this.rpcRaw("ax-set-value", params);
+      if (resp.ok === true) {
+        const data = (resp.data ?? {}) as Record<string, unknown>;
+        return {
+          ok: true,
+          fallbackNeeded: false,
+          method: typeof data.method === "string" ? data.method : "ax-set-value",
+          role: typeof data.role === "string" ? data.role : options?.role,
+          title: typeof data.title === "string" ? data.title : options?.title
+        };
+      }
+      return {
+        ok: false,
+        fallbackNeeded: resp.fallbackNeeded !== false,
+        reason: String(resp.error ?? "ax-set-value failed")
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        fallbackNeeded: true,
+        reason: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+
+  async openUrl(url: string): Promise<void> {
+    if (this.bridgePath) {
+      await this.rpc("open-url", { url });
+      return;
+    }
+    await this.run("open", [url]);
+  }
+
+  async click(
+    x: number,
+    y: number,
+    button: MouseButton,
+    count: number,
+    options?: ClickDispatchOptions
+  ): Promise<void> {
     this.cursor = { x: Math.round(x), y: Math.round(y) };
+
+    if (this.bridgePath && !options?.skipAx && button === "left" && count === 1) {
+      const hit = options?.element ?? this.findElementAt(x, y);
+      if (shouldUseNativeAxPress(hit, this.lastFrontmost)) {
+        const axRes = await this.axPress({
+          x,
+          y,
+          role: hit?.role,
+          title: hit?.label,
+          index: options?.somId ?? hit?.somId
+        });
+        if (axRes.ok) {
+          return;
+        }
+        if (axRes.fallbackNeeded === false) {
+          throw new Error(axRes.reason ?? "Action blocked by Privacy Shield");
+        }
+      }
+    }
+
     const global = this.toGlobalPoint(x, y);
     if (this.bridgePath) {
       await this.rpc("click", { x: global.x, y: global.y, button, count });
@@ -453,7 +965,36 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
     ]);
   }
 
-  async typeText(text: string, delayMs: number): Promise<void> {
+  async typeText(text: string, delayMs: number, options?: TypeDispatchOptions): Promise<void> {
+    if (this.bridgePath && !options?.skipAx) {
+      const hit =
+        options?.element ??
+        (typeof options?.x === "number" && typeof options?.y === "number"
+          ? this.findElementAt(options.x, options.y)
+          : undefined);
+      const shouldTryAx =
+        options?.preferAx === true ||
+        options?.somId !== undefined ||
+        (hit !== undefined && INPUT_AX_ROLES.has(hit.role.toLowerCase()));
+      if (shouldTryAx) {
+        const axRes = await this.axSetValue(text, {
+          x: options?.x ?? (hit ? Math.round(hit.x + hit.width / 2) : undefined),
+          y: options?.y ?? (hit ? Math.round(hit.y + hit.height / 2) : undefined),
+          role: hit?.role,
+          title: hit?.label,
+          index: options?.somId ?? hit?.somId,
+          focus: true,
+          submit: options?.submit ?? false
+        });
+        if (axRes.ok) {
+          return;
+        }
+        if (axRes.fallbackNeeded === false) {
+          throw new Error(axRes.reason ?? "Action blocked by Privacy Shield");
+        }
+      }
+    }
+
     if (this.bridgePath) {
       await this.rpc("type", { text, delayMs });
       return;
@@ -473,10 +1014,15 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
       }
       return;
     }
-    const escaped = text.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
     await this.run("osascript", [
+      "-l",
+      "JavaScript",
       "-e",
-      `tell application "System Events" to keystroke "${escaped}"`
+      JXA_KEYBOARD_SCRIPT,
+      "--",
+      "type",
+      text,
+      "[]"
     ]);
   }
 
@@ -485,22 +1031,72 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
       await this.rpc("press", { chord });
       return;
     }
-    const parts = chord.toLowerCase().split("+");
+    const parts = chord.split("+").map((p) => p.trim()).filter(Boolean);
     const key = parts.pop() ?? "";
-    const mods = parts
-      .map((m) =>
-        m === "cmd" ? "command down" : m === "ctrl" ? "control down" : m === "alt" ? "option down" : "shift down"
-      )
-      .join(", ");
-    const clause = mods ? ` using {${mods}}` : "";
+    if (!key) {
+      throw new Error(`Invalid key chord: "${chord}"`);
+    }
     await this.run("osascript", [
+      "-l",
+      "JavaScript",
       "-e",
-      `tell application "System Events" to keystroke "${key}"${clause}`
+      JXA_KEYBOARD_SCRIPT,
+      "--",
+      "press",
+      key,
+      JSON.stringify(parts)
     ]);
   }
 
-  async keyDown(_key: string): Promise<void> {}
-  async keyUp(_key: string): Promise<void> {}
+  async keyDown(key: string): Promise<void> {
+    const cleanKey = key.trim();
+    if (!cleanKey) throw new Error("keyDown requires a key name");
+    if (this.bridgePath) {
+      try {
+        await this.rpc("keydown", { key: cleanKey });
+        return;
+      } catch (err) {
+        if (err instanceof Error && !/unknown op/i.test(err.message)) {
+          throw err;
+        }
+      }
+    }
+    await this.run("osascript", [
+      "-l",
+      "JavaScript",
+      "-e",
+      JXA_KEYBOARD_SCRIPT,
+      "--",
+      "keydown",
+      cleanKey,
+      "[]"
+    ]);
+  }
+
+  async keyUp(key: string): Promise<void> {
+    const cleanKey = key.trim();
+    if (!cleanKey) throw new Error("keyUp requires a key name");
+    if (this.bridgePath) {
+      try {
+        await this.rpc("keyup", { key: cleanKey });
+        return;
+      } catch (err) {
+        if (err instanceof Error && !/unknown op/i.test(err.message)) {
+          throw err;
+        }
+      }
+    }
+    await this.run("osascript", [
+      "-l",
+      "JavaScript",
+      "-e",
+      JXA_KEYBOARD_SCRIPT,
+      "--",
+      "keyup",
+      cleanKey,
+      "[]"
+    ]);
+  }
 
   async releaseAll(): Promise<void> {
     if (this.bridgePath) {

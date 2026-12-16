@@ -1,11 +1,15 @@
 // Safety Gate, Privacy Exclusion Shield & Hardware-Priority Interrupt Engine
 // Incorporates exact password-manager bundle IDs and safety invariants recovered from Skydive.app
 
+import { validateHttpUrl } from "../adapters/browser-bridge.js";
 import type {
+  ApprovalPolicy,
+  AxElement,
   DesktopSnapshot,
   ExecutionMode,
   OpenDiveCommand,
   OpenDiveSettings,
+  Point,
   WindowInfo
 } from "./types.js";
 
@@ -58,15 +62,134 @@ const INPUT_POSTING_KINDS = new Set<OpenDiveCommand["kind"]>([
   "keydown",
   "keyup",
   "selection",
-  "open_app"
+  "open_app",
+  "open_url"
 ]);
 
 const RISKY_TEXT_PATTERNS = [
   { regex: /\brm\s+-rf\b|\bsudo\s+rm\b|\bmkfs\b|\bdd\s+if=/i, reason: "Destructive shell command" },
-  { regex: /\b(pay|checkout|transfer|wire|purchase|confirm payment|确认支付|转账|付款)\b/i, reason: "Financial or payment action" },
-  { regex: /\b(delete all|drop table|permanently delete|永久删除|清空全部)\b/i, reason: "Irreversible deletion" },
-  { regex: /\b(password|passphrase|secret_key|api_key|private_key)\b/i, reason: "Sensitive credential entry" }
+  {
+    regex: /(?<![a-z])(pay|checkout|transfer|wire|purchase|confirm\s+payment)(?![a-z])|确认支付|转账|付款/i,
+    reason: "Financial or payment action"
+  },
+  {
+    regex: /(?<![a-z])(delete\s+all|drop\s+table|permanently\s+delete)(?![a-z])|永久删除|清空全部/i,
+    reason: "Irreversible deletion"
+  },
+  { regex: /(?<![a-z])(password|passphrase|secret_key|api_key|private_key)(?![a-z])/i, reason: "Sensitive credential entry" }
 ];
+
+const MESSAGING_OR_MAIL_APP_PATTERNS = [
+  /lark/i,
+  /feishu/i,
+  /飞书/,
+  /wechat/i,
+  /微信/,
+  /slack/i,
+  /discord/i,
+  /telegram/i,
+  /\bmail\b/i,
+  /邮件/,
+  /\bgmail\b/i,
+  /outlook/i,
+  /thunderbird/i,
+  /\bmessages\b/i,
+  /信息/,
+  /dingtalk/i,
+  /钉钉/,
+  /wecom/i,
+  /企业微信/,
+  /whatsapp/i,
+  /\bqq\b/i,
+  /\bline\b/i
+];
+
+const MESSAGING_OR_MAIL_BUNDLE_IDS = new Set<string>([
+  "com.electron.lark",
+  "com.bytedance.feishu",
+  "com.larksuite.lark",
+  "com.tencent.xinwechat",
+  "com.tinyspeck.slackmacgap",
+  "com.hnc.discord",
+  "ru.keepcoder.telegram",
+  "com.apple.mail",
+  "com.apple.mobilesms",
+  "com.alibaba.dingtalkmac",
+  "com.tencent.weworkmac",
+  "net.whatsapp.whatsapp",
+  "com.tencent.qq",
+  "jp.naver.line.mac",
+  "com.microsoft.outlook"
+]);
+
+// Note: CJK characters are \W in JS regexes, so NEVER wrap Chinese keywords with \b!
+const RISKY_CLICK_EN_REGEX =
+  /(?<![a-z])(permanently\s+delete|delete\s+all|delete|remove\s+(?:message|chat|conversation|contact|member|file|item|thread|account)|^remove$|recall|unsend|clear\s+(?:all|chat|history|messages)|trash|move\s+to\s+trash|send|submit(\s+order)?|post|publish|reply|pay|buy|purchase|checkout|transfer|wire|uninstall|confirm\s+delete)(?![a-z])/i;
+
+const RISKY_CLICK_ZH_REGEX =
+  /发送|发出|提交|发布|回复|删除|删掉|移除|撤回|清空|废纸篓|移到废纸篓|确认删除|确认发送|支付|付款|购买|转账|卸载/;
+
+const MODAL_CONFIRM_BUTTON_REGEX =
+  /^(?:确定|确认|confirm|ok|yes|是)$/i;
+
+const TASK_SEND_INTENT_REGEX =
+  /(?<![a-z])(send|reply|message|dm|email|mail|post|submit|chat)(?![a-z])|发消息|发送|回复|私信|发邮件|发给|告诉/i;
+
+const TASK_DELETE_INTENT_REGEX =
+  /(?<![a-z])(delete|remove|recall|unsend|trash|erase|purge)(?![a-z])|删除|删掉|移除|撤回|清空|废纸篓/i;
+
+const ALWAYS_DESTRUCTIVE_CHORDS = new Set<string>([
+  "cmd+backspace",
+  "cmd+delete",
+  "cmd+shift+delete",
+  "cmd+shift+backspace",
+  "ctrl+delete",
+  "shift+delete"
+]);
+
+const SEND_CHORDS = new Set<string>([
+  "enter",
+  "return",
+  "cmd+enter",
+  "cmd+return",
+  "ctrl+enter",
+  "ctrl+return"
+]);
+
+const DELETE_KEY_CHORDS = new Set<string>([
+  "delete",
+  "backspace"
+]);
+
+const INPUT_ELEMENT_ROLES = new Set<string>([
+  "textfield",
+  "textarea",
+  "searchfield",
+  "combobox"
+]);
+
+const SUBSTANTIVE_INTERACTION_KINDS = new Set<OpenDiveCommand["kind"]>([
+  "click",
+  "down",
+  "drag",
+  "text",
+  "press",
+  "keydown",
+  "selection",
+  "open_app",
+  "open_url"
+]);
+
+export function resolveApprovalPolicy(settings: OpenDiveSettings): ApprovalPolicy {
+  if (
+    settings.approvalPolicy === "always_ask" ||
+    settings.approvalPolicy === "smart_risk" ||
+    settings.approvalPolicy === "full_access"
+  ) {
+    return settings.approvalPolicy;
+  }
+  return settings.autoReview === false ? "full_access" : "smart_risk";
+}
 
 export interface PrivacyCheckResult {
   blocked: boolean;
@@ -123,6 +246,107 @@ export function checkPrivacyShield(
   return { blocked: false };
 }
 
+export interface SafetyEvaluationContext {
+  taskInstruction?: string;
+  hasTypedInTask?: boolean;
+  lastRightClickAt?: number;
+  lastCursor?: Point;
+  resolvedElement?: AxElement;
+  justApprovedExplicitConfirm?: boolean;
+}
+
+export function isMessagingOrMailApp(win: WindowInfo | null): boolean {
+  if (!win) return false;
+  if (win.bundleId && MESSAGING_OR_MAIL_BUNDLE_IDS.has(win.bundleId.toLowerCase())) {
+    return true;
+  }
+  return MESSAGING_OR_MAIL_APP_PATTERNS.some((p) => p.test(win.app) || p.test(win.title));
+}
+
+export function isRiskyActionLabel(text: string): boolean {
+  const cleaned = text.trim();
+  if (!cleaned) return false;
+  return RISKY_CLICK_EN_REGEX.test(cleaned) || RISKY_CLICK_ZH_REGEX.test(cleaned);
+}
+
+function getElementCenterPoint(el: AxElement): Point {
+  return {
+    x: Math.round(el.x + el.width / 2),
+    y: Math.round(el.y + el.height / 2)
+  };
+}
+
+function findMatchingElementsAt(
+  snapshot: DesktopSnapshot,
+  cx: number,
+  cy: number,
+  somId?: number,
+  resolvedElement?: AxElement
+): AxElement[] {
+  const hits: AxElement[] = [];
+  if (resolvedElement) hits.push(resolvedElement);
+  if (somId !== undefined) {
+    const somEl = snapshot.elements.find((e) => e.somId === somId);
+    if (somEl && !hits.includes(somEl)) hits.push(somEl);
+  }
+  const containing = snapshot.elements
+    .filter((el) => cx >= el.x && cx <= el.x + el.width && cy >= el.y && cy <= el.y + el.height)
+    .sort((a, b) => a.width * a.height - b.width * b.height);
+  for (const el of containing) {
+    if (!hits.includes(el)) hits.push(el);
+  }
+  return hits;
+}
+
+function resolveConfirmTarget(
+  cmd: OpenDiveCommand,
+  snapshot: DesktopSnapshot,
+  context?: SafetyEvaluationContext,
+  preferredElement?: AxElement,
+  preferSendOrInput = false
+): Point {
+  if (cmd.kind === "click" && cmd.x !== undefined && cmd.y !== undefined) {
+    return { x: Math.round(cmd.x), y: Math.round(cmd.y) };
+  }
+  if (preferredElement && preferredElement.width > 0 && preferredElement.height > 0) {
+    return getElementCenterPoint(preferredElement);
+  }
+  if (preferSendOrInput) {
+    const sendBtn = snapshot.elements.find(
+      (el) =>
+        !el.secure &&
+        el.width > 0 &&
+        el.height > 0 &&
+        isRiskyActionLabel(`${el.label} ${el.value ?? ""}`)
+    );
+    if (sendBtn) {
+      return getElementCenterPoint(sendBtn);
+    }
+    const inputEl = snapshot.elements.find(
+      (el) => !el.secure && el.width > 0 && el.height > 0 && INPUT_ELEMENT_ROLES.has(el.role.toLowerCase())
+    );
+    if (inputEl) {
+      return getElementCenterPoint(inputEl);
+    }
+  }
+  if (context?.lastCursor && context.lastCursor.x > 0 && context.lastCursor.y > 0) {
+    return { x: Math.round(context.lastCursor.x), y: Math.round(context.lastCursor.y) };
+  }
+  if (snapshot.cursor && snapshot.cursor.x > 0 && snapshot.cursor.y > 0) {
+    return { x: Math.round(snapshot.cursor.x), y: Math.round(snapshot.cursor.y) };
+  }
+  const anyInput = snapshot.elements.find(
+    (el) => !el.secure && el.width > 0 && el.height > 0 && INPUT_ELEMENT_ROLES.has(el.role.toLowerCase())
+  );
+  if (anyInput) {
+    return getElementCenterPoint(anyInput);
+  }
+  return {
+    x: Math.round((snapshot.dimensions?.width ?? 1440) / 2),
+    y: Math.round((snapshot.dimensions?.height ?? 900) / 2)
+  };
+}
+
 export interface SafetyVerdict {
   decision: "allow" | "dry_run" | "confirm" | "block";
   reason?: string;
@@ -134,7 +358,8 @@ export function evaluateCommandSafety(
   cmd: OpenDiveCommand,
   mode: ExecutionMode,
   settings: OpenDiveSettings,
-  snapshot: DesktopSnapshot
+  snapshot: DesktopSnapshot,
+  context?: SafetyEvaluationContext
 ): SafetyVerdict {
   // 1. Privacy Shield: never inspect, click, type, or draw over password managers or secure inputs
   const privacy = checkPrivacyShield(snapshot.frontmostWindow, settings.privacyShield);
@@ -153,6 +378,17 @@ export function evaluateCommandSafety(
     };
   }
 
+  // 2b. Strict http:/https: protocol whitelist on open_url (block file://, smb://, afp://, javascript:, etc.)
+  if (cmd.kind === "open_url") {
+    const validated = validateHttpUrl(cmd.url);
+    if (!validated.ok) {
+      return {
+        decision: "block",
+        reason: `Blocked unsafe URL scheme in open_url: ${validated.error}`
+      };
+    }
+  }
+
   // 3. Dry-run mode: visualize everything, post zero OS input
   if (mode === "dry-run" && INPUT_POSTING_KINDS.has(cmd.kind)) {
     return {
@@ -161,8 +397,13 @@ export function evaluateCommandSafety(
     };
   }
 
-  // 4. Explicit confirm command always triggers review ring
+  const policy = resolveApprovalPolicy(settings);
+
+  // 4. Explicit confirm command triggers review ring unless policy is full_access
   if (cmd.kind === "confirm") {
+    if (policy === "full_access") {
+      return { decision: "allow" };
+    }
     return {
       decision: "confirm",
       reason: cmd.reason ?? "Action requires confirmation",
@@ -171,8 +412,78 @@ export function evaluateCommandSafety(
     };
   }
 
-  // 5. Auto-review risk classifier for destructive / financial / send / delete clicks & text
-  if (settings.autoReview) {
+  // Always block clicking password/secure input fields regardless of approval policy
+  if (cmd.kind === "click") {
+    const cx = cmd.x ?? snapshot.cursor.x;
+    const cy = cmd.y ?? snapshot.cursor.y;
+    const hits = findMatchingElementsAt(
+      snapshot,
+      cx,
+      cy,
+      cmd.somId,
+      context?.resolvedElement
+    );
+    for (const hit of hits) {
+      if (hit.secure) {
+        return {
+          decision: "block",
+          reason: "Action blocked by auto-review: password/secure input field."
+        };
+      }
+    }
+  }
+
+  // Full access: skip confirmation ring (Privacy Shield, Guide, Dry-Run, secure fields & Esc×2 still active)
+  if (policy === "full_access") {
+    return { decision: "allow" };
+  }
+
+  // Always ask: require confirmation on every substantive desktop interaction
+  // (allow only read-only annotations, sleep, wait, move, release, scroll)
+  if (policy === "always_ask") {
+    if (SUBSTANTIVE_INTERACTION_KINDS.has(cmd.kind)) {
+      const cx = cmd.kind === "click" ? (cmd.x ?? snapshot.cursor.x) : undefined;
+      const cy = cmd.kind === "click" ? (cmd.y ?? snapshot.cursor.y) : undefined;
+      const hits =
+        cmd.kind === "click" && cx !== undefined && cy !== undefined
+          ? findMatchingElementsAt(snapshot, cx, cy, cmd.somId, context?.resolvedElement)
+          : [];
+      const target = resolveConfirmTarget(
+        cmd,
+        snapshot,
+        context,
+        hits[0] ?? context?.resolvedElement,
+        cmd.kind === "press" || cmd.kind === "text"
+      );
+      const label =
+        hits[0]?.label?.trim() ||
+        (cmd.kind === "open_url"
+          ? cmd.url
+          : cmd.kind === "open_app"
+            ? cmd.app
+            : cmd.raw);
+      return {
+        decision: "confirm",
+        reason: `Approval required: ${label}`,
+        confirmMs: 8000,
+        target
+      };
+    }
+    return { decision: "allow" };
+  }
+
+  // 5. Smart-risk classifier for destructive / financial / send / delete clicks, shortcuts & text
+  if (policy === "smart_risk") {
+    // If the planner just emitted an explicit `confirm` in this turn and the user approved it,
+    // do not pop a redundant second confirm ring on the immediately following submit/click step.
+    if (context?.justApprovedExplicitConfirm) {
+      return { decision: "allow" };
+    }
+    const inMessagingApp = isMessagingOrMailApp(snapshot.frontmostWindow);
+    const taskInstr = (context?.taskInstruction ?? "").trim();
+    const hasSendTaskIntent = TASK_SEND_INTENT_REGEX.test(taskInstr);
+    const hasDeleteTaskIntent = TASK_DELETE_INTENT_REGEX.test(taskInstr);
+
     if (cmd.kind === "text") {
       for (const rule of RISKY_TEXT_PATTERNS) {
         if (rule.regex.test(cmd.content)) {
@@ -180,31 +491,104 @@ export function evaluateCommandSafety(
             decision: "confirm",
             reason: `Auto-review: ${rule.reason}`,
             confirmMs: 6000,
-            target: snapshot.cursor
+            target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement)
           };
         }
+      }
+      if (cmd.submit && (inMessagingApp || hasSendTaskIntent)) {
+        return {
+          decision: "confirm",
+          reason: "Auto-review: Confirm submitting message",
+          confirmMs: 6000,
+          target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement, true)
+        };
+      }
+    }
+
+    if (cmd.kind === "press" || cmd.kind === "keydown") {
+      const chord = (cmd.kind === "press" ? cmd.chord : cmd.key).trim().toLowerCase();
+      if (ALWAYS_DESTRUCTIVE_CHORDS.has(chord)) {
+        return {
+          decision: "confirm",
+          reason: `Auto-review: Confirm destructive shortcut (${chord})`,
+          confirmMs: 6000,
+          target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement, false)
+        };
+      }
+      if (SEND_CHORDS.has(chord) && (inMessagingApp || (hasSendTaskIntent && context?.hasTypedInTask))) {
+        return {
+          decision: "confirm",
+          reason: `Auto-review: Confirm sending message (${chord})`,
+          confirmMs: 6000,
+          target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement, true)
+        };
+      }
+      if (DELETE_KEY_CHORDS.has(chord) && (inMessagingApp || hasDeleteTaskIntent)) {
+        return {
+          decision: "confirm",
+          reason: `Auto-review: Confirm deleting item (${chord})`,
+          confirmMs: 6000,
+          target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement)
+        };
       }
     }
 
     if (cmd.kind === "click") {
       const cx = cmd.x ?? snapshot.cursor.x;
       const cy = cmd.y ?? snapshot.cursor.y;
-      const hit = snapshot.elements.find(
-        (el) => cx >= el.x && cx <= el.x + el.width && cy >= el.y && cy <= el.y + el.height
+      const hits = findMatchingElementsAt(
+        snapshot,
+        cx,
+        cy,
+        cmd.somId,
+        context?.resolvedElement
       );
-      if (hit) {
+
+      for (const hit of hits) {
         if (hit.secure) {
           return {
             decision: "block",
             reason: "Action blocked by auto-review: password/secure input field."
           };
         }
-        if (/\b(permanently delete|delete|send|pay|buy|purchase|submit order|checkout|transfer|删除|发送|支付|购买)\b/i.test(hit.label)) {
+      }
+
+      const riskyHit = hits.find((h) => isRiskyActionLabel(`${h.label} ${h.value ?? ""}`));
+      if (riskyHit) {
+        const displayLabel = riskyHit.label.trim() || riskyHit.value?.trim() || "action";
+        return {
+          decision: "confirm",
+          reason: `Auto-review: Confirm clicking "${displayLabel}"`,
+          confirmMs: 6000,
+          target: { x: Math.round(cx), y: Math.round(cy) }
+        };
+      }
+
+      // Context-menu / modal confirmation button fallback when task intent is delete/recall/send
+      if (hasDeleteTaskIntent || hasSendTaskIntent) {
+        const modalConfirmHit = hits.find((h) => MODAL_CONFIRM_BUTTON_REGEX.test(h.label.trim()));
+        if (modalConfirmHit) {
           return {
             decision: "confirm",
-            reason: `Auto-review: Confirm clicking "${hit.label}"`,
-            confirmMs: 5000,
-            target: { x: cx, y: cy }
+            reason: `Auto-review: Confirm "${modalConfirmHit.label.trim()}"`,
+            confirmMs: 6000,
+            target: { x: Math.round(cx), y: Math.round(cy) }
+          };
+        }
+        const recentRightClick =
+          typeof context?.lastRightClickAt === "number" &&
+          Date.now() - context.lastRightClickAt <= 15_000;
+        const primaryHit = hits[0];
+        const isInputTarget =
+          primaryHit && INPUT_ELEMENT_ROLES.has(primaryHit.role.toLowerCase());
+        if (recentRightClick && cmd.button === "left" && !isInputTarget) {
+          return {
+            decision: "confirm",
+            reason: hasDeleteTaskIntent
+              ? "Auto-review: Confirm context-menu deletion/recall"
+              : "Auto-review: Confirm context-menu action",
+            confirmMs: 6000,
+            target: { x: Math.round(cx), y: Math.round(cy) }
           };
         }
       }

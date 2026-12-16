@@ -21,7 +21,18 @@ export interface OpenAICompatConfig {
 
 export function isEffortParameterError(status: number, errText: string): boolean {
   if (status !== 400 && status !== 422) return false;
+  if (/stream_options|include_usage/i.test(errText) && !/reasoning|effort/i.test(errText)) {
+    return false;
+  }
   return /reasoning|effort|unsupported|invalid|unknown|unrecognized/i.test(errText);
+}
+
+export function isStreamOptionsUnsupportedError(status: number, errText: string): boolean {
+  if (status !== 400 && status !== 422) return false;
+  if (/reasoning|effort/i.test(errText) && !/stream_options|include_usage/i.test(errText)) {
+    return false;
+  }
+  return /stream_options|include_usage/i.test(errText);
 }
 
 export async function* streamChatCompletionsSse(opts: {
@@ -35,7 +46,9 @@ export async function* streamChatCompletionsSse(opts: {
   req: PlanRequest;
 }): AsyncIterable<string> {
   const { req } = opts;
-  const systemPrompt = buildOpenDiveSystemPrompt(req);
+  const systemPrompt = req.systemPromptOverride?.trim()
+    ? req.systemPromptOverride
+    : buildOpenDiveSystemPrompt(req);
   const userContent: Array<Record<string, unknown>> = [{ type: "text", text: req.prompt }];
 
   if (req.snapshot.frameDataUrl && !req.snapshot.privacyBlocked) {
@@ -43,7 +56,9 @@ export async function* streamChatCompletionsSse(opts: {
       type: "image_url",
       image_url: {
         url: req.snapshot.frameDataUrl,
-        detail: opts.imageDetail ?? (req.settings.modelSpeed === "Fastest" ? "low" : "auto")
+        detail:
+          opts.imageDetail ??
+          (req.snapshot.cropRegion || req.settings.modelSpeed !== "Fastest" ? "high" : "auto")
       }
     });
   }
@@ -58,18 +73,22 @@ export async function* streamChatCompletionsSse(opts: {
   const efforts = buildEffortFallbacks(resolveReasoningEffort(opts.model, req.settings.modelSpeed));
 
   let res: Response | null = null;
+  let includeStreamUsage = true;
   for (let i = 0; i < efforts.length; i++) {
     const effort = efforts[i];
     const body: Record<string, unknown> = {
       model: opts.model,
       stream: true,
       temperature: 0.1,
-      max_tokens: opts.maxTokens ?? 512,
+      max_tokens: req.maxTokens ?? opts.maxTokens ?? 512,
       messages: [
         { role: "system", content: systemPrompt },
         { role: "user", content: userContent }
       ]
     };
+    if (includeStreamUsage) {
+      body.stream_options = { include_usage: true };
+    }
     if (effort) {
       body.reasoning_effort = effort;
     }
@@ -87,6 +106,11 @@ export async function* streamChatCompletionsSse(opts: {
     }
 
     const errText = await attempt.text().catch(() => attempt.statusText);
+    if (includeStreamUsage && isStreamOptionsUnsupportedError(attempt.status, errText)) {
+      includeStreamUsage = false;
+      i -= 1;
+      continue;
+    }
     if (i < efforts.length - 1 && isEffortParameterError(attempt.status, errText)) {
       continue;
     }
@@ -116,7 +140,20 @@ export async function* streamChatCompletionsSse(opts: {
       try {
         const parsed = JSON.parse(payload) as {
           choices?: Array<{ delta?: { content?: string } }>;
+          usage?: {
+            prompt_tokens?: number;
+            completion_tokens?: number;
+            input_tokens?: number;
+            output_tokens?: number;
+          };
         };
+        if (parsed.usage && req.onUsage) {
+          const inputTokens = Number(parsed.usage.prompt_tokens ?? parsed.usage.input_tokens ?? 0);
+          const outputTokens = Number(parsed.usage.completion_tokens ?? parsed.usage.output_tokens ?? 0);
+          if (inputTokens > 0 || outputTokens > 0) {
+            req.onUsage({ inputTokens, outputTokens });
+          }
+        }
         const token = parsed.choices?.[0]?.delta?.content;
         if (token) yield token;
       } catch {
@@ -144,7 +181,7 @@ export class OpenAICompatProvider implements PlannerProvider {
       apiKey: this.cfg.apiKey,
       model: this.cfg.model,
       extraHeaders: this.cfg.extraHeaders,
-      maxTokens: 512,
+      maxTokens: req.maxTokens ?? 512,
       req
     });
   }

@@ -1,8 +1,9 @@
 // SettingsModal — Dynamic Multi-Subscription Model Catalog, Language Switch & OpenDive Settings
 
-import { Check, ChevronDown, ChevronRight, KeyRound, RefreshCw, Search, Sparkles, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, KeyRound, RefreshCw, Search, ShieldAlert, ShieldCheck, Sparkles, X } from "lucide-react";
 import React, { useEffect, useMemo, useState } from "react";
 import type {
+  ApprovalPolicy,
   CursorSpeed,
   ExecutionMode,
   ModelSpeed,
@@ -25,6 +26,7 @@ interface SettingsModalProps {
   providers: ProviderDescriptor[];
   providerCatalog: ProviderCatalog | null;
   refreshingProviders?: boolean;
+  initialAdvancedOpen?: boolean;
   onRefreshProviders: () => void;
   onUpdate: (patch: Partial<OpenDiveSettings>) => void;
   onClose: () => void;
@@ -78,6 +80,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   providers,
   providerCatalog,
   refreshingProviders = false,
+  initialAdvancedOpen = false,
   onRefreshProviders,
   onUpdate,
   onClose
@@ -87,7 +90,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [customSpec, setCustomSpec] = useState("");
   const [showTextOnly, setShowTextOnly] = useState(false);
   const [apiKeysOpen, setApiKeysOpen] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(initialAdvancedOpen);
   const [keyDrafts, setKeyDrafts] = useState<Partial<Record<KeyVendor, string>>>({});
   const [baseUrlDraft, setBaseUrlDraft] = useState(settings.customBaseUrl ?? "");
   const [keysNotice, setKeysNotice] = useState<string | null>(null);
@@ -172,7 +175,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     )
     .map((p) => ({
       spec: p.spec,
-      label: `${p.label}${p.supportsVision === false ? ` [${copy.textOnlyBadge}]` : ""} ${p.configured ? "✓" : "(key needed)"}`
+      label: `${p.label}${p.supportsVision === false ? ` [${copy.textOnlyBadge}]` : ""} ${p.configured ? "✓" : copy.keyNeededBadge}`
     }));
   if (
     currentFallback &&
@@ -181,7 +184,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   ) {
     fallbackOptions.unshift({
       spec: currentFallback,
-      label: `${currentFallback} (Configured Fallback)`
+      label: `${currentFallback} (${copy.configuredFallbackBadge})`
     });
   }
   const isZh = settings.language !== "en-US";
@@ -229,7 +232,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <h2 style={{ fontSize: 18, fontWeight: 700 }}>{copy.settingsTitle}</h2>
             <p style={{ fontSize: 11.5, color: "#94a3b8", marginTop: 2 }}>{copy.settingsSubtitle}</p>
           </div>
-          <button className="menubar-btn" onClick={onClose} aria-label="Close settings">
+          <button className="menubar-btn" onClick={onClose} aria-label={copy.closeSettingsLabel}>
             <X size={14} />
           </button>
         </div>
@@ -454,7 +457,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {/* Grouped Quick <optgroup> Select */}
             <select
-              aria-label="Grouped model selector"
+              aria-label={copy.modelSelectorAriaLabel}
               value={settings.provider}
               onChange={(e) => onUpdate({ provider: e.target.value })}
               style={selectStyle}
@@ -798,8 +801,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               checked={Boolean(settings.continuousVoice)}
               onChange={(v) => onUpdate({ continuousVoice: v })}
             />
+            <ToggleRow
+              label={copy.toggleAutoRefineVoice}
+              checked={settings.autoRefineVoice !== false}
+              onChange={(v) => onUpdate({ autoRefineVoice: v })}
+            />
 
-            <Field label={copy.executionModeLabel} hint={copy.executionModeHint}>
+            <Field
+              label={copy.executionModeLabel}
+              hint={copy.executionModeHints[settings.mode] ?? copy.executionModeHint}
+            >
               <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6 }}>
                 {(["drive", "guide", "background", "dry-run"] as ExecutionMode[]).map((m) => (
                   <button
@@ -817,7 +828,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       cursor: "pointer"
                     }}
                   >
-                    {m.toUpperCase()}
+                    {copy.executionModeLabels[m]}
                   </button>
                 ))}
               </div>
@@ -830,9 +841,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onChange={(e) => onUpdate({ modelSpeed: e.target.value as ModelSpeed })}
                   style={selectStyle}
                 >
-                  <option value="Default">Default</option>
-                  <option value="Fast">Fast</option>
-                  <option value="Fastest">Fastest (Up to 26×)</option>
+                  <option value="Default">{copy.modelSpeedLabels.Default}</option>
+                  <option value="Fast">{copy.modelSpeedLabels.Fast}</option>
+                  <option value="Fastest">{copy.modelSpeedLabels.Fastest}</option>
                 </select>
               </Field>
 
@@ -842,10 +853,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onChange={(e) => onUpdate({ cursorSpeed: e.target.value as CursorSpeed })}
                   style={selectStyle}
                 >
-                  <option value="Slow">Slow</option>
-                  <option value="Default">Default</option>
-                  <option value="Fast">Fast</option>
-                  <option value="Instant">Instant</option>
+                  <option value="Slow">{copy.cursorSpeedLabels.Slow}</option>
+                  <option value="Default">{copy.cursorSpeedLabels.Default}</option>
+                  <option value="Fast">{copy.cursorSpeedLabels.Fast}</option>
+                  <option value="Instant">{copy.cursorSpeedLabels.Instant}</option>
                 </select>
               </Field>
             </div>
@@ -938,19 +949,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <ToggleRow
                   label={
                     isZh
-                      ? "快慢双模型自动升级破局（autoEscalate）"
+                      ? "快慢双模型自动升级破局"
                       : "Fast + Smart Dual-Model Auto Escalation"
                   }
                   hint={
                     isZh
                       ? "连续失败、画面停滞或空输出时，自动借调强模型破局"
-                      : "Escalate 1 turn to Smart Fallback when primary stalls, fails twice, or returns empty DSL"
+                      : "Escalate 1 turn to Smart Fallback when primary stalls, fails twice, or returns empty output"
                   }
                   checked={settings.autoEscalate ?? true}
                   onChange={(v) => onUpdate({ autoEscalate: v })}
                 />
                 <Field
-                  label={isZh ? "强模型 Fallback（fallbackProvider）" : "Smart Fallback Model"}
+                  label={isZh ? "强模型兜底" : "Smart Fallback Model"}
                   hint={
                     isZh
                       ? "卡顿破局时临时切换的强模型（需与主模型不同）"
@@ -975,21 +986,143 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </select>
                 </Field>
 
-                <ToggleRow
-                  label={copy.toggleAutoReview}
-                  checked={settings.autoReview}
-                  onChange={(v) => onUpdate({ autoReview: v })}
-                />
+                <Field label={copy.approvalPolicyLabel}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    {(
+                      [
+                        {
+                          value: "always_ask" as ApprovalPolicy,
+                          title: copy.approvalPolicyAlwaysAskTitle,
+                          desc: copy.approvalPolicyAlwaysAskDesc,
+                          Icon: ShieldCheck,
+                          isFullAccess: false
+                        },
+                        {
+                          value: "smart_risk" as ApprovalPolicy,
+                          title: copy.approvalPolicySmartRiskTitle,
+                          desc: copy.approvalPolicySmartRiskDesc,
+                          Icon: Sparkles,
+                          isFullAccess: false
+                        },
+                        {
+                          value: "full_access" as ApprovalPolicy,
+                          title: copy.approvalPolicyFullAccessTitle,
+                          desc: copy.approvalPolicyFullAccessDesc,
+                          Icon: ShieldAlert,
+                          isFullAccess: true
+                        }
+                      ] as const
+                    ).map((opt) => {
+                      const activePolicy: ApprovalPolicy =
+                        settings.approvalPolicy ??
+                        (settings.autoReview === false ? "full_access" : "smart_risk");
+                      const selected = activePolicy === opt.value;
+                      const accent = opt.isFullAccess ? "#d97706" : "#38bdf8";
+                      const bg = selected
+                        ? opt.isFullAccess
+                          ? "rgba(180, 83, 9, 0.16)"
+                          : "rgba(56, 189, 248, 0.12)"
+                        : opt.isFullAccess
+                          ? "rgba(180, 83, 9, 0.06)"
+                          : "rgba(255, 255, 255, 0.03)";
+                      const border = selected
+                        ? opt.isFullAccess
+                          ? "rgba(217, 119, 6, 0.65)"
+                          : "rgba(56, 189, 248, 0.55)"
+                        : opt.isFullAccess
+                          ? "rgba(217, 119, 6, 0.28)"
+                          : "rgba(255, 255, 255, 0.1)";
+                      const IconComp = opt.Icon;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() =>
+                            onUpdate({
+                              approvalPolicy: opt.value,
+                              autoReview: opt.value !== "full_access"
+                            })
+                          }
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 12,
+                            width: "100%",
+                            textAlign: "left",
+                            padding: "10px 12px",
+                            borderRadius: 10,
+                            background: bg,
+                            border: `1px solid ${border}`,
+                            cursor: "pointer",
+                            transition: "all 0.15s ease"
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: 30,
+                              height: 30,
+                              borderRadius: 8,
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              background: opt.isFullAccess
+                                ? "rgba(217, 119, 6, 0.18)"
+                                : "rgba(255, 255, 255, 0.07)",
+                              color: opt.isFullAccess ? "#f59e0b" : selected ? "#38bdf8" : "#cbd5e1",
+                              flexShrink: 0
+                            }}
+                          >
+                            <IconComp size={15} />
+                          </div>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div
+                              style={{
+                                fontSize: 12.5,
+                                fontWeight: 700,
+                                color: opt.isFullAccess ? "#fbbf24" : "#f8fafc",
+                                lineHeight: 1.3
+                              }}
+                            >
+                              {opt.title}
+                            </div>
+                            <div
+                              style={{
+                                fontSize: 11,
+                                color: opt.isFullAccess ? "rgba(251, 191, 36, 0.78)" : "#94a3b8",
+                                marginTop: 2,
+                                lineHeight: 1.35
+                              }}
+                            >
+                              {opt.desc}
+                            </div>
+                          </div>
+                          <div
+                            style={{
+                              width: 20,
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              color: accent,
+                              flexShrink: 0
+                            }}
+                          >
+                            {selected ? <Check size={15} strokeWidth={2.6} /> : null}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </Field>
                 <ToggleRow
                   label={
                     isZh
-                      ? "Set-of-Mark #N 编号框标注（somEnabled）"
-                      : "Set-of-Mark #N Element Badges (somEnabled)"
+                      ? "视觉元素编号标注"
+                      : "Set-of-Mark #N Element Badges"
                   }
                   hint={
                     isZh
-                      ? "在可交互控件上绘制 #1/#2 编号框，大幅提升点击精准度"
-                      : "Overlay numbered grounding badges on interactive AX elements for higher click accuracy"
+                      ? "在可交互控件上绘制编号框，大幅提升点击精准度"
+                      : "Overlay numbered grounding badges on interactive UI elements for higher click accuracy"
                   }
                   checked={settings.somEnabled ?? true}
                   onChange={(v) => onUpdate({ somEnabled: v })}
@@ -997,8 +1130,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <ToggleRow
                   label={
                     isZh
-                      ? "前景窗口智能裁剪放大（focusWindowCrop）"
-                      : "Focus Window Crop (focusWindowCrop)"
+                      ? "前景窗口智能裁剪放大"
+                      : "Focus Window Crop"
                   }
                   hint={
                     isZh

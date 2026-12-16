@@ -2,6 +2,7 @@
 // Modeled directly on reverse-engineered OpenAI Skydive (com.openai.sky.dive 26.1214.1002552)
 
 export type ExecutionMode = "drive" | "guide" | "background" | "dry-run";
+export type ApprovalPolicy = "always_ask" | "smart_risk" | "full_access";
 export type ModelSpeed = "Default" | "Fast" | "Fastest";
 export type CursorSpeed = "Slow" | "Default" | "Fast" | "Instant";
 export type OpenDiveLanguage = "zh-CN" | "en-US";
@@ -40,6 +41,7 @@ export interface CropRegion {
   height: number;
   imageWidth?: number;
   imageHeight?: number;
+  zoomFactor?: number;
 }
 
 export interface AxElement {
@@ -59,11 +61,14 @@ export interface AxElement {
 export interface DesktopSnapshot {
   timestamp: number;
   dimensions: ScreenDimensions;
+  displayId?: number;
   cursor: Point;
   frontmostWindow: WindowInfo | null;
   windows: WindowInfo[];
   elements: AxElement[];
   frameDataUrl?: string;
+  thumbnailDataUrl?: string;
+  frameHash?: string;
   frameSeq: number;
   cursorComposited: boolean;
   cropRegion?: CropRegion;
@@ -140,6 +145,7 @@ export interface OpenDiveSettings {
   drawCursorInVideo: boolean;
   privacyShield: boolean;
   autoReview: boolean;
+  approvalPolicy?: ApprovalPolicy;
   speakReplies: boolean;
   continuousVoice: boolean;
   showCommands: boolean;
@@ -149,6 +155,9 @@ export interface OpenDiveSettings {
   maxTurns: number;
   somEnabled?: boolean;
   focusWindowCrop?: boolean;
+  crossSessionMemory?: boolean;
+  incognitoMode?: boolean;
+  autoRefineVoice?: boolean;
   customApiKey?: string;
   customBaseUrl?: string;
   providerKeys?: ProviderKeys;
@@ -170,6 +179,7 @@ export const DEFAULT_OPENDIVE_SETTINGS: OpenDiveSettings = {
   drawCursorInVideo: true,
   privacyShield: true,
   autoReview: true,
+  approvalPolicy: "smart_risk",
   speakReplies: false,
   continuousVoice: false,
   showCommands: false,
@@ -178,7 +188,10 @@ export const DEFAULT_OPENDIVE_SETTINGS: OpenDiveSettings = {
   textEventDelayMs: 14,
   maxTurns: 8,
   somEnabled: true,
-  focusWindowCrop: true
+  focusWindowCrop: true,
+  crossSessionMemory: true,
+  incognitoMode: false,
+  autoRefineVoice: true
 };
 
 // --- Line-Oriented OpenDive Command DSL AST ---
@@ -238,6 +251,10 @@ export type OpenDiveCommand =
       kind: "text";
       raw: string;
       content: string;
+      somId?: number;
+      x?: number;
+      y?: number;
+      submit?: boolean;
     }
   | {
       kind: "press";
@@ -352,6 +369,11 @@ export type OpenDiveCommand =
       app: string;
     }
   | {
+      kind: "open_url";
+      raw: string;
+      url: string;
+    }
+  | {
       kind: "note_write";
       raw: string;
       path: string;
@@ -397,9 +419,57 @@ export interface ConfirmPrompt {
   x: number;
   y: number;
   durationMs: number;
+  timeoutMs?: number;
   startedAt: number;
   reason: string;
   commandRaw: string;
+}
+
+export interface AccelHits {
+  instant: number;
+  axDirect: number;
+  visionFallback: number;
+}
+
+export type HistoryTaskStatus = "running" | "completed" | "failed" | "cancelled";
+export type HistoryStepChannel = "instant" | "ax_direct" | "vision" | "macro";
+
+export interface HistoryTaskRecord {
+  id: string;
+  instruction: string;
+  mode: ExecutionMode;
+  provider: string;
+  status: HistoryTaskStatus;
+  startedAt: number;
+  finishedAt: number | null;
+  durationMs: number | null;
+  turns: number;
+  accelInstant: number;
+  accelAx: number;
+  accelVision: number;
+  summary: string | null;
+  error: string | null;
+  dslCommands: string[];
+}
+
+export interface HistoryTaskStepRecord {
+  id: number;
+  taskId: string;
+  stepIndex: number;
+  command: string;
+  channel: HistoryStepChannel;
+  latencyMs: number;
+  ok: boolean;
+  detail: string | null;
+  createdAt: number;
+}
+
+export interface HistorySummaryStats {
+  totalTasks: number;
+  completedTasks: number;
+  accelInstant: number;
+  accelAx: number;
+  accelVision: number;
 }
 
 // --- Six-Clock Telemetry ---
@@ -495,14 +565,20 @@ export type OpenDiveEventType =
   | "computer.label.updated"
   | "computer.safety.started"
   | "computer.safety.finished"
+  | "confirm"
   | "confirm.approve"
   | "confirm.cancel"
   | "annotations.clear"
+  | "annotations.remove"
   | "annotation.dismiss"
   | "canvas.list"
   | "task.activate"
   | "task.dismiss"
   | "task.finish"
+  | "task.step"
+  | "session.step"
+  | "session.paused"
+  | "session.resumed"
   | "memory.history.request"
   | "memory.history.page"
   | "memory.attachment.request"
@@ -529,6 +605,7 @@ export interface CommandResult {
   raw: string;
   ok: boolean;
   skipped?: boolean;
+  confirmCancelled?: boolean;
   reason?: string;
   durationMs: number;
 }

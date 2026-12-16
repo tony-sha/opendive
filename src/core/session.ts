@@ -5,8 +5,31 @@
 
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
-import type { DesktopAdapter } from "../adapters/types.js";
-import type { PlannerProvider } from "../providers/types.js";
+import {
+  closeMatchingTab,
+  getActiveBrowserTab,
+  listBrowserTabs,
+  openBrowserUrl,
+  reloadActiveTab,
+  switchBrowserTab,
+  type BrowserBridgeOptions,
+  type BrowserTabInfo
+} from "../adapters/browser-bridge.js";
+import type { CaptureSnapshotOptions, DesktopAdapter } from "../adapters/types.js";
+import type { PlannerProvider, PlanUsage } from "../providers/types.js";
+import {
+  evaluateAppGuardrailDetail,
+  loadAppGuardrails,
+  normalizeAppGuardrailsConfig,
+  resolveGuardrailsPath,
+  type AppGuardrailsConfig
+} from "./app-guardrails.js";
+import {
+  formatClipboardForPrompt,
+  readClipboardContext,
+  type ClipboardContext,
+  type ReadClipboardContextOptions
+} from "./clipboard-context.js";
 import {
   applyHoldTransition,
   createInitialHoldState,
@@ -15,21 +38,60 @@ import {
   StreamingLineSplitter,
   type InputHoldState
 } from "./dsl.js";
+import {
+  computeStructuralSnapshotHash,
+  computeZoomCropRegion,
+  mapZoomCropPointToLogical,
+  StallRecoveryTracker
+} from "./frame-diff.js";
+import {
+  downsampleThumbnailDataUrl,
+  HistoryDatabase,
+  sanitizeThumbnailDataUrl
+} from "./history-db.js";
+import {
+  createEmptyAccelHits,
+  doesFrontmostMatchApp,
+  evaluateBrowserBridgeGuardrail,
+  extractLeadingAppLaunchTarget,
+  HybridExecutor,
+  INPUT_AX_ROLES,
+  isElectronOrBrowserWindow,
+  type BrowserFastPathAction,
+  type HybridFastPathMatch
+} from "./hybrid-executor.js";
 import { InstantCommandMatcher } from "./instant-commands.js";
 import {
   buildMacroPayloadFromTask,
+  matchSlashMacros,
+  normalizeMacroTrigger,
+  normalizeSlashAlias,
+  sanitizeMacroCommands,
   sanitizeMacroCommandsFromResults
 } from "./macros.js";
-import { checkPrivacyShield, evaluateCommandSafety, PhysicalInputGuard } from "./safety.js";
-import { resolveSomCommand } from "./som.js";
+import { listEnrichedMacros } from "../server/macros-routes.js";
+import {
+  checkPrivacyShield,
+  evaluateCommandSafety,
+  isMessagingOrMailApp,
+  PhysicalInputGuard,
+  resolveApprovalPolicy
+} from "./safety.js";
+import { formatSteerPromptContext, TaskSteerController } from "./steer-controller.js";
+import { parseVoiceConfirmDecision } from "./voice-utterance.js";
+import { findSmallestAxElementAtPoint, getElementCenter, resolveSomCommand } from "./som.js";
 import { mergeProviderKeys, OpenDiveMemoryStore } from "./store.js";
 import { SixClockProfiler } from "./telemetry.js";
 import {
   DEFAULT_OPENDIVE_SETTINGS,
+  type AccelHits,
+  type AxElement,
   type CommandResult,
   type ConfirmPrompt,
+  type CropRegion,
   type DesktopSnapshot,
   type GlassAnnotation,
+  type HistoryStepChannel,
   type InkStroke,
   type LauncherState,
   type MacroRunResult,
@@ -37,7 +99,8 @@ import {
   type OpenDiveEnvelope,
   type OpenDiveEventType,
   type OpenDiveMacro,
-  type OpenDiveSettings
+  type OpenDiveSettings,
+  type Point
 } from "./types.js";
 
 export interface OverlayStateSnapshot {
@@ -47,8 +110,13 @@ export interface OverlayStateSnapshot {
   canvases: string[];
   label: string;
   launcherState: LauncherState;
+  paused?: boolean;
+  step?: number;
+  maxSteps?: number;
+  stepLabel?: string;
   bgHighlightEnabled: boolean;
   bgHighlightColor: string;
+  cursor?: Point;
 }
 
 export class DesktopSession extends EventEmitter {
@@ -59,8 +127,15 @@ export class DesktopSession extends EventEmitter {
   private store: OpenDiveMemoryStore;
   private profiler: SixClockProfiler;
   private instantMatcher: InstantCommandMatcher;
+  private hybridExecutor: HybridExecutor;
+  private historyDb: HistoryDatabase;
   private inputGuard: PhysicalInputGuard;
   private holdState: InputHoldState;
+  private steerController: TaskSteerController;
+  private stallTracker: StallRecoveryTracker;
+  private inMemoryGuardrails: AppGuardrailsConfig | null = null;
+  private readonly browserBridgeOptions?: BrowserBridgeOptions;
+  private readonly clipboardOptions?: ReadClipboardContextOptions;
 
   private strokes: InkStroke[] = [];
   private annotations: GlassAnnotation[] = [];
@@ -76,28 +151,70 @@ export class DesktopSession extends EventEmitter {
   private pendingConfirmTimer: ReturnType<typeof setTimeout> | null = null;
   private sessionStartMs = Date.now();
   private commandBatchSeq = 0;
+  private lastSnapshot: DesktopSnapshot | null = null;
+  private lastCursor: Point = { x: 640, y: 360 };
+  private currentAccelHits: AccelHits = createEmptyAccelHits();
+  private activeHistoryTaskId: string | null = null;
+  private activeHistoryStepIdx = 0;
+  private activeTaskInstruction = "";
+  private hasTypedInCurrentTask = false;
+  private lastTypedText: string | null = null;
+  private textClearedSinceLastType = true;
+  private lastRightClickAt: number | undefined = undefined;
+  private pendingRestoreFocusApp: string | null = null;
+  private lastInputFocusPoint: Point | null = null;
 
   constructor(options: {
     adapter: DesktopAdapter;
     providerResolver: (spec: string, settings?: OpenDiveSettings) => PlannerProvider;
     store?: OpenDiveMemoryStore;
+    historyDb?: HistoryDatabase;
     settings?: Partial<OpenDiveSettings>;
+    browserBridgeOptions?: BrowserBridgeOptions;
+    clipboardOptions?: ReadClipboardContextOptions;
   }) {
     super();
     this.sessionId = `od_${crypto.randomBytes(6).toString("hex")}`;
     this.adapter = options.adapter;
     this.providerResolver = options.providerResolver;
+    this.browserBridgeOptions = options.browserBridgeOptions;
+    this.clipboardOptions = options.clipboardOptions;
     this.store = options.store ?? new OpenDiveMemoryStore();
+    this.historyDb =
+      options.historyDb ?? new HistoryDatabase({ persistPath: this.store.getPersistPath() });
     const persistedSettings = this.store.getSettings();
     this.settings = {
       ...DEFAULT_OPENDIVE_SETTINGS,
       ...options.settings,
       ...persistedSettings
     };
+    this.settings.approvalPolicy = resolveApprovalPolicy(this.settings);
+    this.settings.autoReview = this.settings.approvalPolicy !== "full_access";
+    if (this.settings.incognitoMode) {
+      this.historyDb.setIncognito(true);
+    }
     this.profiler = new SixClockProfiler();
     this.instantMatcher = new InstantCommandMatcher();
+    this.hybridExecutor = new HybridExecutor();
     this.inputGuard = new PhysicalInputGuard();
     this.holdState = createInitialHoldState();
+    this.steerController = new TaskSteerController({ maxTurns: this.settings.maxTurns ?? 8 });
+    let lastBroadcastPaused = this.steerController.getState().paused;
+    this.steerController.subscribe((st) => {
+      if (st.paused !== lastBroadcastPaused) {
+        lastBroadcastPaused = st.paused;
+        if (this.launcherState === "working") {
+          this.emitEvent(st.paused ? "session.paused" : "session.resumed", {
+            paused: st.paused,
+            step: st.currentTurn,
+            maxSteps: st.maxTurns,
+            stepLabel: st.stepLabel
+          });
+          this.emitEvent("overlay.state", { ...this.getOverlayState() });
+        }
+      }
+    });
+    this.stallTracker = new StallRecoveryTracker();
     this.currentLabel = this.readyLabel();
   }
 
@@ -176,9 +293,24 @@ export class DesktopSession extends EventEmitter {
       }
     }
 
+    if ("approvalPolicy" in patch && patch.approvalPolicy) {
+      next.approvalPolicy = resolveApprovalPolicy({ ...next, approvalPolicy: patch.approvalPolicy });
+      next.autoReview = next.approvalPolicy !== "full_access";
+    } else if ("autoReview" in patch) {
+      next.approvalPolicy = patch.autoReview === false ? "full_access" : "smart_risk";
+    } else {
+      next.approvalPolicy = resolveApprovalPolicy(next);
+    }
+
     this.settings = next;
+    if ("incognitoMode" in patch) {
+      this.historyDb.setIncognito(Boolean(next.incognitoMode));
+    }
     if (patch.language && patch.language !== prevLang && this.launcherState === "visible") {
       this.currentLabel = this.readyLabel();
+    }
+    if (next.approvalPolicy === "full_access" && this.pendingConfirm) {
+      this.resolveConfirm(true, "policy_full_access");
     }
     this.store.saveSettings(this.settings);
     const pub = this.getPublicSettings();
@@ -190,6 +322,34 @@ export class DesktopSession extends EventEmitter {
     return this.store;
   }
 
+  getHistoryDb(): HistoryDatabase {
+    return this.historyDb;
+  }
+
+  getSteerController(): TaskSteerController {
+    return this.steerController;
+  }
+
+  getHistory(limit = 12): import("./types.js").HistoryEntry[] {
+    return this.store.getHistoryPage(0, limit).entries;
+  }
+
+  getAppGuardrails(): AppGuardrailsConfig {
+    const persistPath = this.store.getPersistPath();
+    if (resolveGuardrailsPath({ persistPath })) {
+      return loadAppGuardrails({ persistPath });
+    }
+    return this.inMemoryGuardrails ?? { alwaysConfirmApps: [], blockedApps: [] };
+  }
+
+  setAppGuardrails(config: AppGuardrailsConfig): void {
+    this.inMemoryGuardrails = normalizeAppGuardrailsConfig(config);
+  }
+
+  getHybridExecutor(): HybridExecutor {
+    return this.hybridExecutor;
+  }
+
   getProfiler(): SixClockProfiler {
     return this.profiler;
   }
@@ -198,7 +358,17 @@ export class DesktopSession extends EventEmitter {
     return this.adapter;
   }
 
+  getLastSnapshot(): DesktopSnapshot | null {
+    return this.lastSnapshot;
+  }
+
+  hasPendingConfirm(): boolean {
+    return Boolean(this.pendingConfirm);
+  }
+
   getOverlayState(): OverlayStateSnapshot {
+    const steer = this.steerController.getState();
+    const isWorking = this.launcherState === "working";
     return {
       strokes: [...this.strokes],
       annotations: [...this.annotations],
@@ -206,8 +376,13 @@ export class DesktopSession extends EventEmitter {
       canvases: [...this.canvases],
       label: this.currentLabel,
       launcherState: this.launcherState,
+      ...(isWorking ? { paused: steer.paused } : {}),
+      ...(isWorking && steer.currentTurn > 0 ? { step: steer.currentTurn } : {}),
+      ...(isWorking && steer.maxTurns > 0 ? { maxSteps: steer.maxTurns } : {}),
+      ...(isWorking && steer.stepLabel ? { stepLabel: steer.stepLabel } : {}),
       bgHighlightEnabled: this.bgHighlightEnabled,
-      bgHighlightColor: this.bgHighlightColor
+      bgHighlightColor: this.bgHighlightColor,
+      cursor: { ...this.lastCursor }
     };
   }
 
@@ -251,32 +426,124 @@ export class DesktopSession extends EventEmitter {
     return created;
   }
 
-  async observe(): Promise<DesktopSnapshot> {
+  async observe(overrideOptions?: Partial<CaptureSnapshotOptions>): Promise<DesktopSnapshot> {
+    const guardrails = this.getAppGuardrails();
+    if (this.adapter.getFrontmostWindow) {
+      const preFrontmost = await this.adapter.getFrontmostWindow().catch(() => null);
+      if (preFrontmost) {
+        const prePrivacy = checkPrivacyShield(preFrontmost, this.settings.privacyShield);
+        const preGuardrail = !prePrivacy.blocked
+          ? evaluateAppGuardrailDetail(
+              {
+                appName: preFrontmost.app,
+                bundleId: preFrontmost.bundleId,
+                windowTitle: preFrontmost.title
+              },
+              guardrails
+            )
+          : null;
+        if (prePrivacy.blocked || preGuardrail?.decision === "block") {
+          const blockedSnap: DesktopSnapshot = {
+            timestamp: Date.now(),
+            dimensions: {
+              width: preFrontmost.width || 1440,
+              height: preFrontmost.height || 900,
+              scaleFactor: 2
+            },
+            cursor: { ...this.lastCursor },
+            frontmostWindow: preFrontmost,
+            windows: [preFrontmost],
+            elements: [],
+            frameDataUrl: undefined,
+            frameSeq: (this.lastSnapshot?.frameSeq ?? 0) + 1,
+            cursorComposited: false,
+            privacyBlocked: {
+              reason:
+                (prePrivacy.blocked ? prePrivacy.reason : preGuardrail?.reason) ??
+                "Privacy Shield active",
+              app: (prePrivacy.blocked ? prePrivacy.app : preFrontmost.app) ?? "Unknown",
+              bundleId: prePrivacy.blocked ? prePrivacy.bundleId : preFrontmost.bundleId
+            }
+          };
+          this.lastSnapshot = blockedSnap;
+          return blockedSnap;
+        }
+      }
+    }
+
     const isFastest = this.settings.modelSpeed === "Fastest";
     const snap = await this.adapter.captureSnapshot(this.settings.drawCursorInVideo, {
       maxImageEdge: isFastest ? 1280 : 1440,
       jpegQuality: isFastest ? 0.55 : 0.68,
       somEnabled: this.settings.somEnabled ?? true,
-      focusWindowCrop: this.settings.focusWindowCrop ?? true
+      focusWindowCrop: overrideOptions?.cropRegion
+        ? (overrideOptions.focusWindowCrop ?? false)
+        : (this.settings.focusWindowCrop ?? true),
+      privacyShield: this.settings.privacyShield,
+      guardrails,
+      ...overrideOptions
     });
     const privacy = checkPrivacyShield(snap.frontmostWindow, this.settings.privacyShield);
-    if (privacy.blocked) {
+    const guardrail = !privacy.blocked
+      ? evaluateAppGuardrailDetail(
+          {
+            appName: snap.frontmostWindow?.app,
+            bundleId: snap.frontmostWindow?.bundleId,
+            windowTitle: snap.frontmostWindow?.title
+          },
+          guardrails
+        )
+      : null;
+
+    if (privacy.blocked || guardrail?.decision === "block") {
       snap.privacyBlocked = {
-        reason: privacy.reason ?? "Privacy Shield active",
-        app: privacy.app ?? "Unknown",
-        bundleId: privacy.bundleId
+        reason:
+          (privacy.blocked ? privacy.reason : guardrail?.reason) ?? "Privacy Shield active",
+        app: (privacy.blocked ? privacy.app : snap.frontmostWindow?.app) ?? "Unknown",
+        bundleId: privacy.blocked ? privacy.bundleId : snap.frontmostWindow?.bundleId
       };
-      // Redact frame & elements when privacy shield is active
+      // Redact frame & elements when privacy shield or app guardrail block is active
       snap.frameDataUrl = undefined;
+      snap.thumbnailDataUrl = undefined;
       snap.elements = [];
       snap.cropRegion = undefined;
+    } else if (overrideOptions?.cropRegion && !snap.cropRegion) {
+      snap.cropRegion = overrideOptions.cropRegion;
     }
+    this.lastSnapshot = snap;
+    this.lastCursor = { ...snap.cursor };
     return snap;
   }
 
-  setLabel(text: string): void {
+  private getCachedOrSyntheticSnapshot(): DesktopSnapshot {
+    if (this.lastSnapshot) {
+      return {
+        ...this.lastSnapshot,
+        timestamp: Date.now(),
+        cursor: { ...this.lastCursor }
+      };
+    }
+    return {
+      timestamp: Date.now(),
+      dimensions: { width: 1440, height: 900, scaleFactor: 2 },
+      cursor: { ...this.lastCursor },
+      frontmostWindow: null,
+      windows: [],
+      elements: [],
+      frameSeq: 0,
+      cursorComposited: false
+    };
+  }
+
+  setLabel(text: string, cursor?: Point): void {
+    if (cursor) {
+      this.lastCursor = { x: Math.round(cursor.x), y: Math.round(cursor.y) };
+    }
     this.currentLabel = text;
-    this.emitEvent("computer.label.updated", { label: text });
+    this.emitEvent("computer.label.updated", {
+      label: text,
+      cursor: { ...this.lastCursor }
+    });
     this.emitEvent("overlay.state", { ...this.getOverlayState() });
   }
 
@@ -288,14 +555,34 @@ export class DesktopSession extends EventEmitter {
   }
 
   dismissAnnotation(id: string): boolean {
-    const before = this.annotations.length + this.strokes.length;
-    this.annotations = this.annotations.filter((a) => a.id !== id);
-    this.strokes = this.strokes.filter((s) => s.id !== id);
-    const removed = this.annotations.length + this.strokes.length < before;
-    if (removed) {
-      this.emitEvent("annotation.dismiss", { id });
-      this.emitEvent("overlay.state", { ...this.getOverlayState() });
+    return this.dismissAnnotations([id]).length > 0;
+  }
+
+  dismissAnnotations(ids: string[]): string[] {
+    const cleanIds = Array.from(new Set(ids.map((v) => v.trim()).filter(Boolean)));
+    if (cleanIds.length === 0) return [];
+    const removeSet = new Set(cleanIds);
+
+    const existingIds = new Set<string>();
+    for (const a of this.annotations) {
+      if (removeSet.has(a.id)) existingIds.add(a.id);
     }
+    for (const s of this.strokes) {
+      if (removeSet.has(s.id)) existingIds.add(s.id);
+    }
+    if (existingIds.size === 0) return [];
+
+    this.annotations = this.annotations.filter((a) => !removeSet.has(a.id));
+    this.strokes = this.strokes.filter((s) => !removeSet.has(s.id));
+    const removed = Array.from(existingIds);
+
+    const payload =
+      removed.length > 1
+        ? { id: removed[0], ids: removed }
+        : { id: removed[0] };
+    this.emitEvent("annotations.remove", payload);
+    this.emitEvent("annotation.dismiss", payload);
+    this.emitEvent("overlay.state", { ...this.getOverlayState() });
     return removed;
   }
 
@@ -347,6 +634,7 @@ export class DesktopSession extends EventEmitter {
       this.activeAbort.abort(new Error(reason));
       this.activeAbort = null;
     }
+    this.steerController.finishRun(reason);
     if (this.pendingConfirm) {
       this.resolveConfirm(false, scope);
     }
@@ -358,6 +646,19 @@ export class DesktopSession extends EventEmitter {
     const activeTask = this.store.getActiveTask();
     if (activeTask) {
       this.store.updateTaskState(activeTask.id, "aborted", reason);
+    }
+    if (this.activeHistoryTaskId) {
+      try {
+        this.historyDb.finishTask({
+          id: this.activeHistoryTaskId,
+          status: "cancelled",
+          accelHits: { ...this.currentAccelHits },
+          error: reason
+        });
+      } catch {
+        // Non-blocking history persistence
+      }
+      this.activeHistoryTaskId = null;
     }
 
     this.launcherState = "visible";
@@ -385,8 +686,9 @@ export class DesktopSession extends EventEmitter {
     this.emitEvent("overlay.state", { ...this.getOverlayState() });
   }
 
-  resolveConfirm(approved: boolean, reason?: string): void {
+  resolveConfirm(approved: boolean, reason?: string, expectedId?: string): void {
     if (!this.pendingConfirm) return;
+    if (expectedId && this.pendingConfirm.id !== expectedId) return;
     if (this.pendingConfirmTimer) {
       clearTimeout(this.pendingConfirmTimer);
       this.pendingConfirmTimer = null;
@@ -413,19 +715,50 @@ export class DesktopSession extends EventEmitter {
    */
   async submitPrompt(
     prompt: string,
-    source: "text" | "voice" | "mcp" = "text"
+    source: "text" | "voice" | "mcp" = "text",
+    options?: {
+      includeClipboard?: boolean;
+      clipboardContext?: ClipboardContext;
+    }
   ): Promise<{
     taskId: number;
+    historyTaskId?: string;
     results: CommandResult[];
     usedInstant: boolean;
     usedMacro?: boolean;
     macroId?: string;
     modelsUsed?: string[];
     escalationsUsed?: number;
+    accelHits: AccelHits;
+    browserData?: Record<string, unknown>;
   }> {
     const trimmed = prompt.trim();
     if (!trimmed) {
-      return { taskId: 0, results: [], usedInstant: false, usedMacro: false };
+      return {
+        taskId: 0,
+        results: [],
+        usedInstant: false,
+        usedMacro: false,
+        accelHits: createEmptyAccelHits()
+      };
+    }
+
+    // Voice Confirm Guard: when a safety confirm prompt is pending, route voice
+    // transcripts to approve/cancel and never treat "允许"/"确认" as a new task.
+    if (source === "voice" && this.pendingConfirm) {
+      const decision = parseVoiceConfirmDecision(trimmed);
+      if (decision === "approve") {
+        this.resolveConfirm(true, "voice_approve");
+      } else if (decision === "cancel") {
+        this.resolveConfirm(false, "voice_cancel");
+      }
+      return {
+        taskId: 0,
+        results: [],
+        usedInstant: false,
+        usedMacro: false,
+        accelHits: createEmptyAccelHits()
+      };
     }
 
     // Cancel any previous in-flight run cleanly
@@ -437,68 +770,168 @@ export class DesktopSession extends EventEmitter {
     const abort = new AbortController();
     this.activeAbort = abort;
     this.launcherState = "working";
-    const tObsStart = performance.now();
-    const snapshot = await this.observe();
-    const observationMs = Math.round((performance.now() - tObsStart) * 10) / 10;
+    this.currentAccelHits = createEmptyAccelHits();
+    this.activeHistoryStepIdx = 0;
+    this.activeTaskInstruction = trimmed;
+    this.hasTypedInCurrentTask = false;
+    this.lastTypedText = null;
+    this.textClearedSinceLastType = true;
+    this.lastRightClickAt = undefined;
+    this.pendingRestoreFocusApp = null;
+    this.lastInputFocusPoint = null;
+    this.stallTracker.reset();
+
+    // 1. Probe deterministic zero-screenshot fast-path BEFORE taking any screenshot
+    const fastMatch: HybridFastPathMatch | null = this.hybridExecutor.matchFastPath(
+      trimmed,
+      this.lastCursor
+    );
+    const skipScreenshots = Boolean(fastMatch?.zeroScreenshot);
+
+    let snapshot: DesktopSnapshot;
+    let observationMs = 0;
+    if (skipScreenshots) {
+      snapshot = this.getCachedOrSyntheticSnapshot();
+    } else {
+      const tObsStart = performance.now();
+      snapshot = await this.observe();
+      const leadingApp = extractLeadingAppLaunchTarget(trimmed);
+      if (
+        leadingApp &&
+        !snapshot.privacyBlocked &&
+        !doesFrontmostMatchApp(
+          snapshot.frontmostWindow?.app,
+          snapshot.frontmostWindow?.bundleId,
+          leadingApp
+        )
+      ) {
+        await this.adapter.openApp(leadingApp).catch(() => {});
+        await this.sleepInterruptible(260, abort.signal);
+        if (!abort.signal.aborted) {
+          snapshot = await this.observe();
+        }
+      }
+      observationMs = Math.round((performance.now() - tObsStart) * 10) / 10;
+    }
 
     const task = this.store.createTask(trimmed);
+    const tTaskStart = performance.now();
+    let historyTaskId: string | null = null;
+    try {
+      historyTaskId = this.historyDb.startTask({
+        instruction: trimmed,
+        mode: this.settings.mode,
+        provider: fastMatch ? "instant:fast-path" : this.settings.provider
+      });
+    } catch {
+      historyTaskId = null;
+    }
+    this.activeHistoryTaskId = historyTaskId;
+
     this.store.appendHistory({
       runId: this.sessionId,
       role: "user",
       text: trimmed,
       taskId: task.id
     });
-    this.emitEvent("task.activate", { task });
+    this.emitEvent("task.activate", { task, historyTaskId });
     this.emitEvent("input.text.append", { text: trimmed, source });
     this.emitEvent("computer.inspect.started", {
       taskId: task.id,
+      historyTaskId,
       frontmostApp: snapshot.frontmostWindow?.app ?? null,
-      privacyBlocked: Boolean(snapshot.privacyBlocked)
+      privacyBlocked: Boolean(snapshot.privacyBlocked),
+      zeroScreenshot: skipScreenshots
     });
 
     const results: CommandResult[] = [];
     let usedInstant = false;
     let usedMacro = false;
     let macroId: string | undefined;
+    let cancelledByConfirm = false;
     const modelsUsed: string[] = [];
     let escalationsUsed = 0;
+    let turnsUsed = 0;
+    let actualInputTokens = 0;
+    let actualOutputTokens = 0;
+    let hasActualUsage = false;
+    let browserData: Record<string, unknown> | undefined;
 
     try {
-      // 1. Instant local command grammar (<1ms, zero LLM latency)
-      const instant = this.instantMatcher.match(trimmed, snapshot.cursor);
-      if (instant) {
+      if (fastMatch?.category === "browser" && fastMatch.browserAction) {
         usedInstant = true;
-        this.setLabel(instant.label);
+        const browserOutcome = await this.executeBrowserFastPath(
+          fastMatch.browserAction,
+          fastMatch.label,
+          task.id,
+          observationMs,
+          abort.signal
+        );
+        results.push(browserOutcome.result);
+        browserData = browserOutcome.data;
+        if (browserOutcome.result.confirmCancelled) {
+          cancelledByConfirm = true;
+        }
+        this.store.appendHistory({
+          runId: this.sessionId,
+          role: "assistant",
+          text: browserOutcome.summaryText,
+          commands: fastMatch.commands,
+          taskId: task.id,
+          model: "instant:browser-bridge",
+          escalated: false
+        });
+      } else if (fastMatch) {
+        usedInstant = true;
+        this.setLabel(fastMatch.label);
         this.emitEvent("computer.commands", {
           batchId: ++this.commandBatchSeq,
           source: "instant",
-          lines: instant.commands
+          lines: fastMatch.commands
         });
-        for (let i = 0; i < instant.commands.length; i++) {
+        for (let i = 0; i < fastMatch.commands.length; i++) {
           if (abort.signal.aborted) break;
           const res = await this.executeRawLine(
-            instant.commands[i],
+            fastMatch.commands[i],
             i,
             observationMs,
             0.2,
             0,
             source === "mcp" ? "mcp" : "instant",
-            abort.signal
+            abort.signal,
+            { skipObserve: skipScreenshots, channelOverride: "instant" }
           );
           results.push(res);
+          if (res.confirmCancelled) {
+            cancelledByConfirm = true;
+            break;
+          }
         }
         this.store.appendHistory({
           runId: this.sessionId,
           role: "assistant",
-          text: instant.label,
-          commands: instant.commands,
+          text: fastMatch.label,
+          commands: fastMatch.commands,
           taskId: task.id,
           model: "instant:grammar",
           escalated: false
         });
       } else {
         // 2. Saved local macros / workflows (<1ms replay, full safety gate)
-        const matchedMacro = this.store.findMacroByPrompt(trimmed);
+        // Supports both exact prompt/trigger match and `/<slashAlias>` 0ms match
+        let matchedMacro = this.store.findMacroByPrompt(trimmed);
+        if (!matchedMacro && trimmed.startsWith("/")) {
+          const enriched = listEnrichedMacros(this.store);
+          const slashMatches = matchSlashMacros(trimmed, enriched);
+          const needleAlias = normalizeSlashAlias(trimmed);
+          const needleNorm = normalizeMacroTrigger(trimmed.slice(1));
+          matchedMacro =
+            slashMatches.find(
+              (m) =>
+                (needleAlias && normalizeSlashAlias(m.slashAlias) === needleAlias) ||
+                (needleNorm && normalizeMacroTrigger(m.name) === needleNorm)
+            ) ?? (slashMatches.length === 1 && trimmed.slice(1).trim().length >= 2 ? slashMatches[0] : null);
+        }
         if (matchedMacro) {
           usedMacro = true;
           macroId = matchedMacro.id;
@@ -521,6 +954,7 @@ export class DesktopSession extends EventEmitter {
           );
           const maxEscalations = 2;
           const maxTurns = Math.max(1, Math.min(20, this.settings.maxTurns ?? 8));
+          this.steerController.startRun({ maxTurns, stepLabel: trimmed });
 
           let lineIdx = 0;
           let turnSnapshot = snapshot;
@@ -537,13 +971,57 @@ export class DesktopSession extends EventEmitter {
           let lastTurnSignature = "";
           let consecutiveRepeatCount = 0;
           let repeatWarning = "";
+          let forceCgEventNextTurn = false;
+          let activeZoomCrop:
+            | (CropRegion & { zoomFactor?: number; screenWidth?: number; screenHeight?: number })
+            | undefined;
           const turnLogs: Array<{
             turn: number;
             commands: Array<{ raw: string; ok: boolean; reason?: string }>;
           }> = [];
 
+          // On-demand sanitized clipboard injection for Turn 1 (protected by privacyShield & incognitoMode)
+          let turn1ClipboardBlock = "";
+          if (
+            !this.settings.incognitoMode &&
+            !snapshot.privacyBlocked &&
+            (options?.includeClipboard === true ||
+              (options?.includeClipboard !== false && shouldInjectClipboardForPrompt(trimmed)))
+          ) {
+            const clipCtx =
+              options?.clipboardContext ??
+              (await readClipboardContext({
+                ...this.clipboardOptions,
+                frontmostWindow: snapshot.frontmostWindow,
+                privacyShield: this.settings.privacyShield,
+                guardrails: this.getAppGuardrails()
+              }));
+            if (clipCtx.available) {
+              turn1ClipboardBlock = formatClipboardForPrompt(clipCtx);
+            }
+          }
+
           for (let turn = 1; turn <= maxTurns; turn++) {
             if (abort.signal.aborted) break;
+            this.steerController.setProgress({
+              currentTurn: turn,
+              maxTurns,
+              stepLabel: this.currentLabel
+            });
+            this.emitEvent("task.step", {
+              step: turn,
+              maxSteps: maxTurns,
+              stepLabel: this.currentLabel,
+              paused: this.steerController.getState().paused
+            });
+            const shouldProceed = await this.steerController.waitIfPaused(abort.signal);
+            if (!shouldProceed || abort.signal.aborted) break;
+            turnsUsed = turn;
+
+            const pendingSteer = this.steerController.consumePendingSteer();
+            const steerBlock = pendingSteer
+              ? formatSteerPromptContext(pendingSteer, this.steerController.getState().steerHistory)
+              : "";
 
             const useFallbackThisTurn =
               escalateNextTurn && canUseFallback && escalationsUsed < maxEscalations;
@@ -582,16 +1060,31 @@ export class DesktopSession extends EventEmitter {
 
             const turnPrompt =
               turn === 1
-                ? trimmed
+                ? [trimmed, turn1ClipboardBlock, steerBlock].filter(Boolean).join("\n\n")
                 : [
                     `Continue task: "${trimmed}".`,
                     `Current frontmost window: ${frontmostDesc}.`,
+                    steerBlock,
                     recentFeedback ? `Execution results from previous turns:\n${recentFeedback}` : "",
                     repeatWarning,
                     `Fresh desktop frame captured. Batch deterministic next actions on this screen into one turn (short sleeps 150-350ms, no sleep-only turns). End with ONE "continue" if another frame is needed, or "done [summary]" immediately if the goal is already achieved.`
                   ]
                     .filter(Boolean)
                     .join("\n\n");
+
+            const useForceCgEvent = forceCgEventNextTurn;
+            forceCgEventNextTurn = false;
+            const turnZoomCrop = activeZoomCrop;
+            const onUsage = (usage: PlanUsage) => {
+              if (Number.isFinite(usage.inputTokens) && usage.inputTokens > 0) {
+                actualInputTokens += Math.round(usage.inputTokens);
+                hasActualUsage = true;
+              }
+              if (Number.isFinite(usage.outputTokens) && usage.outputTokens > 0) {
+                actualOutputTokens += Math.round(usage.outputTokens);
+                hasActualUsage = true;
+              }
+            };
 
             let outcome = await this.runPlannerTurn({
               providerSpec: activeSpec,
@@ -604,7 +1097,10 @@ export class DesktopSession extends EventEmitter {
               source,
               startLineIdx: lineIdx,
               signal: abort.signal,
-              showThinkingLabel: !isEscalatedTurn
+              showThinkingLabel: !isEscalatedTurn,
+              activeZoomCrop: turnZoomCrop,
+              forceCgEvent: useForceCgEvent,
+              onUsage
             });
             lineIdx = outcome.nextLineIdx;
             results.push(...outcome.results);
@@ -614,6 +1110,7 @@ export class DesktopSession extends EventEmitter {
 
             // Condition 2: Primary model threw HTTP/timeout error or returned empty/unparseable DSL -> immediate fallback
             const primaryFailedHard =
+              !outcome.cancelledByConfirm &&
               !isEscalatedTurn &&
               !abort.signal.aborted &&
               (Boolean(outcome.error) || outcome.validParsedCount === 0);
@@ -665,7 +1162,10 @@ export class DesktopSession extends EventEmitter {
                   source,
                   startLineIdx: lineIdx,
                   signal: abort.signal,
-                  showThinkingLabel: false
+                  showThinkingLabel: false,
+                  activeZoomCrop: turnZoomCrop,
+                  forceCgEvent: useForceCgEvent,
+                  onUsage
                 });
                 lineIdx = outcome.nextLineIdx;
                 results.push(...outcome.results);
@@ -700,16 +1200,35 @@ export class DesktopSession extends EventEmitter {
               }))
             });
 
+            if (outcome.cancelledByConfirm) {
+              cancelledByConfirm = true;
+              break;
+            }
             if (!outcome.requestedContinue || outcome.reachedDone || abort.signal.aborted) {
               break;
             }
 
             // Capture fresh visual frame + AX tree for next closed-loop turn
+            const prevFrameDataUrl = turnSnapshot.frameDataUrl;
+            const prevFrameHash = turnSnapshot.frameHash ?? null;
+            const prevStructuralHash = computeStructuralSnapshotHash(turnSnapshot);
             const prevFrontmostKey = `${turnSnapshot.frontmostWindow?.bundleId ?? turnSnapshot.frontmostWindow?.app ?? ""}|${turnSnapshot.frontmostWindow?.title ?? ""}`;
             const tNextObs = performance.now();
             turnSnapshot = await this.observe();
             turnObsMs = Math.round((performance.now() - tNextObs) * 10) / 10;
             const nextFrontmostKey = `${turnSnapshot.frontmostWindow?.bundleId ?? turnSnapshot.frontmostWindow?.app ?? ""}|${turnSnapshot.frontmostWindow?.title ?? ""}`;
+
+            const stallEval = this.stallTracker.recordActionOutcome({
+              prevDataUrl: prevFrameDataUrl,
+              nextDataUrl: turnSnapshot.frameDataUrl,
+              prevFrameHash,
+              nextFrameHash: turnSnapshot.frameHash ?? null,
+              prevStructuralHash,
+              nextStructuralHash: computeStructuralSnapshotHash(turnSnapshot),
+              action: outcome.actionLines[0],
+              targetX: this.lastCursor.x,
+              targetY: this.lastCursor.y
+            });
 
             // Condition 1: Consecutive 2 turns of failure, repeated identical actions, or stagnant screen/window
             const nextScreenHash = computeSnapshotFingerprint(turnSnapshot);
@@ -718,7 +1237,7 @@ export class DesktopSession extends EventEmitter {
 
             const turnFailed = outcome.results.some((r) => !r.ok);
             const turnSig = outcome.results
-              .map((r) => r.raw.trim())
+              .map((r) => normalizeLoopCommand(r.raw))
               .filter((l) => l && !/^(?:sleep|continue|wait)\b/i.test(l))
               .join(" | ");
             const windowUnchanged = prevFrontmostKey === nextFrontmostKey;
@@ -743,10 +1262,36 @@ export class DesktopSession extends EventEmitter {
               break;
             }
 
-            repeatWarning =
+            let stallWarning = "";
+            activeZoomCrop = undefined;
+            if (stallEval.stalled) {
+              if (stallEval.strategy === "zoom_crop_2x" && turnSnapshot.dimensions && !turnSnapshot.privacyBlocked) {
+                const zoomRegion = computeZoomCropRegion(
+                  this.lastCursor.x,
+                  this.lastCursor.y,
+                  turnSnapshot.dimensions.width,
+                  turnSnapshot.dimensions.height,
+                  2
+                );
+                turnSnapshot = await this.observe({ cropRegion: zoomRegion });
+                activeZoomCrop = turnSnapshot.cropRegion ?? zoomRegion;
+                stallWarning = `SELF-HEAL (2x Zoom Re-Focus around (${zoomRegion.targetX},${zoomRegion.targetY})): Previous click/action caused no screen change. Attached image is zoomed 2x on x=${zoomRegion.x}..${zoomRegion.x + zoomRegion.width}, y=${zoomRegion.y}..${zoomRegion.y + zoomRegion.height}. Inspect element #N or click directly inside the zoomed image.`;
+              } else if (stallEval.strategy === "retry_cgevent") {
+                forceCgEventNextTurn = true;
+                stallWarning = `SELF-HEAL: Frame unchanged after previous action (${stallEval.similarity.toFixed(2)} similarity). Next turn will force direct CGEvent click/typing bypass; prefer direct coordinate click or keyboard shortcut.`;
+              } else if (stallEval.strategy === "ask_user") {
+                stallWarning = `SELF-HEAL: Multiple consecutive stalls detected. If blocked or uncertain, finish with 'done <explain blocker>' rather than looping.`;
+              }
+            }
+
+            repeatWarning = [
               consecutiveRepeatCount === 1
-                ? "WARNING: Your previous turn repeated the exact same commands without changing the screen or failed. Do NOT repeat the same command again. Try clicking a specific coordinate/AX element, using a shortcut, or finish with 'done <reason>'."
-                : "";
+                ? "WARNING: Your previous turn repeated the exact same commands without changing the screen or failed. Do NOT repeat the same command or click near those coordinates again — inspect ## Visible UI Elements and use click #N on a specific labeled button (or shortcut like press cmd+k for Search), or finish with 'done <reason>'."
+                : "",
+              stallWarning
+            ]
+              .filter(Boolean)
+              .join("\n");
 
             if (outcome.escalated) {
               // Reset stall streaks after escalation so next turn cleanly switches back to primary
@@ -792,16 +1337,91 @@ export class DesktopSession extends EventEmitter {
       if (cleanCommands.length > 0) {
         this.store.setTaskCommands(task.id, cleanCommands);
       }
+      const accelHits = { ...this.currentAccelHits };
+      const durationMs = Math.round((performance.now() - tTaskStart) * 10) / 10;
+      const inputTokens = hasActualUsage
+        ? actualInputTokens
+        : turnsUsed > 0
+          ? turnsUsed * 1200 + Math.round(trimmed.length * 1.5)
+          : 0;
+      const outputTokens = hasActualUsage
+        ? actualOutputTokens
+        : turnsUsed > 0
+          ? Math.max(40, results.length * 35)
+          : 0;
+      const estimatedCostUsd =
+        inputTokens > 0 || outputTokens > 0
+          ? Math.round((inputTokens * 0.0000015 + outputTokens * 0.000006) * 1_000_000) /
+            1_000_000
+          : 0;
 
-      if (!abort.signal.aborted) {
-        this.store.updateTaskState(task.id, "completed");
+      if (cancelledByConfirm) {
+        const cancelMsg = this.isEnglish() ? "Cancelled during confirmation" : "确认已取消";
+        this.store.updateTaskState(task.id, "aborted", cancelMsg);
+        this.setLabel(cancelMsg);
+        if (historyTaskId && this.activeHistoryTaskId === historyTaskId) {
+          try {
+            this.historyDb.finishTask({
+              id: historyTaskId,
+              status: "cancelled",
+              durationMs,
+              turns: turnsUsed,
+              accelHits,
+              summary: cancelMsg,
+              dslCommands: cleanCommands,
+              inputTokens,
+              outputTokens,
+              estimatedCostUsd
+            });
+          } catch {
+            // Non-blocking history persistence
+          }
+          this.activeHistoryTaskId = null;
+        }
         this.emitEvent("task.finish", {
           taskId: task.id,
+          historyTaskId,
+          cancelled: true,
+          reason: "confirm_cancelled",
           commandCount: results.length,
           okCount: results.filter((r) => r.ok).length,
           modelsUsed,
           escalationsUsed,
-          usedMacro
+          usedMacro,
+          usedInstant,
+          accelHits
+        });
+      } else if (!abort.signal.aborted) {
+        this.store.updateTaskState(task.id, "completed");
+        if (historyTaskId && this.activeHistoryTaskId === historyTaskId) {
+          try {
+            this.historyDb.finishTask({
+              id: historyTaskId,
+              status: "completed",
+              durationMs,
+              turns: turnsUsed,
+              accelHits,
+              summary: this.currentLabel,
+              dslCommands: cleanCommands,
+              inputTokens,
+              outputTokens,
+              estimatedCostUsd
+            });
+          } catch {
+            // Non-blocking history persistence
+          }
+          this.activeHistoryTaskId = null;
+        }
+        this.emitEvent("task.finish", {
+          taskId: task.id,
+          historyTaskId,
+          commandCount: results.length,
+          okCount: results.filter((r) => r.ok).length,
+          modelsUsed,
+          escalationsUsed,
+          usedMacro,
+          usedInstant,
+          accelHits
         });
       }
     } catch (err) {
@@ -809,39 +1429,118 @@ export class DesktopSession extends EventEmitter {
         const msg = err instanceof Error ? err.message : String(err);
         this.store.updateTaskState(task.id, "aborted", msg);
         this.setLabel(`Error: ${msg}`);
+        if (historyTaskId && this.activeHistoryTaskId === historyTaskId) {
+          const inputTokens = hasActualUsage
+            ? actualInputTokens
+            : turnsUsed > 0
+              ? turnsUsed * 1200 + Math.round(trimmed.length * 1.5)
+              : 0;
+          const outputTokens = hasActualUsage
+            ? actualOutputTokens
+            : turnsUsed > 0
+              ? Math.max(40, results.length * 35)
+              : 0;
+          const estimatedCostUsd =
+            inputTokens > 0 || outputTokens > 0
+              ? Math.round((inputTokens * 0.0000015 + outputTokens * 0.000006) * 1_000_000) /
+                1_000_000
+              : 0;
+          try {
+            this.historyDb.finishTask({
+              id: historyTaskId,
+              status: "failed",
+              durationMs: Math.round((performance.now() - tTaskStart) * 10) / 10,
+              turns: turnsUsed,
+              accelHits: { ...this.currentAccelHits },
+              error: msg,
+              dslCommands: sanitizeMacroCommandsFromResults(results),
+              inputTokens,
+              outputTokens,
+              estimatedCostUsd
+            });
+          } catch {
+            // Non-blocking history persistence
+          }
+          this.activeHistoryTaskId = null;
+        }
       }
     } finally {
-      if (this.activeAbort === abort) {
+      const isActiveOwner = this.activeAbort === abort;
+      if (isActiveOwner) {
+        this.steerController.finishRun();
         this.activeAbort = null;
         this.launcherState = "visible";
       }
+      if (historyTaskId && this.activeHistoryTaskId === historyTaskId) {
+        const inputTokens = hasActualUsage
+          ? actualInputTokens
+          : turnsUsed > 0
+            ? turnsUsed * 1200 + Math.round(trimmed.length * 1.5)
+            : 0;
+        const outputTokens = hasActualUsage
+          ? actualOutputTokens
+          : turnsUsed > 0
+            ? Math.max(40, results.length * 35)
+            : 0;
+        const estimatedCostUsd =
+          inputTokens > 0 || outputTokens > 0
+            ? Math.round((inputTokens * 0.0000015 + outputTokens * 0.000006) * 1_000_000) /
+              1_000_000
+            : 0;
+        try {
+          this.historyDb.finishTask({
+            id: historyTaskId,
+            status: abort.signal.aborted || cancelledByConfirm ? "cancelled" : "completed",
+            durationMs: Math.round((performance.now() - tTaskStart) * 10) / 10,
+            turns: turnsUsed,
+            accelHits: { ...this.currentAccelHits },
+            summary: this.currentLabel,
+            dslCommands: sanitizeMacroCommandsFromResults(results),
+            inputTokens,
+            outputTokens,
+            estimatedCostUsd
+          });
+        } catch {
+          // Non-blocking history persistence
+        }
+        this.activeHistoryTaskId = null;
+      }
+      const accelHits = { ...this.currentAccelHits };
       this.emitEvent("computer.command.results", {
         taskId: task.id,
-        results
+        historyTaskId,
+        results,
+        accelHits
       });
       this.emitEvent("telemetry.report", {
         summary: this.profiler.getSummary(),
         modelsUsed,
-        escalationsUsed
+        escalationsUsed,
+        accelHits
       });
-      const finalSnap = await this.observe();
-      this.emitEvent("desktop.state", {
-        snapshot: finalSnap,
-        sandboxState: this.adapter.getCustomState?.() ?? null,
-        tasks: this.store.listTasks(),
-        notes: this.store.listNotes()
-      });
-      this.emitEvent("overlay.state", { ...this.getOverlayState() });
+      if (isActiveOwner) {
+        const finalSnap = skipScreenshots ? (this.lastSnapshot ?? snapshot) : await this.observe();
+        this.emitEvent("desktop.state", {
+          snapshot: finalSnap,
+          sandboxState: this.adapter.getCustomState?.() ?? null,
+          tasks: this.store.listTasks(),
+          notes: this.store.listNotes()
+        });
+        this.emitEvent("overlay.state", { ...this.getOverlayState() });
+      }
     }
 
     return {
       taskId: task.id,
+      historyTaskId: historyTaskId ?? undefined,
       results,
       usedInstant,
       usedMacro,
       macroId,
       modelsUsed,
-      escalationsUsed
+      escalationsUsed,
+      accelHits: { ...this.currentAccelHits },
+      ...(browserData ? { browserData } : {})
     };
   }
 
@@ -864,21 +1563,42 @@ export class DesktopSession extends EventEmitter {
     const abort = new AbortController();
     this.activeAbort = abort;
     this.launcherState = "working";
+    this.steerController.startRun({ maxTurns: 1, stepLabel: `[Macro] ${macro.name}` });
+    this.currentAccelHits = createEmptyAccelHits();
+    this.activeHistoryStepIdx = 0;
+    this.activeTaskInstruction = macro.name;
+    this.hasTypedInCurrentTask = false;
+    this.lastTypedText = null;
+    this.textClearedSinceLastType = true;
+    this.lastRightClickAt = undefined;
 
     const tObsStart = performance.now();
     const snapshot = await this.observe();
     const observationMs = Math.round((performance.now() - tObsStart) * 10) / 10;
 
     const task = this.store.createTask(`Macro: ${macro.name}`);
+    let historyTaskId: string | null = null;
+    try {
+      historyTaskId = this.historyDb.startTask({
+        instruction: `[Macro] ${macro.name}`,
+        mode: this.settings.mode,
+        provider: `macro:${macro.id}`
+      });
+    } catch {
+      historyTaskId = null;
+    }
+    this.activeHistoryTaskId = historyTaskId;
+
     this.store.appendHistory({
       runId: this.sessionId,
       role: "user",
       text: `[Macro] ${macro.name}`,
       taskId: task.id
     });
-    this.emitEvent("task.activate", { task });
+    this.emitEvent("task.activate", { task, historyTaskId });
     this.emitEvent("computer.inspect.started", {
       taskId: task.id,
+      historyTaskId,
       frontmostApp: snapshot.frontmostWindow?.app ?? null,
       privacyBlocked: Boolean(snapshot.privacyBlocked),
       macroId: macro.id
@@ -900,12 +1620,33 @@ export class DesktopSession extends EventEmitter {
       }
       if (!abort.signal.aborted) {
         this.store.updateTaskState(task.id, "completed");
+        if (historyTaskId && this.activeHistoryTaskId === historyTaskId) {
+          try {
+            this.historyDb.finishTask({
+              id: historyTaskId,
+              status: "completed",
+              durationMs: Math.round((performance.now() - tStart) * 10) / 10,
+              turns: 0,
+              accelHits: { ...this.currentAccelHits },
+              summary: this.currentLabel,
+              dslCommands: cleanCommands,
+              inputTokens: 0,
+              outputTokens: 0,
+              estimatedCostUsd: 0
+            });
+          } catch {
+            // Non-blocking history persistence
+          }
+          this.activeHistoryTaskId = null;
+        }
         this.emitEvent("task.finish", {
           taskId: task.id,
+          historyTaskId,
           commandCount: results.length,
           okCount: results.filter((r) => r.ok).length,
           usedMacro: true,
-          macroId: macro.id
+          macroId: macro.id,
+          accelHits: { ...this.currentAccelHits }
         });
       }
     } catch (err) {
@@ -913,29 +1654,74 @@ export class DesktopSession extends EventEmitter {
         const msg = err instanceof Error ? err.message : String(err);
         this.store.updateTaskState(task.id, "aborted", msg);
         this.setLabel(`Error: ${msg}`);
+        if (historyTaskId && this.activeHistoryTaskId === historyTaskId) {
+          try {
+            this.historyDb.finishTask({
+              id: historyTaskId,
+              status: "failed",
+              durationMs: Math.round((performance.now() - tStart) * 10) / 10,
+              turns: 0,
+              accelHits: { ...this.currentAccelHits },
+              error: msg,
+              dslCommands: sanitizeMacroCommandsFromResults(results),
+              inputTokens: 0,
+              outputTokens: 0,
+              estimatedCostUsd: 0
+            });
+          } catch {
+            // Non-blocking history persistence
+          }
+          this.activeHistoryTaskId = null;
+        }
       }
     } finally {
-      if (this.activeAbort === abort) {
+      const isActiveOwner = this.activeAbort === abort;
+      if (isActiveOwner) {
+        this.steerController.finishRun();
         this.activeAbort = null;
         this.launcherState = "visible";
       }
+      if (historyTaskId && this.activeHistoryTaskId === historyTaskId) {
+        try {
+          this.historyDb.finishTask({
+            id: historyTaskId,
+            status: abort.signal.aborted ? "cancelled" : "completed",
+            durationMs: Math.round((performance.now() - tStart) * 10) / 10,
+            turns: 0,
+            accelHits: { ...this.currentAccelHits },
+            summary: this.currentLabel,
+            dslCommands: sanitizeMacroCommandsFromResults(results),
+            inputTokens: 0,
+            outputTokens: 0,
+            estimatedCostUsd: 0
+          });
+        } catch {
+          // Non-blocking history persistence
+        }
+        this.activeHistoryTaskId = null;
+      }
       this.emitEvent("computer.command.results", {
         taskId: task.id,
-        results
+        historyTaskId,
+        results,
+        accelHits: { ...this.currentAccelHits }
       });
       this.emitEvent("telemetry.report", {
         summary: this.profiler.getSummary(),
         usedMacro: true,
-        macroId: macro.id
+        macroId: macro.id,
+        accelHits: { ...this.currentAccelHits }
       });
-      const finalSnap = await this.observe();
-      this.emitEvent("desktop.state", {
-        snapshot: finalSnap,
-        sandboxState: this.adapter.getCustomState?.() ?? null,
-        tasks: this.store.listTasks(),
-        notes: this.store.listNotes()
-      });
-      this.emitEvent("overlay.state", { ...this.getOverlayState() });
+      if (isActiveOwner) {
+        const finalSnap = await this.observe();
+        this.emitEvent("desktop.state", {
+          snapshot: finalSnap,
+          sandboxState: this.adapter.getCustomState?.() ?? null,
+          tasks: this.store.listTasks(),
+          notes: this.store.listNotes()
+        });
+        this.emitEvent("overlay.state", { ...this.getOverlayState() });
+      }
     }
 
     const updatedMacro = this.store.getMacro(macro.id) ?? macro;
@@ -945,6 +1731,226 @@ export class DesktopSession extends EventEmitter {
       results,
       okCount: results.filter((r) => r.ok).length,
       totalDurationMs: Math.round((performance.now() - tStart) * 10) / 10
+    };
+  }
+
+  /**
+   * Replays a recorded SQLite history task by ID through the full Safety Gate.
+   * Uses recorded DSL commands for 0-LLM replay when present, or re-submits instruction.
+   */
+  async replayHistoryTask(historyId: string): Promise<{
+    ok: boolean;
+    taskId: number;
+    historyTaskId?: string;
+    results: CommandResult[];
+    okCount: number;
+    accelHits: AccelHits;
+  }> {
+    const record = this.historyDb.getTask(historyId);
+    if (!record) {
+      throw new Error(`History task not found: ${historyId}`);
+    }
+
+    const rawDsl =
+      record.task.dslCommands.length > 0
+        ? record.task.dslCommands
+        : record.steps.filter((s) => s.ok).map((s) => s.command);
+    const commands = sanitizeMacroCommands(rawDsl);
+    if (commands.length === 0) {
+      const out = await this.submitPrompt(record.task.instruction, "text");
+      return {
+        ok: true,
+        taskId: out.taskId,
+        historyTaskId: out.historyTaskId,
+        results: out.results,
+        okCount: out.results.filter((r) => r.ok).length,
+        accelHits: out.accelHits
+      };
+    }
+
+    if (this.activeAbort) {
+      this.activeAbort.abort(new Error("Superseded by history replay"));
+      this.activeAbort = null;
+    }
+
+    const tStart = performance.now();
+    const abort = new AbortController();
+    this.activeAbort = abort;
+    this.launcherState = "working";
+    this.steerController.startRun({ maxTurns: 1, stepLabel: `Replaying: ${record.task.instruction}` });
+    this.currentAccelHits = createEmptyAccelHits();
+    this.activeHistoryStepIdx = 0;
+    this.activeTaskInstruction = record.task.instruction;
+    this.hasTypedInCurrentTask = false;
+    this.lastTypedText = null;
+    this.textClearedSinceLastType = true;
+    this.lastRightClickAt = undefined;
+
+    const task = this.store.createTask(`Replay: ${record.task.instruction}`);
+    let historyTaskId: string | null = null;
+    try {
+      historyTaskId = this.historyDb.startTask({
+        instruction: record.task.instruction,
+        mode: this.settings.mode,
+        provider: "history:replay"
+      });
+    } catch {
+      historyTaskId = null;
+    }
+    this.activeHistoryTaskId = historyTaskId;
+
+    this.setLabel(`Replaying: ${record.task.instruction}`);
+    this.emitEvent("task.activate", { task, historyTaskId });
+    this.emitEvent("computer.commands", {
+      batchId: ++this.commandBatchSeq,
+      source: "instant",
+      lines: commands
+    });
+
+    const results: CommandResult[] = [];
+    let cancelledByConfirm = false;
+    try {
+      for (let i = 0; i < commands.length; i++) {
+        if (abort.signal.aborted) break;
+        const shouldProceed = await this.steerController.waitIfPaused(abort.signal);
+        if (!shouldProceed || abort.signal.aborted) break;
+        const res = await this.executeRawLine(
+          commands[i],
+          i,
+          0,
+          0.2,
+          0,
+          "instant",
+          abort.signal,
+          { channelOverride: "macro" }
+        );
+        results.push(res);
+        if (res.confirmCancelled) {
+          cancelledByConfirm = true;
+          break;
+        }
+      }
+      const cleanCommands = sanitizeMacroCommandsFromResults(results);
+      if (cleanCommands.length > 0) {
+        this.store.setTaskCommands(task.id, cleanCommands);
+      }
+      if (cancelledByConfirm) {
+        const cancelMsg = this.isEnglish() ? "Cancelled during confirmation" : "确认已取消";
+        this.store.updateTaskState(task.id, "aborted", cancelMsg);
+        this.setLabel(cancelMsg);
+        if (historyTaskId && this.activeHistoryTaskId === historyTaskId) {
+          this.historyDb.finishTask({
+            id: historyTaskId,
+            status: "cancelled",
+            durationMs: Math.round((performance.now() - tStart) * 10) / 10,
+            turns: 0,
+            accelHits: { ...this.currentAccelHits },
+            summary: cancelMsg,
+            dslCommands: cleanCommands,
+            inputTokens: 0,
+            outputTokens: 0,
+            estimatedCostUsd: 0
+          });
+          this.activeHistoryTaskId = null;
+        }
+        this.emitEvent("task.finish", {
+          taskId: task.id,
+          historyTaskId,
+          cancelled: true,
+          reason: "confirm_cancelled",
+          commandCount: results.length,
+          okCount: results.filter((r) => r.ok).length,
+          usedReplay: true,
+          accelHits: { ...this.currentAccelHits }
+        });
+      } else if (!abort.signal.aborted) {
+        this.store.updateTaskState(task.id, "completed");
+        if (historyTaskId && this.activeHistoryTaskId === historyTaskId) {
+          this.historyDb.finishTask({
+            id: historyTaskId,
+            status: "completed",
+            durationMs: Math.round((performance.now() - tStart) * 10) / 10,
+            turns: 0,
+            accelHits: { ...this.currentAccelHits },
+            summary: this.currentLabel,
+            dslCommands: cleanCommands,
+            inputTokens: 0,
+            outputTokens: 0,
+            estimatedCostUsd: 0
+          });
+          this.activeHistoryTaskId = null;
+        }
+        this.emitEvent("task.finish", {
+          taskId: task.id,
+          historyTaskId,
+          commandCount: results.length,
+          okCount: results.filter((r) => r.ok).length,
+          usedReplay: true,
+          accelHits: { ...this.currentAccelHits }
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.store.updateTaskState(task.id, "aborted", msg);
+      if (historyTaskId && this.activeHistoryTaskId === historyTaskId) {
+        this.historyDb.finishTask({
+          id: historyTaskId,
+          status: "failed",
+          durationMs: Math.round((performance.now() - tStart) * 10) / 10,
+          turns: 0,
+          accelHits: { ...this.currentAccelHits },
+          error: msg,
+          dslCommands: sanitizeMacroCommandsFromResults(results),
+          inputTokens: 0,
+          outputTokens: 0,
+          estimatedCostUsd: 0
+        });
+        this.activeHistoryTaskId = null;
+      }
+    } finally {
+      const isActiveOwner = this.activeAbort === abort;
+      if (isActiveOwner) {
+        this.steerController.finishRun();
+        this.activeAbort = null;
+        this.launcherState = "visible";
+      }
+      if (historyTaskId && this.activeHistoryTaskId === historyTaskId) {
+        try {
+          this.historyDb.finishTask({
+            id: historyTaskId,
+            status: abort.signal.aborted || cancelledByConfirm ? "cancelled" : "completed",
+            durationMs: Math.round((performance.now() - tStart) * 10) / 10,
+            turns: 0,
+            accelHits: { ...this.currentAccelHits },
+            summary: this.currentLabel,
+            dslCommands: sanitizeMacroCommandsFromResults(results),
+            inputTokens: 0,
+            outputTokens: 0,
+            estimatedCostUsd: 0
+          });
+        } catch {
+          // Non-blocking history persistence
+        }
+        this.activeHistoryTaskId = null;
+      }
+      this.emitEvent("computer.command.results", {
+        taskId: task.id,
+        historyTaskId,
+        results,
+        accelHits: { ...this.currentAccelHits }
+      });
+      if (isActiveOwner) {
+        this.emitEvent("overlay.state", { ...this.getOverlayState() });
+      }
+    }
+
+    return {
+      ok: !cancelledByConfirm && !abort.signal.aborted,
+      taskId: task.id,
+      historyTaskId: historyTaskId ?? undefined,
+      results,
+      okCount: results.filter((r) => r.ok).length,
+      accelHits: { ...this.currentAccelHits }
     };
   }
 
@@ -969,7 +1975,7 @@ export class DesktopSession extends EventEmitter {
       throw new Error(`Task #${taskId} has no replayable DSL commands`);
     }
     const macro = this.store.saveMacro(payload);
-    this.emitEvent("macros.updated", { macros: this.store.listMacros() });
+    this.emitEvent("macros.updated", { macros: listEnrichedMacros(this.store) });
     return macro;
   }
 
@@ -992,6 +1998,8 @@ export class DesktopSession extends EventEmitter {
     const profilerSource = source === "mcp" ? "mcp" : "instant";
     for (let i = 0; i < macro.commands.length; i++) {
       if (signal.aborted) break;
+      const shouldProceed = await this.steerController.waitIfPaused(signal);
+      if (!shouldProceed || signal.aborted) break;
       const res = await this.executeRawLine(
         macro.commands[i],
         i,
@@ -999,9 +2007,11 @@ export class DesktopSession extends EventEmitter {
         0.2,
         0,
         profilerSource,
-        signal
+        signal,
+        { channelOverride: "macro" }
       );
       results.push(res);
+      if (res.confirmCancelled) break;
     }
     const updatedMacro = this.store.recordMacroRun(macro.id) ?? macro;
     this.store.appendHistory({
@@ -1021,7 +2031,7 @@ export class DesktopSession extends EventEmitter {
       lastRunAt: updatedMacro.lastRunAt,
       okCount: results.filter((r) => r.ok).length
     });
-    this.emitEvent("macros.updated", { macros: this.store.listMacros() });
+    this.emitEvent("macros.updated", { macros: listEnrichedMacros(this.store) });
     return results;
   }
 
@@ -1063,6 +2073,9 @@ export class DesktopSession extends EventEmitter {
     startLineIdx: number;
     signal: AbortSignal;
     showThinkingLabel: boolean;
+    activeZoomCrop?: CropRegion & { zoomFactor?: number; screenWidth?: number; screenHeight?: number };
+    forceCgEvent?: boolean;
+    onUsage?: (usage: PlanUsage) => void;
   }): Promise<{
     providerSpec: string;
     escalated: boolean;
@@ -1072,6 +2085,7 @@ export class DesktopSession extends EventEmitter {
     validParsedCount: number;
     requestedContinue: boolean;
     reachedDone: boolean;
+    cancelledByConfirm: boolean;
     nextLineIdx: number;
     error?: Error;
   }> {
@@ -1094,6 +2108,8 @@ export class DesktopSession extends EventEmitter {
     let firstLineLatencyMs: number | null = null;
     let requestedContinue = false;
     let reachedDone = false;
+    let cancelledByConfirm = false;
+    let turnExplicitConfirmApproved = false;
     let validParsedCount = 0;
     let lineIdx = params.startLineIdx;
     const streamedLines: string[] = [];
@@ -1101,12 +2117,28 @@ export class DesktopSession extends EventEmitter {
     const results: CommandResult[] = [];
 
     const runLine = async (rawLine: string, inferMs: number) => {
+      const shouldProceed = await this.steerController.waitIfPaused(params.signal);
+      if (!shouldProceed || params.signal.aborted) {
+        turnTerminal = true;
+        if (!turnAbort.signal.aborted) {
+          turnAbort.abort(new Error("Paused or aborted"));
+        }
+        return;
+      }
       streamedLines.push(rawLine);
       const parsedCheck = parseOpenDiveLine(rawLine);
+      const parsedKind = parsedCheck.command?.kind;
+      const isPassiveKind =
+        parsedKind === "continue" ||
+        parsedKind === "done" ||
+        parsedKind === "label" ||
+        parsedKind === "speak" ||
+        parsedKind === "sleep" ||
+        parsedKind === "wait" ||
+        parsedKind === "move";
       if (!parsedCheck.ignored && !parsedCheck.error && parsedCheck.command) {
         validParsedCount += 1;
-        const kind = parsedCheck.command.kind;
-        if (kind !== "continue" && kind !== "done" && kind !== "label" && kind !== "speak") {
+        if (parsedKind !== "continue" && parsedKind !== "done" && parsedKind !== "label" && parsedKind !== "speak") {
           actionLines.push(rawLine.trim().replace(/\s+/g, " "));
         }
       }
@@ -1121,6 +2153,7 @@ export class DesktopSession extends EventEmitter {
         turn: params.turn,
         lines: [rawLine]
       });
+      const canUseApprovedConfirm = turnExplicitConfirmApproved && parsedKind !== "confirm" && !isPassiveKind;
       const res = await this.executeRawLine(
         rawLine,
         lineIdx++,
@@ -1128,24 +2161,39 @@ export class DesktopSession extends EventEmitter {
         1.4,
         inferMs,
         params.source === "mcp" ? "mcp" : "model",
-        params.signal
+        params.signal,
+        {
+          ...(canUseApprovedConfirm ? { justApprovedExplicitConfirm: true } : {}),
+          ...(params.activeZoomCrop ? { activeZoomCrop: params.activeZoomCrop } : {}),
+          ...(params.forceCgEvent ? { forceCgEvent: true } : {})
+        }
       );
       results.push(res);
+      if (res.confirmCancelled) {
+        cancelledByConfirm = true;
+        reachedDone = true;
+        turnTerminal = true;
+        turnAbort.abort(new Error("Confirmation cancelled"));
+      } else if (parsedKind === "confirm" && res.ok) {
+        turnExplicitConfirmApproved = true;
+      } else if (parsedKind && !isPassiveKind) {
+        turnExplicitConfirmApproved = false;
+      }
     };
 
     const processRawLines = async (rawLines: string[]): Promise<boolean> => {
       for (const rawLine of rawLines) {
-        if (params.signal.aborted) return true;
+        if (params.signal.aborted || cancelledByConfirm) return true;
         const normalizedLines = normalizeStreamedDslLine(rawLine);
         for (const line of normalizedLines) {
-          if (params.signal.aborted) return true;
+          if (params.signal.aborted || cancelledByConfirm) return true;
           const inferMs: number =
             firstLineLatencyMs === null
               ? Math.round((performance.now() - tInferStart) * 10) / 10
               : 0;
           if (firstLineLatencyMs === null) firstLineLatencyMs = inferMs;
           await runLine(line, inferMs);
-          if (requestedContinue || reachedDone) {
+          if (requestedContinue || reachedDone || cancelledByConfirm) {
             return true;
           }
         }
@@ -1159,11 +2207,18 @@ export class DesktopSession extends EventEmitter {
     let turnTerminal = false;
 
     try {
+      const recentTaskMemories =
+        params.turn === 1 && this.settings.crossSessionMemory !== false
+          ? this.historyDb.getRecentSuccessSummaries(3, this.activeHistoryTaskId ?? undefined)
+          : undefined;
+
       for await (const chunk of provider.streamPlan({
         prompt: params.turnPrompt,
         snapshot: params.turnSnapshot,
         settings: turnSettings,
         history: this.store.getHistoryPage(0, 12).entries,
+        recentTaskMemories,
+        onUsage: params.onUsage,
         signal: turnAbort.signal
       })) {
         if (params.signal.aborted || turnTerminal) break;
@@ -1174,7 +2229,7 @@ export class DesktopSession extends EventEmitter {
         }
       }
 
-      if (!params.signal.aborted && !turnTerminal) {
+      if (!params.signal.aborted && !turnTerminal && !cancelledByConfirm) {
         const rem = splitter.flush();
         if (rem.length > 0 && (await processRawLines(rem))) {
           turnTerminal = true;
@@ -1190,6 +2245,7 @@ export class DesktopSession extends EventEmitter {
         validParsedCount,
         requestedContinue,
         reachedDone,
+        cancelledByConfirm,
         nextLineIdx: lineIdx
       };
     } catch (err) {
@@ -1202,8 +2258,9 @@ export class DesktopSession extends EventEmitter {
         validParsedCount,
         requestedContinue,
         reachedDone,
+        cancelledByConfirm,
         nextLineIdx: lineIdx,
-        error: err instanceof Error ? err : new Error(String(err))
+        error: cancelledByConfirm ? undefined : err instanceof Error ? err : new Error(String(err))
       };
     } finally {
       params.signal.removeEventListener("abort", onParentAbort);
@@ -1223,17 +2280,56 @@ export class DesktopSession extends EventEmitter {
     const abort = new AbortController();
     this.activeAbort = abort;
     this.launcherState = "working";
+    this.activeTaskInstruction = "";
+    this.hasTypedInCurrentTask = false;
+    this.lastTypedText = null;
+    this.textClearedSinceLastType = true;
+    this.lastRightClickAt = undefined;
+    this.pendingRestoreFocusApp = null;
+    this.lastInputFocusPoint = null;
     const results: CommandResult[] = [];
+    this.emitEvent("overlay.state", { ...this.getOverlayState() });
     this.emitEvent("computer.commands", {
       batchId: ++this.commandBatchSeq,
       source,
       lines
     });
     try {
+      let batchExplicitConfirmApproved = false;
       for (let i = 0; i < lines.length; i++) {
         if (abort.signal.aborted) break;
-        const res = await this.executeRawLine(lines[i], i, 1.0, 0.5, 0, source, abort.signal);
+        const parsedCheck = parseOpenDiveLine(lines[i]);
+        const parsedKind = parsedCheck.command?.kind;
+        const isPassiveKind =
+          parsedKind === "continue" ||
+          parsedKind === "done" ||
+          parsedKind === "label" ||
+          parsedKind === "speak" ||
+          parsedKind === "sleep" ||
+          parsedKind === "wait" ||
+          parsedKind === "move";
+        const canUseApprovedConfirm =
+          batchExplicitConfirmApproved && parsedKind !== "confirm" && !isPassiveKind;
+        const res = await this.executeRawLine(
+          lines[i],
+          i,
+          1.0,
+          0.5,
+          0,
+          source,
+          abort.signal,
+          canUseApprovedConfirm ? { justApprovedExplicitConfirm: true } : undefined
+        );
         results.push(res);
+        if (res.confirmCancelled) {
+          this.setLabel(this.isEnglish() ? "Cancelled during confirmation" : "确认已取消");
+          break;
+        }
+        if (parsedKind === "confirm" && res.ok) {
+          batchExplicitConfirmApproved = true;
+        } else if (parsedKind && !isPassiveKind) {
+          batchExplicitConfirmApproved = false;
+        }
       }
     } finally {
       if (this.activeAbort === abort) {
@@ -1250,6 +2346,387 @@ export class DesktopSession extends EventEmitter {
     return results;
   }
 
+  private recordHistoryStep(
+    commandRaw: string,
+    channel: HistoryStepChannel,
+    latencyMs: number,
+    ok: boolean,
+    detail?: string,
+    thumbnailDataUrl?: string | null
+  ): void {
+    if (!this.activeHistoryTaskId || this.settings.incognitoMode) return;
+    try {
+      this.historyDb.recordStep({
+        taskId: this.activeHistoryTaskId,
+        stepIndex: this.activeHistoryStepIdx++,
+        command: commandRaw,
+        channel,
+        latencyMs,
+        ok,
+        detail: detail ?? null,
+        thumbnailDataUrl: sanitizeThumbnailDataUrl(thumbnailDataUrl)
+      });
+    } catch {
+      // Non-blocking history persistence
+    }
+  }
+
+  private async resolveStepThumbnail(snap?: DesktopSnapshot | null): Promise<string | null> {
+    if (!this.activeHistoryTaskId || this.settings.incognitoMode) return null;
+    if (!snap || snap.privacyBlocked) return null;
+    if (snap.thumbnailDataUrl) {
+      const clean = sanitizeThumbnailDataUrl(snap.thumbnailDataUrl);
+      if (clean) return clean;
+    }
+    if (!snap.frameDataUrl) return null;
+    return await downsampleThumbnailDataUrl(snap.frameDataUrl);
+  }
+
+  private async executeBrowserFastPath(
+    actionSpec: BrowserFastPathAction,
+    label: string,
+    taskId: number,
+    observationMs: number,
+    signal: AbortSignal
+  ): Promise<{ result: CommandResult; summaryText: string; data?: Record<string, unknown> }> {
+    const tStart = performance.now();
+    const rawDesc = `browser.${actionSpec.action}${actionSpec.browser ? `:${actionSpec.browser}` : ""}`;
+    this.setLabel(label);
+    const guardrails = this.getAppGuardrails();
+    const frontmostWindow = this.lastSnapshot?.frontmostWindow ?? null;
+    const guardEval = evaluateBrowserBridgeGuardrail({
+      browser: actionSpec.browser,
+      targetUrl: actionSpec.action === "open" ? actionSpec.url : undefined,
+      targetTitle:
+        actionSpec.action === "switch"
+          ? String(actionSpec.queryOrIndex)
+          : actionSpec.action === "close"
+            ? actionSpec.query
+            : undefined,
+      frontmostWindow,
+      privacyShield: this.settings.privacyShield,
+      guardrails
+    });
+
+    const isMutating = actionSpec.action !== "list" && actionSpec.action !== "active";
+    this.emitEvent("computer.safety.started", { command: rawDesc, mode: this.settings.mode });
+
+    if (!guardEval.allowed) {
+      const reason = guardEval.reason ?? "Blocked by Privacy Shield / App Guardrail";
+      this.emitEvent("computer.safety.finished", { command: rawDesc, decision: "block", reason });
+      this.setLabel(reason);
+      const durationMs = Math.round((performance.now() - tStart) * 10) / 10;
+      this.recordHistoryStep(rawDesc, "instant", durationMs, false, reason);
+      return {
+        result: { index: 0, raw: rawDesc, ok: false, skipped: true, reason, durationMs },
+        summaryText: reason
+      };
+    }
+
+    if (this.settings.mode === "guide" && isMutating) {
+      const reason = "Guide mode is read-only — browser tab mutation blocked.";
+      this.emitEvent("computer.safety.finished", { command: rawDesc, decision: "block", reason });
+      this.setLabel(reason);
+      const durationMs = Math.round((performance.now() - tStart) * 10) / 10;
+      this.recordHistoryStep(rawDesc, "instant", durationMs, false, reason);
+      return {
+        result: { index: 0, raw: rawDesc, ok: false, skipped: true, reason, durationMs },
+        summaryText: reason
+      };
+    }
+
+    if (this.settings.mode === "dry-run" && isMutating) {
+      const reason = "Dry-run mode: skipped browser mutation.";
+      this.emitEvent("computer.safety.finished", { command: rawDesc, decision: "dry_run", reason });
+      const durationMs = Math.round((performance.now() - tStart) * 10) / 10;
+      return {
+        result: { index: 0, raw: rawDesc, ok: true, skipped: true, reason, durationMs },
+        summaryText: reason
+      };
+    }
+
+    const policy = resolveApprovalPolicy(this.settings);
+    const needsConfirm =
+      policy !== "full_access" &&
+      (guardEval.decision === "always_confirm" ||
+        (policy === "always_ask" && isMutating) ||
+        actionSpec.action === "close");
+
+    if (needsConfirm) {
+      const reason = guardEval.reason ?? `Confirm browser action: ${rawDesc}`;
+      this.emitEvent("computer.safety.finished", { command: rawDesc, decision: "confirm", reason });
+      const approved = await this.awaitConfirmation(
+        {
+          id: `cfm_${crypto.randomBytes(4).toString("hex")}`,
+          x: this.lastCursor.x,
+          y: this.lastCursor.y,
+          durationMs: 6000,
+          timeoutMs: 6000,
+          startedAt: Date.now(),
+          reason,
+          commandRaw: rawDesc
+        },
+        signal
+      );
+      if (!approved) {
+        const cancelReason = "Action cancelled during confirmation review";
+        const durationMs = Math.round((performance.now() - tStart) * 10) / 10;
+        this.recordHistoryStep(rawDesc, "instant", durationMs, false, cancelReason);
+        return {
+          result: {
+            index: 0,
+            raw: rawDesc,
+            ok: false,
+            skipped: true,
+            confirmCancelled: true,
+            reason: cancelReason,
+            durationMs
+          },
+          summaryText: cancelReason
+        };
+      }
+    } else {
+      this.emitEvent("computer.safety.finished", { command: rawDesc, decision: "allow" });
+    }
+
+    const blockedSet = new Set(guardEval.blockedBrowsers ?? []);
+    const allowedBrowsers = guardEval.allowedBrowsers;
+
+    let ok = false;
+    let summaryText = label;
+    let data: Record<string, unknown> | undefined;
+    let errorReason: string | undefined;
+
+    if (actionSpec.action === "list") {
+      if (!actionSpec.browser && blockedSet.size > 0 && allowedBrowsers && allowedBrowsers.length > 0) {
+        const tabs: BrowserTabInfo[] = [];
+        for (const b of allowedBrowsers) {
+          const r = await listBrowserTabs(b, this.browserBridgeOptions);
+          if (r.ok) tabs.push(...r.tabs);
+        }
+        const safeTabs = tabs.filter(
+          (t) =>
+            evaluateBrowserBridgeGuardrail({
+              browser: t.browser,
+              targetTitle: t.title,
+              targetUrl: t.url,
+              privacyShield: this.settings.privacyShield,
+              guardrails
+            }).allowed
+        );
+        ok = true;
+        data = { tabs: safeTabs };
+        summaryText = `Listed ${safeTabs.length} browser tab(s)`;
+      } else {
+        const r = await listBrowserTabs(actionSpec.browser, this.browserBridgeOptions);
+        ok = r.ok;
+        if (r.ok) {
+          const safeTabs = r.tabs.filter(
+            (t) =>
+              evaluateBrowserBridgeGuardrail({
+                browser: t.browser,
+                targetTitle: t.title,
+                targetUrl: t.url,
+                privacyShield: this.settings.privacyShield,
+                guardrails
+              }).allowed
+          );
+          data = { tabs: safeTabs, browser: r.browser };
+          summaryText = `Listed ${safeTabs.length} browser tab(s)`;
+        } else {
+          errorReason = r.error;
+          summaryText = r.error ?? "Failed to list browser tabs";
+        }
+      }
+    } else if (actionSpec.action === "active") {
+      const targetBrowser =
+        actionSpec.browser ??
+        (blockedSet.size > 0 && allowedBrowsers?.length ? allowedBrowsers[0] : undefined);
+      const r = await getActiveBrowserTab(targetBrowser, this.browserBridgeOptions);
+      if (r.ok && r.tab) {
+        const tabGuard = evaluateBrowserBridgeGuardrail({
+          browser: r.tab.browser,
+          targetTitle: r.tab.title,
+          targetUrl: r.tab.url,
+          privacyShield: this.settings.privacyShield,
+          guardrails
+        });
+        if (!tabGuard.allowed) {
+          ok = false;
+          errorReason = tabGuard.reason ?? "Active tab blocked by guardrail";
+          summaryText = errorReason;
+        } else {
+          ok = true;
+          data = { browser: r.browser, tab: r.tab };
+          summaryText = `${r.tab.title || r.tab.url}`;
+        }
+      } else {
+        ok = false;
+        errorReason = r.error;
+        summaryText = r.error ?? "Failed to get active browser tab";
+      }
+    } else if (actionSpec.action === "switch") {
+      let res = null;
+      if (!actionSpec.browser && blockedSet.size > 0 && allowedBrowsers?.length) {
+        for (const b of allowedBrowsers) {
+          const attempt = await switchBrowserTab(actionSpec.queryOrIndex, b, this.browserBridgeOptions);
+          if (attempt.ok) {
+            res = attempt;
+            break;
+          }
+          res = attempt;
+        }
+      } else {
+        res = await switchBrowserTab(actionSpec.queryOrIndex, actionSpec.browser, this.browserBridgeOptions);
+      }
+      ok = Boolean(res?.ok);
+      if (res?.ok) {
+        data = { browser: res.browser, tab: res.tab };
+        summaryText = `Switched to ${res.tab?.title || actionSpec.queryOrIndex}`;
+      } else {
+        errorReason = res?.error ?? "Failed to switch tab";
+        summaryText = errorReason;
+      }
+    } else if (actionSpec.action === "reload") {
+      const targetBrowser =
+        actionSpec.browser ??
+        (blockedSet.size > 0 && allowedBrowsers?.length ? allowedBrowsers[0] : undefined);
+      const res = await reloadActiveTab(targetBrowser, this.browserBridgeOptions);
+      ok = res.ok;
+      if (res.ok) {
+        data = { browser: res.browser, tab: res.tab };
+        summaryText = `Reloaded ${res.tab?.title || res.browser || "tab"}`;
+      } else {
+        errorReason = res.error ?? "Failed to reload tab";
+        summaryText = errorReason;
+      }
+    } else if (actionSpec.action === "close") {
+      let res = null;
+      if (!actionSpec.browser && blockedSet.size > 0 && allowedBrowsers?.length) {
+        for (const b of allowedBrowsers) {
+          const attempt = await closeMatchingTab(actionSpec.query, b, this.browserBridgeOptions);
+          if (attempt.ok) {
+            res = attempt;
+            break;
+          }
+          res = attempt;
+        }
+      } else {
+        res = await closeMatchingTab(actionSpec.query, actionSpec.browser, this.browserBridgeOptions);
+      }
+      ok = Boolean(res?.ok);
+      if (res?.ok) {
+        data = { browser: res.browser, closed: res.closed };
+        summaryText = `Closed ${res.closed?.title || actionSpec.query}`;
+      } else {
+        errorReason = res?.error ?? "Failed to close tab";
+        summaryText = errorReason;
+      }
+    } else if (actionSpec.action === "open") {
+      const targetBrowser =
+        actionSpec.browser ??
+        (blockedSet.size > 0 && allowedBrowsers?.length ? allowedBrowsers[0] : undefined);
+      const res = await openBrowserUrl(actionSpec.url, targetBrowser, this.browserBridgeOptions);
+      if (res.ok) {
+        ok = true;
+        data = { browser: res.browser, url: res.url, tab: res.tab };
+        summaryText = `Opened ${res.url}`;
+      } else if (res.fallbackRecommended && this.adapter.openUrl) {
+        await this.adapter.openUrl(actionSpec.url);
+        ok = true;
+        data = { url: actionSpec.url };
+        summaryText = `Opened ${actionSpec.url}`;
+      } else {
+        ok = false;
+        errorReason = res.error ?? "Failed to open URL";
+        summaryText = errorReason;
+      }
+    }
+
+    const durationMs = Math.round((performance.now() - tStart) * 10) / 10;
+    if (ok) {
+      this.currentAccelHits.instant += 1;
+      const activeTask = this.store.getActiveTask();
+      if (activeTask && activeTask.id === taskId) {
+        this.store.incrementTaskCommands(activeTask.id);
+      }
+    }
+    this.setLabel(summaryText);
+    this.profiler.createSample({
+      commandId: `cmd_browser_${Date.now().toString(36)}`,
+      commandRaw: rawDesc,
+      observationMs,
+      transportMs: 0.2,
+      inferenceMs: 0,
+      dispatchMs: durationMs,
+      appResponseMs: Math.max(1, Math.round(durationMs * 0.4 * 10) / 10),
+      feedbackMs: 0,
+      mode: this.settings.mode,
+      source: "instant"
+    });
+    this.recordHistoryStep(rawDesc, "instant", durationMs, ok, ok ? summaryText : errorReason);
+    return {
+      result: {
+        index: 0,
+        raw: rawDesc,
+        ok,
+        ...(ok ? {} : { reason: errorReason }),
+        durationMs
+      },
+      summaryText,
+      data
+    };
+  }
+
+  private mapCommandZoomCropCoords(
+    cmd: OpenDiveCommand,
+    region: CropRegion & { zoomFactor?: number; screenWidth?: number; screenHeight?: number }
+  ): OpenDiveCommand {
+    if (!region.zoomFactor || region.zoomFactor <= 1) return cmd;
+    switch (cmd.kind) {
+      case "move": {
+        if (cmd.relativeX || cmd.relativeY) return cmd;
+        if (cmd.somId !== undefined) return cmd;
+        const mapped = mapZoomCropPointToLogical(cmd.x, cmd.y, region);
+        return { ...cmd, x: mapped.x, y: mapped.y };
+      }
+      case "click": {
+        if (cmd.somId !== undefined || cmd.x === undefined || cmd.y === undefined) return cmd;
+        const mapped = mapZoomCropPointToLogical(cmd.x, cmd.y, region);
+        return { ...cmd, x: mapped.x, y: mapped.y };
+      }
+      case "down":
+      case "up": {
+        if (cmd.x === undefined || cmd.y === undefined) return cmd;
+        const mapped = mapZoomCropPointToLogical(cmd.x, cmd.y, region);
+        return { ...cmd, x: mapped.x, y: mapped.y };
+      }
+      case "drag": {
+        const from =
+          cmd.fromSomId === undefined ? mapZoomCropPointToLogical(cmd.from.x, cmd.from.y, region) : cmd.from;
+        const to =
+          cmd.toSomId === undefined ? mapZoomCropPointToLogical(cmd.to.x, cmd.to.y, region) : cmd.to;
+        return { ...cmd, from, to };
+      }
+      case "text": {
+        if (cmd.somId !== undefined || cmd.x === undefined || cmd.y === undefined) return cmd;
+        const mapped = mapZoomCropPointToLogical(cmd.x, cmd.y, region);
+        return { ...cmd, x: mapped.x, y: mapped.y };
+      }
+      case "confirm": {
+        const mapped = mapZoomCropPointToLogical(cmd.x, cmd.y, region);
+        return { ...cmd, x: mapped.x, y: mapped.y };
+      }
+      case "selection": {
+        if (cmd.x === undefined || cmd.y === undefined) return cmd;
+        const mapped = mapZoomCropPointToLogical(cmd.x, cmd.y, region);
+        return { ...cmd, x: mapped.x, y: mapped.y };
+      }
+      default:
+        return cmd;
+    }
+  }
+
   private async executeRawLine(
     rawLine: string,
     index: number,
@@ -1257,41 +2734,117 @@ export class DesktopSession extends EventEmitter {
     transportMs: number,
     inferenceMs: number,
     source: "instant" | "model" | "mcp",
-    signal: AbortSignal
+    signal: AbortSignal,
+    execOptions?: {
+      skipObserve?: boolean;
+      channelOverride?: HistoryStepChannel;
+      justApprovedExplicitConfirm?: boolean;
+      activeZoomCrop?: CropRegion & { zoomFactor?: number; screenWidth?: number; screenHeight?: number };
+      forceCgEvent?: boolean;
+    }
   ): Promise<CommandResult> {
     const tStart = performance.now();
-    const snapshot = await this.observe();
+    const skipObserve = Boolean(execOptions?.skipObserve);
+    const snapshot = skipObserve ? this.getCachedOrSyntheticSnapshot() : await this.observe();
     const parsed = parseOpenDiveLine(rawLine, this.holdState, snapshot.dimensions);
 
     if (parsed.ignored) {
       return { index, raw: rawLine, ok: true, skipped: true, durationMs: 0 };
     }
     if (parsed.error || !parsed.command) {
+      const durationMs = Math.round((performance.now() - tStart) * 10) / 10;
+      const reason = parsed.error ?? "Invalid OpenDive command.";
+      const thumb = await this.resolveStepThumbnail(snapshot);
+      this.recordHistoryStep(rawLine, execOptions?.channelOverride ?? "vision", durationMs, false, reason, thumb);
       return {
         index,
         raw: rawLine,
         ok: false,
-        reason: parsed.error ?? "Invalid OpenDive command.",
-        durationMs: Math.round((performance.now() - tStart) * 10) / 10
+        reason,
+        durationMs
       };
     }
 
     const somResolved = resolveSomCommand(parsed.command, snapshot);
     if (somResolved.error || !somResolved.command) {
+      const durationMs = Math.round((performance.now() - tStart) * 10) / 10;
+      const reason = somResolved.error ?? "Failed to resolve SoM element reference.";
+      const thumb = await this.resolveStepThumbnail(snapshot);
+      this.recordHistoryStep(rawLine, execOptions?.channelOverride ?? "vision", durationMs, false, reason, thumb);
       return {
         index,
         raw: rawLine,
         ok: false,
-        reason: somResolved.error ?? "Failed to resolve SoM element reference.",
-        durationMs: Math.round((performance.now() - tStart) * 10) / 10
+        reason,
+        durationMs
       };
     }
 
-    const cmd = somResolved.command;
+    const activeZoom =
+      execOptions?.activeZoomCrop && execOptions.activeZoomCrop.zoomFactor && execOptions.activeZoomCrop.zoomFactor > 1
+        ? execOptions.activeZoomCrop
+        : snapshot.cropRegion && snapshot.cropRegion.zoomFactor && snapshot.cropRegion.zoomFactor > 1
+          ? snapshot.cropRegion
+          : undefined;
+    const cmd = activeZoom
+      ? this.mapCommandZoomCropCoords(somResolved.command, activeZoom)
+      : somResolved.command;
+    const resolvedElement = somResolved.resolvedElements?.[0];
 
-    // Safety evaluation
+    // Safety evaluation (ALWAYS enforced before any hybrid/AX/vision dispatch)
     this.emitEvent("computer.safety.started", { command: cmd.raw, mode: this.settings.mode });
-    const verdict = evaluateCommandSafety(cmd, this.settings.mode, this.settings, snapshot);
+    let verdict = evaluateCommandSafety(cmd, this.settings.mode, this.settings, snapshot, {
+      taskInstruction: this.activeTaskInstruction,
+      hasTypedInTask: this.hasTypedInCurrentTask,
+      lastRightClickAt: this.lastRightClickAt,
+      lastCursor: this.lastCursor,
+      resolvedElement,
+      justApprovedExplicitConfirm: execOptions?.justApprovedExplicitConfirm
+    });
+
+    const guardrail = evaluateAppGuardrailDetail(
+      {
+        appName: snapshot.frontmostWindow?.app,
+        bundleId: snapshot.frontmostWindow?.bundleId,
+        windowTitle: snapshot.frontmostWindow?.title
+      },
+      this.getAppGuardrails()
+    );
+    const exemptFromGuardrail =
+      cmd.kind === "release" ||
+      cmd.kind === "erase" ||
+      cmd.kind === "label" ||
+      cmd.kind === "speak";
+    if (!exemptFromGuardrail && guardrail.decision === "block") {
+      verdict = {
+        decision: "block",
+        reason: guardrail.reason ?? "Blocked by app guardrail"
+      };
+    } else if (
+      guardrail.decision === "always_confirm" &&
+      verdict.decision === "allow" &&
+      !execOptions?.justApprovedExplicitConfirm &&
+      (cmd.kind === "click" ||
+        cmd.kind === "down" ||
+        cmd.kind === "drag" ||
+        cmd.kind === "text" ||
+        cmd.kind === "press" ||
+        cmd.kind === "keydown" ||
+        cmd.kind === "selection" ||
+        cmd.kind === "open_app" ||
+        cmd.kind === "open_url")
+    ) {
+      verdict = {
+        decision: "confirm",
+        reason: guardrail.reason ?? "App guardrail requires confirmation",
+        confirmMs: 6000,
+        target:
+          cmd.kind === "click" && cmd.x !== undefined && cmd.y !== undefined
+            ? { x: Math.round(cmd.x), y: Math.round(cmd.y) }
+            : snapshot.cursor
+      };
+    }
+
     this.emitEvent("computer.safety.finished", {
       command: cmd.raw,
       decision: verdict.decision,
@@ -1300,13 +2853,16 @@ export class DesktopSession extends EventEmitter {
 
     if (verdict.decision === "block") {
       this.setLabel(verdict.reason ?? "Action blocked by safety gate");
+      const durationMs = Math.round((performance.now() - tStart) * 10) / 10;
+      const thumb = await this.resolveStepThumbnail(snapshot);
+      this.recordHistoryStep(cmd.raw, execOptions?.channelOverride ?? "vision", durationMs, false, verdict.reason, thumb);
       return {
         index,
         raw: rawLine,
         ok: false,
         skipped: true,
         reason: verdict.reason,
-        durationMs: Math.round((performance.now() - tStart) * 10) / 10
+        durationMs
       };
     }
 
@@ -1340,53 +2896,174 @@ export class DesktopSession extends EventEmitter {
     if (verdict.decision === "confirm") {
       const target = verdict.target ?? snapshot.cursor;
       const ms = verdict.confirmMs ?? 5000;
+      const preConfirmApp = snapshot.frontmostWindow?.app ?? snapshot.frontmostWindow?.bundleId ?? null;
       const approved = await this.awaitConfirmation({
         id: `cfm_${crypto.randomBytes(4).toString("hex")}`,
         x: target.x,
         y: target.y,
         durationMs: ms,
+        timeoutMs: ms,
         startedAt: Date.now(),
         reason: verdict.reason ?? "Confirm sensitive action",
         commandRaw: cmd.raw
       }, signal);
 
       if (!approved) {
+        this.pendingRestoreFocusApp = null;
+        this.holdState.heldKeys.clear();
+        this.holdState.heldMouseButtons.clear();
+        await this.adapter.releaseAll().catch(() => {});
+        const durationMs = Math.round((performance.now() - tStart) * 10) / 10;
+        const reason = "Action cancelled during confirmation review";
+        const thumb = await this.resolveStepThumbnail(snapshot);
+        this.recordHistoryStep(cmd.raw, execOptions?.channelOverride ?? "vision", durationMs, false, reason, thumb);
         return {
           index,
           raw: rawLine,
           ok: false,
           skipped: true,
-          reason: "Action cancelled during confirmation review",
-          durationMs: Math.round((performance.now() - tStart) * 10) / 10
+          confirmCancelled: true,
+          reason,
+          durationMs
         };
+      }
+      if (preConfirmApp && !/opendive/i.test(preConfirmApp)) {
+        this.pendingRestoreFocusApp = preConfirmApp;
       }
       // If the command itself was `confirm MILLISECONDS X,Y`, confirmation is now complete
       if (cmd.kind === "confirm") {
+        const durationMs = Math.round((performance.now() - tStart) * 10) / 10;
+        const thumb = await this.resolveStepThumbnail(snapshot);
+        this.recordHistoryStep(cmd.raw, execOptions?.channelOverride ?? "vision", durationMs, true, "approved", thumb);
         return {
           index,
           raw: rawLine,
           ok: true,
-          durationMs: Math.round((performance.now() - tStart) * 10) / 10
+          durationMs
         };
       }
+      await this.sleepInterruptible(35, signal);
+    }
+
+    // Ensure target application still holds foreground focus before dispatching after a confirm prompt
+    if (
+      this.pendingRestoreFocusApp &&
+      (cmd.kind === "press" || cmd.kind === "text" || cmd.kind === "click")
+    ) {
+      const targetApp = this.pendingRestoreFocusApp;
+      this.pendingRestoreFocusApp = null;
+      const currentApp = snapshot.frontmostWindow?.app ?? "";
+      const currentBundle = snapshot.frontmostWindow?.bundleId ?? "";
+      if (
+        !currentApp ||
+        /opendive/i.test(currentApp) ||
+        /opendive/i.test(currentBundle) ||
+        (currentApp.toLowerCase() !== targetApp.toLowerCase() &&
+          currentBundle.toLowerCase() !== targetApp.toLowerCase())
+      ) {
+        await this.adapter.openApp(targetApp).catch(() => {});
+        await this.sleepInterruptible(45, signal);
+      }
+      // In Electron/browser messaging apps, pressing Enter after a confirmation panel click
+      // can miss if WebView DOM focus blurred while the confirmation ring was shown.
+      if (
+        cmd.kind === "press" &&
+        /^(?:cmd\+|command\+|ctrl\+)?(?:enter|return)$/i.test(cmd.chord) &&
+        this.hasTypedInCurrentTask &&
+        this.lastInputFocusPoint &&
+        isElectronOrBrowserWindow(snapshot.frontmostWindow)
+      ) {
+        await this.adapter.click(this.lastInputFocusPoint.x, this.lastInputFocusPoint.y, "left", 1).catch(() => {});
+        await this.sleepInterruptible(30, signal);
+      }
+    }
+
+    // Anti-duplicate text guardrail: if the model re-emits the exact same `text` literal
+    // in the same task without having cleared/selected-all/submitted in between, select-all
+    // before pasting/typing so the phrase is never appended twice.
+    if (
+      cmd.kind === "text" &&
+      !this.textClearedSinceLastType &&
+      this.lastTypedText !== null &&
+      cmd.content === this.lastTypedText
+    ) {
+      await this.adapter.pressKey("cmd+a").catch(() => {});
+      await this.sleepInterruptible(30, signal);
     }
 
     // Dispatch execution (catch OS/adapter errors cleanly so the planner receives real failure feedback)
     const tDispatchStart = performance.now();
+    let dispatchMeta: { channel: HistoryStepChannel; method: string; countForAccel: boolean };
+    let pendingEnterClearCheck = false;
+    const forceCgEvent =
+      Boolean(execOptions?.forceCgEvent) ||
+      Boolean(activeZoom && resolvedElement === undefined);
     try {
-      await this.dispatchCommand(cmd, snapshot, signal);
+      dispatchMeta = await this.dispatchCommand(
+        cmd,
+        snapshot,
+        signal,
+        resolvedElement,
+        forceCgEvent
+      );
+      if (cmd.kind === "text") {
+        this.hasTypedInCurrentTask = true;
+        this.lastTypedText = cmd.content;
+        this.textClearedSinceLastType = Boolean(cmd.submit);
+      } else if (cmd.kind === "click" && cmd.button === "right") {
+        this.lastRightClickAt = Date.now();
+      } else if (cmd.kind === "press" || cmd.kind === "keydown") {
+        const chord = (cmd.kind === "press" ? cmd.chord : cmd.key).trim().toLowerCase();
+        if (
+          /^(?:cmd|command|ctrl)\+a$/.test(chord) ||
+          /^(?:cmd|command|ctrl)\+x$/.test(chord) ||
+          /^(?:(?:cmd|command|ctrl)\+)?(?:backspace|delete)$/.test(chord)
+        ) {
+          this.textClearedSinceLastType = true;
+        } else if (/^(?:(?:cmd|command|ctrl)\+)?(?:enter|return)$/.test(chord)) {
+          if (isMessagingOrMailApp(snapshot.frontmostWindow) && this.lastTypedText !== null) {
+            // Defer clearing until post-action observation confirms the draft is no longer sitting in the composer
+            pendingEnterClearCheck = true;
+          } else {
+            this.textClearedSinceLastType = true;
+          }
+        }
+      } else if (cmd.kind === "selection" && cmd.op === "cut") {
+        this.textClearedSinceLastType = true;
+      }
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
+      const durationMs = Math.round((performance.now() - tStart) * 10) / 10;
       this.setLabel(`Failed: ${reason}`);
+      const thumb = await this.resolveStepThumbnail(snapshot);
+      this.recordHistoryStep(
+        cmd.raw,
+        execOptions?.channelOverride ?? "vision",
+        durationMs,
+        false,
+        reason,
+        thumb
+      );
       return {
         index,
         raw: rawLine,
         ok: false,
         reason,
-        durationMs: Math.round((performance.now() - tStart) * 10) / 10
+        durationMs
       };
     }
     const dispatchMs = Math.round((performance.now() - tDispatchStart) * 10) / 10;
+
+    // Tally acceleration hits & step channel
+    const effectiveChannel: HistoryStepChannel =
+      execOptions?.channelOverride ?? dispatchMeta.channel;
+    if (effectiveChannel === "instant" || effectiveChannel === "macro") {
+      this.currentAccelHits.instant += 1;
+    } else if (effectiveChannel === "ax_direct") {
+      this.currentAccelHits.axDirect += 1;
+    } else if (dispatchMeta.countForAccel) {
+      this.currentAccelHits.visionFallback += 1;
+    }
 
     applyHoldTransition(this.holdState, cmd);
     const activeTask = this.store.getActiveTask();
@@ -1395,13 +3072,27 @@ export class DesktopSession extends EventEmitter {
     }
 
     const tFeedbackStart = performance.now();
-    const afterSnap = await this.observe();
+    const afterSnap = skipObserve ? this.getCachedOrSyntheticSnapshot() : await this.observe();
     const feedbackMs = Math.round((performance.now() - tFeedbackStart) * 10) / 10;
 
-    this.emitEvent("desktop.state", {
-      snapshot: afterSnap,
-      sandboxState: this.adapter.getCustomState?.() ?? null
-    });
+    if (pendingEnterClearCheck && this.lastTypedText !== null) {
+      const typedStillInInput = afterSnap.elements.some(
+        (el) =>
+          INPUT_AX_ROLES.has(el.role.toLowerCase()) &&
+          typeof el.value === "string" &&
+          el.value.includes(this.lastTypedText!)
+      );
+      if (!typedStillInInput) {
+        this.textClearedSinceLastType = true;
+      }
+    }
+
+    if (!skipObserve) {
+      this.emitEvent("desktop.state", {
+        snapshot: afterSnap,
+        sandboxState: this.adapter.getCustomState?.() ?? null
+      });
+    }
     this.emitEvent("overlay.state", { ...this.getOverlayState() });
 
     const sample = this.profiler.createSample({
@@ -1417,6 +3108,16 @@ export class DesktopSession extends EventEmitter {
       source
     });
 
+    const stepThumb = await this.resolveStepThumbnail(afterSnap);
+    this.recordHistoryStep(
+      cmd.raw,
+      effectiveChannel,
+      sample.totalMs,
+      true,
+      dispatchMeta.method,
+      stepThumb
+    );
+
     return {
       index,
       raw: rawLine,
@@ -1426,11 +3127,7 @@ export class DesktopSession extends EventEmitter {
   }
 
   private awaitConfirmation(prompt: ConfirmPrompt, signal: AbortSignal): Promise<boolean> {
-    this.pendingConfirm = prompt;
-    this.setLabel(
-      this.isEnglish() ? `Review required: ${prompt.reason}` : `安全确认：${prompt.reason}`
-    );
-    this.emitEvent("overlay.state", { ...this.getOverlayState() });
+    this.pendingConfirm = { ...prompt, timeoutMs: prompt.timeoutMs ?? prompt.durationMs };
 
     return new Promise<boolean>((resolve) => {
       this.pendingConfirmResolver = resolve;
@@ -1443,6 +3140,22 @@ export class DesktopSession extends EventEmitter {
         // Auto-cancel on timeout for safety (fail-closed)
         this.resolveConfirm(false, "timeout");
       }, prompt.durationMs);
+
+      this.setLabel(
+        this.isEnglish() ? `Review required: ${prompt.reason}` : `安全确认：${prompt.reason}`,
+        { x: prompt.x, y: prompt.y }
+      );
+      this.emitEvent("confirm", {
+        id: prompt.id,
+        x: prompt.x,
+        y: prompt.y,
+        timeoutMs: prompt.timeoutMs ?? prompt.durationMs,
+        durationMs: prompt.durationMs,
+        startedAt: prompt.startedAt,
+        reason: prompt.reason,
+        commandRaw: prompt.commandRaw
+      });
+      this.emitEvent("overlay.state", { ...this.getOverlayState() });
     });
   }
 
@@ -1478,83 +3191,141 @@ export class DesktopSession extends EventEmitter {
   private async dispatchCommand(
     cmd: OpenDiveCommand,
     snapshot: DesktopSnapshot,
-    signal: AbortSignal
-  ): Promise<void> {
+    signal: AbortSignal,
+    resolvedElement?: AxElement,
+    forceCgEvent?: boolean
+  ): Promise<{ channel: HistoryStepChannel; method: string; countForAccel: boolean }> {
     switch (cmd.kind) {
       case "move": {
         const tx = cmd.relativeX ? snapshot.cursor.x + cmd.x : cmd.x;
         const ty = cmd.relativeY ? snapshot.cursor.y + cmd.y : cmd.y;
         const dist = Math.hypot(tx - snapshot.cursor.x, ty - snapshot.cursor.y);
         this.inputGuard.recordSyntheticMove(tx, ty);
+        this.lastCursor = { x: Math.round(tx), y: Math.round(ty) };
+        this.emitEvent("computer.label.updated", {
+          label: this.currentLabel,
+          cursor: { ...this.lastCursor }
+        });
         await this.adapter.move(tx, ty);
         await this.sleepInterruptible(this.getCursorPacingMs(dist, cmd.speed), signal);
-        break;
+        return { channel: "vision", method: "move", countForAccel: true };
       }
       case "click": {
         const tx = cmd.x ?? snapshot.cursor.x;
         const ty = cmd.y ?? snapshot.cursor.y;
         this.inputGuard.recordSyntheticMove(tx, ty);
-        await this.adapter.click(tx, ty, cmd.button, cmd.count);
+        this.lastCursor = { x: Math.round(tx), y: Math.round(ty) };
+        this.emitEvent("computer.label.updated", {
+          label: this.currentLabel,
+          cursor: { ...this.lastCursor }
+        });
+        const res = await this.hybridExecutor.dispatchClick(
+          this.adapter,
+          cmd,
+          snapshot,
+          resolvedElement,
+          forceCgEvent ? { forceCgEvent: true } : undefined
+        );
+        const clickedEl = resolvedElement ?? findSmallestAxElementAtPoint(snapshot.elements, tx, ty);
+        if (clickedEl && INPUT_AX_ROLES.has(clickedEl.role.toLowerCase())) {
+          this.lastInputFocusPoint = resolvedElement
+            ? getElementCenter(resolvedElement)
+            : { x: Math.round(tx), y: Math.round(ty) };
+        }
         await this.sleepInterruptible(this.settings.clickQuietPeriodMs, signal);
-        break;
+        return { channel: res.channel, method: res.method, countForAccel: true };
       }
       case "down": {
         const tx = cmd.x ?? snapshot.cursor.x;
         const ty = cmd.y ?? snapshot.cursor.y;
         this.inputGuard.recordSyntheticMove(tx, ty);
+        this.lastCursor = { x: Math.round(tx), y: Math.round(ty) };
+        this.emitEvent("computer.label.updated", {
+          label: this.currentLabel,
+          cursor: { ...this.lastCursor }
+        });
         await this.adapter.mouseDown(tx, ty, cmd.button);
-        break;
+        return { channel: "vision", method: "mouse-down", countForAccel: true };
       }
       case "up": {
         const tx = cmd.x ?? snapshot.cursor.x;
         const ty = cmd.y ?? snapshot.cursor.y;
         this.inputGuard.recordSyntheticMove(tx, ty);
+        this.lastCursor = { x: Math.round(tx), y: Math.round(ty) };
+        this.emitEvent("computer.label.updated", {
+          label: this.currentLabel,
+          cursor: { ...this.lastCursor }
+        });
         await this.adapter.mouseUp(tx, ty, cmd.button);
-        break;
+        return { channel: "vision", method: "mouse-up", countForAccel: true };
       }
       case "drag": {
         this.inputGuard.recordSyntheticMove(cmd.to.x, cmd.to.y);
+        this.lastCursor = { x: Math.round(cmd.to.x), y: Math.round(cmd.to.y) };
+        this.emitEvent("computer.label.updated", {
+          label: this.currentLabel,
+          cursor: { ...this.lastCursor }
+        });
         await this.adapter.drag(cmd.from, cmd.to);
         await this.sleepInterruptible(80, signal);
-        break;
+        return { channel: "vision", method: "drag", countForAccel: true };
       }
       case "scroll": {
         await this.adapter.scroll(cmd.dy, cmd.dx);
-        break;
+        return { channel: "vision", method: "scroll", countForAccel: true };
       }
       case "text": {
-        await this.adapter.typeText(cmd.content, this.settings.textEventDelayMs);
-        break;
+        const res = await this.hybridExecutor.dispatchText(
+          this.adapter,
+          cmd,
+          snapshot,
+          this.settings.textEventDelayMs,
+          resolvedElement,
+          forceCgEvent ? { forceCgEvent: true } : undefined
+        );
+        if (resolvedElement && INPUT_AX_ROLES.has(resolvedElement.role.toLowerCase())) {
+          this.lastInputFocusPoint = getElementCenter(resolvedElement);
+        } else {
+          const hoveredEl = findSmallestAxElementAtPoint(
+            snapshot.elements,
+            this.lastCursor.x,
+            this.lastCursor.y
+          );
+          if (hoveredEl && INPUT_AX_ROLES.has(hoveredEl.role.toLowerCase())) {
+            this.lastInputFocusPoint = getElementCenter(hoveredEl);
+          }
+        }
+        return { channel: res.channel, method: res.method, countForAccel: true };
       }
       case "press": {
         await this.adapter.pressKey(cmd.chord);
-        break;
+        return { channel: "vision", method: "press", countForAccel: true };
       }
       case "keydown": {
         await this.adapter.keyDown(cmd.key);
-        break;
+        return { channel: "vision", method: "keydown", countForAccel: false };
       }
       case "keyup": {
         await this.adapter.keyUp(cmd.key);
-        break;
+        return { channel: "vision", method: "keyup", countForAccel: false };
       }
       case "release": {
         await this.adapter.releaseAll();
-        break;
+        return { channel: "vision", method: "release", countForAccel: false };
       }
       case "sleep": {
         await this.sleepInterruptible(Math.min(cmd.ms, 5000), signal);
-        break;
+        return { channel: "vision", method: "sleep", countForAccel: false };
       }
       case "wait": {
         const elapsedSec = (Date.now() - this.sessionStartMs) / 1000;
         const waitMs = Math.max(0, Math.min(3000, (cmd.timestampSec - elapsedSec) * 1000));
         await this.sleepInterruptible(waitMs, signal);
-        break;
+        return { channel: "vision", method: "wait", countForAccel: false };
       }
       case "confirm_cancel": {
         this.resolveConfirm(false, "model_cancel");
-        break;
+        return { channel: "vision", method: "confirm_cancel", countForAccel: false };
       }
       case "pen": {
         this.strokes.push({
@@ -1567,7 +3338,7 @@ export class DesktopSession extends EventEmitter {
           createdAt: Date.now(),
           canvasId: "desktop"
         });
-        break;
+        return { channel: "vision", method: "pen", countForAccel: false };
       }
       case "bg_move": {
         if (this.holdState.bgMarkerDown && this.holdState.bgMarkerPos) {
@@ -1576,7 +3347,7 @@ export class DesktopSession extends EventEmitter {
             last.points.push({ x: cmd.x, y: cmd.y });
           }
         }
-        break;
+        return { channel: "vision", method: "bg_move", countForAccel: false };
       }
       case "bg_down": {
         const startPt = this.holdState.bgMarkerPos ?? snapshot.cursor;
@@ -1590,15 +3361,15 @@ export class DesktopSession extends EventEmitter {
           createdAt: Date.now(),
           canvasId: "desktop"
         });
-        break;
+        return { channel: "vision", method: "bg_down", countForAccel: false };
       }
       case "bg_up": {
-        break;
+        return { channel: "vision", method: "bg_up", countForAccel: false };
       }
       case "bg_toggle": {
         this.bgHighlightEnabled = cmd.on;
         if (cmd.color) this.bgHighlightColor = cmd.color;
-        break;
+        return { channel: "vision", method: "bg_toggle", countForAccel: false };
       }
       case "text_annotation": {
         this.annotations.push({
@@ -1611,7 +3382,7 @@ export class DesktopSession extends EventEmitter {
           createdAt: Date.now(),
           canvasId: "desktop"
         });
-        break;
+        return { channel: "vision", method: "text_annotation", countForAccel: false };
       }
       case "erase": {
         if (cmd.target === "all") {
@@ -1619,7 +3390,7 @@ export class DesktopSession extends EventEmitter {
         } else {
           this.dismissAnnotation(cmd.target);
         }
-        break;
+        return { channel: "vision", method: "erase", countForAccel: false };
       }
       case "selection": {
         if (cmd.op === "copy") await this.adapter.pressKey("cmd+c");
@@ -1630,38 +3401,52 @@ export class DesktopSession extends EventEmitter {
           }
           await this.adapter.pressKey("cmd+v");
         }
-        break;
+        return { channel: "vision", method: `selection_${cmd.op}`, countForAccel: true };
       }
       case "label": {
         this.setLabel(cmd.text);
-        break;
+        return { channel: "vision", method: "label", countForAccel: false };
       }
       case "speak": {
         this.setLabel(cmd.text);
         this.emitEvent("tool.result.submit", { kind: "speech_reply", text: cmd.text });
-        break;
+        return { channel: "vision", method: "speak", countForAccel: false };
       }
       case "open_app": {
         await this.adapter.openApp(cmd.app);
-        break;
+        return { channel: "vision", method: "open_app", countForAccel: true };
+      }
+      case "open_url": {
+        if (this.adapter.openUrl) {
+          await this.adapter.openUrl(cmd.url);
+        } else {
+          await this.adapter.openApp(cmd.url);
+        }
+        return { channel: "instant", method: "open_url", countForAccel: false };
       }
       case "note_write": {
         this.store.writeNote(cmd.path, cmd.content);
-        break;
+        return { channel: "vision", method: "note_write", countForAccel: false };
       }
       case "continue": {
         if (cmd.reason) this.setLabel(cmd.reason);
-        break;
+        return { channel: "vision", method: "continue", countForAccel: false };
       }
       case "done": {
         if (cmd.summary) this.setLabel(cmd.summary);
-        break;
+        return { channel: "vision", method: "done", countForAccel: false };
       }
       case "confirm": {
-        break;
+        return { channel: "vision", method: "confirm", countForAccel: false };
       }
     }
   }
+}
+
+function shouldInjectClipboardForPrompt(prompt: string): boolean {
+  return /剪贴板|剪切板|刚复制|复制的|粘贴|clipboard|copied|paste|报错|错误日志|stack\s*trace|error\s*log/i.test(
+    prompt
+  );
 }
 
 function computeSnapshotFingerprint(snap: DesktopSnapshot): string {
@@ -1684,7 +3469,18 @@ function computeSnapshotFingerprint(snap: DesktopSnapshot): string {
   return hash.digest("hex");
 }
 
+function normalizeLoopCommand(rawLine: string): string {
+  const trimmed = rawLine.trim();
+  const clickCoordMatch = trimmed.match(/^(click(?:\s+(?:left|right|double|triple))?)\s+(-?\d+)\s*,\s*(-?\d+)$/i);
+  if (clickCoordMatch) {
+    const bx = Math.round(Number(clickCoordMatch[2]) / 120) * 120;
+    const by = Math.round(Number(clickCoordMatch[3]) / 36) * 36;
+    return `${clickCoordMatch[1].toLowerCase()} ~${bx},${by}`;
+  }
+  return trimmed;
+}
+
 function computeActionSignature(actionLines: string[]): string {
   if (actionLines.length === 0) return "__noop__";
-  return actionLines.join(" | ");
+  return actionLines.map(normalizeLoopCommand).join(" | ");
 }

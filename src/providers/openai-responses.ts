@@ -14,6 +14,7 @@ import {
   buildOpenDiveSystemPrompt,
   resolveReasoningEffort,
   type PlanRequest,
+  type PlanUsage,
   type PlannerProvider
 } from "./types.js";
 
@@ -84,14 +85,16 @@ export class OpenAITerraProvider implements PlannerProvider {
       baseUrl: this.cfg.baseUrl,
       apiKey: this.cfg.apiKey,
       model: this.cfg.model,
-      maxTokens: 1024,
-      imageDetail: req.settings.modelSpeed === "Fastest" ? "low" : "high",
+      maxTokens: req.maxTokens ?? 1024,
+      imageDetail: req.snapshot.cropRegion || req.settings.modelSpeed !== "Fastest" ? "high" : "auto",
       req
     });
   }
 
   private async *streamViaResponsesApi(req: PlanRequest): AsyncIterable<string> {
-    const systemPrompt = buildOpenDiveSystemPrompt(req);
+    const systemPrompt = req.systemPromptOverride?.trim()
+      ? req.systemPromptOverride
+      : buildOpenDiveSystemPrompt(req);
     const contentParts: Array<Record<string, unknown>> = [
       { type: "input_text", text: req.prompt }
     ];
@@ -100,7 +103,7 @@ export class OpenAITerraProvider implements PlannerProvider {
       contentParts.push({
         type: "input_image",
         image_url: req.snapshot.frameDataUrl,
-        detail: req.settings.modelSpeed === "Fastest" ? "low" : "high"
+        detail: req.snapshot.cropRegion || req.settings.modelSpeed !== "Fastest" ? "high" : "auto"
       });
     }
 
@@ -116,7 +119,7 @@ export class OpenAITerraProvider implements PlannerProvider {
         model: this.cfg.model,
         stream: true,
         instructions: systemPrompt,
-        max_output_tokens: 1024,
+        max_output_tokens: req.maxTokens ?? 1024,
         input: [
           {
             role: "user",
@@ -162,12 +165,13 @@ export class OpenAITerraProvider implements PlannerProvider {
       throw new Error("OpenAI Responses API failed to open stream.");
     }
 
-    yield* parseResponsesSseStream(res.body);
+    yield* parseResponsesSseStream(res.body, req.onUsage);
   }
 }
 
 export async function* parseResponsesSseStream(
-  body: ReadableStream<Uint8Array>
+  body: ReadableStream<Uint8Array>,
+  onUsage?: (usage: PlanUsage) => void
 ): AsyncIterable<string> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -191,9 +195,32 @@ export async function* parseResponsesSseStream(
           delta?: string;
           text?: string;
           error?: { message?: string };
+          usage?: {
+            input_tokens?: number;
+            output_tokens?: number;
+            prompt_tokens?: number;
+            completion_tokens?: number;
+          };
+          response?: {
+            usage?: {
+              input_tokens?: number;
+              output_tokens?: number;
+              prompt_tokens?: number;
+              completion_tokens?: number;
+            };
+          };
         };
         if (ev.type === "response.output_text.delta" && typeof ev.delta === "string") {
           yield ev.delta;
+        } else if (ev.type === "response.completed" || ev.type === "response.done") {
+          const usage = ev.response?.usage ?? ev.usage;
+          if (usage && onUsage) {
+            const inputTokens = Number(usage.input_tokens ?? usage.prompt_tokens ?? 0);
+            const outputTokens = Number(usage.output_tokens ?? usage.completion_tokens ?? 0);
+            if (inputTokens > 0 || outputTokens > 0) {
+              onUsage({ inputTokens, outputTokens });
+            }
+          }
         } else if (ev.type === "error" && ev.error?.message) {
           throw new Error(`OpenAI Realtime/Responses error: ${ev.error.message}`);
         }

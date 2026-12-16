@@ -262,7 +262,7 @@ rl.on("line", (line) => {
       settings: { provider: "test:dup", modelSpeed: "Fastest", maxTurns: 2, clickQuietPeriodMs: 0 }
     });
 
-    const out = await session.submitPrompt("打开飞书", "text");
+    const out = await session.submitPrompt("在飞书中点击操作按钮", "text");
     expect(calls).toBe(2);
     // Turn 1 should execute click(526,1072) ONCE, Turn 2 should execute click(600,700) ONCE (not twice!)
     expect(clicked).toEqual([
@@ -295,5 +295,40 @@ rl.on("line", (line) => {
     expect(
       resolveMacBridgePath(undefined, { SKYDIVE_APP_BUNDLE: customBundle }, cwd, (p) => existing.has(p))
     ).toBe(customHelper);
+  });
+
+  it("isolates CGEvent modifier flags in OpenDiveBridge.swift so Cmd never leaks into text/click", () => {
+    const swiftPath = path.resolve(process.cwd(), "native/macos/OpenDiveBridge.swift");
+    const swift = fs.readFileSync(swiftPath, "utf8");
+
+    expect(swift).toContain("CGEventSource(stateID: .privateState)");
+
+    const postTextBlock = swift.slice(
+      swift.indexOf("func postTextReliably("),
+      swift.indexOf("func postChord(")
+    );
+    expect(postTextBlock).toContain("makeIsolatedInputSource()");
+    expect(postTextBlock).toContain("down.flags = []");
+    expect(postTextBlock).toContain("up.flags = []");
+    expect(postTextBlock).not.toContain("keyboardEventSource: nil");
+
+    const postChordBlock = swift.slice(
+      swift.indexOf("func postChord("),
+      swift.indexOf("func performMove(")
+    );
+    expect(postChordBlock).toContain("makeIsolatedInputSource()");
+    expect(postChordBlock).toContain("modDown.type = .flagsChanged");
+    expect(postChordBlock).toContain("modUp.type = .flagsChanged");
+    expect(postChordBlock).toContain("modifierKeys.reversed()");
+
+    const performClickBlock = swift.slice(
+      swift.indexOf("func performClick("),
+      swift.indexOf("func performDrag(")
+    );
+    expect(performClickBlock).toContain("makeIsolatedInputSource()");
+    expect(performClickBlock).toContain("moved.flags = []");
+    expect(performClickBlock).toContain("d.flags = []");
+    expect(performClickBlock).toContain("u.flags = []");
+    expect(performClickBlock).not.toContain("mouseEventSource: nil");
   });
 });

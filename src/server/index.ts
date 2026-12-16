@@ -10,6 +10,8 @@ import { SandboxDesktopAdapter } from "../adapters/sandbox.js";
 import type { DesktopAdapter } from "../adapters/types.js";
 import { WindowsDesktopAdapter } from "../adapters/windows.js";
 import { DesktopSession } from "../core/session.js";
+import { suggestPrompts } from "../core/prompt-suggest.js";
+import { HistoryDatabase } from "../core/history-db.js";
 import { OpenDiveMemoryStore } from "../core/store.js";
 import type { PlatformName, OpenDiveEnvelope, OpenDiveSettings } from "../core/types.js";
 import {
@@ -22,7 +24,20 @@ import {
   type ProviderCatalog
 } from "../providers/index.js";
 import { OpenAIRealtimeVoiceBridge } from "../providers/openai-realtime-voice.js";
-import { handleMacrosRoute } from "./macros-routes.js";
+import { handleGuardrailsRequest, handleHistoryRoute } from "./history-routes.js";
+import {
+  handleInteractionRequest,
+  MAX_INTERACTION_BODY_BYTES,
+  PayloadTooLargeError,
+  readLimitedJsonBody
+} from "./interaction-routes.js";
+import {
+  handleBrowserBridgeRequest,
+  handleMacrosRoute,
+  listEnrichedMacros,
+  stopSessionMacroScheduler,
+  syncSessionScheduler
+} from "./macros-routes.js";
 import { buildSettingsSections, OpenDiveSettingsSocketServer } from "./settings-sock.js";
 import { PermissionsManager } from "./permissions.js";
 
@@ -33,6 +48,7 @@ export interface ServerOptions {
   provider?: string;
   staticDir?: string;
   persistPath?: string | null;
+  historyDbPath?: string | null;
   enableSettingsSocket?: boolean;
 }
 
@@ -45,6 +61,51 @@ export interface RunningOpenDiveServer {
   settingsSocketPath?: string;
   settingsAuthToken?: string;
   close(): Promise<void>;
+}
+
+export const MAX_JSON_BODY_BYTES = MAX_INTERACTION_BODY_BYTES;
+export { PayloadTooLargeError };
+
+function extractHostHostname(hostHeader?: string): string | null {
+  if (!hostHeader) return null;
+  const trimmed = hostHeader.trim().toLowerCase();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("[")) {
+    const endIdx = trimmed.indexOf("]");
+    if (endIdx === -1) return null;
+    return trimmed.slice(0, endIdx + 1);
+  }
+  const colonIdx = trimmed.lastIndexOf(":");
+  if (colonIdx !== -1 && trimmed.indexOf(":") === colonIdx) {
+    return trimmed.slice(0, colonIdx);
+  }
+  return trimmed;
+}
+
+export function isLoopbackHostHeader(hostHeader?: string): boolean {
+  const hostname = extractHostHostname(hostHeader);
+  return (
+    hostname === "127.0.0.1" ||
+    hostname === "localhost" ||
+    hostname === "[::1]" ||
+    hostname === "::1"
+  );
+}
+
+export function isAllowedLocalOrigin(originHeader: string | undefined, expectedPort: number): boolean {
+  if (!originHeader) return true;
+  let parsed: URL;
+  try {
+    parsed = new URL(originHeader);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:") return false;
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host === "::1";
+  if (!isLoopback) return false;
+  const originPort = parsed.port ? Number(parsed.port) : 80;
+  return originPort === expectedPort;
 }
 
 export function createAdapterForPlatform(platform: PlatformName): DesktopAdapter {
@@ -75,10 +136,15 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
   const host = options.host ?? "127.0.0.1";
   const adapter = createAdapterForPlatform(options.platform ?? "sandbox");
   const store = new OpenDiveMemoryStore(options.persistPath ?? null);
+  const historyDb = new HistoryDatabase({
+    dbPath: options.historyDbPath,
+    persistPath: options.persistPath ?? null
+  });
   const session = new DesktopSession({
     adapter,
     providerResolver: (spec, settings) => resolveProvider(spec, process.env, settings),
     store,
+    historyDb,
     settings: options.provider ? { provider: options.provider } : undefined
   });
   const permissionsManager = new PermissionsManager({ platform: adapter.platform });
@@ -105,6 +171,7 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
   };
 
   session.on("protocol", broadcast);
+  syncSessionScheduler(session);
 
   // Warm up provider discovery cache asynchronously without blocking server startup
   void discoverProviderCatalog({ settings: session.getSettings() }).catch(() => {});
@@ -128,42 +195,57 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
     }
   };
 
+  let actualPort = options.port;
+
   const readJsonBody = (req: http.IncomingMessage): Promise<Record<string, unknown>> =>
-    new Promise((resolve, reject) => {
-      let buf = "";
-      req.on("data", (chunk) => (buf += chunk));
-      req.on("end", () => {
-        try {
-          resolve(buf ? (JSON.parse(buf) as Record<string, unknown>) : {});
-        } catch (err) {
-          reject(err);
-        }
-      });
-      req.on("error", reject);
-    });
+    readLimitedJsonBody(req, MAX_JSON_BODY_BYTES);
 
   const sendJson = (res: http.ServerResponse, status: number, data: unknown) => {
     res.writeHead(status, {
-      "Content-Type": "application/json; charset=utf-8",
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type"
+      "Content-Type": "application/json; charset=utf-8"
     });
     res.end(JSON.stringify(data));
   };
 
   const server = http.createServer(async (req, res) => {
+    if (!isLoopbackHostHeader(req.headers.host)) {
+      sendJson(res, 403, { error: "Forbidden: non-loopback Host header" });
+      return;
+    }
+    const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+    if (!isAllowedLocalOrigin(originHeader, actualPort)) {
+      sendJson(res, 403, { error: "Forbidden: cross-origin request rejected" });
+      return;
+    }
+
     if (req.method === "OPTIONS") {
-      res.writeHead(204, {
-        "Access-Control-Allow-Origin": "*",
+      const optHeaders: Record<string, string> = {
         "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS",
         "Access-Control-Allow-Headers": "Content-Type"
-      });
+      };
+      if (originHeader) {
+        optHeaders["Access-Control-Allow-Origin"] = originHeader;
+        optHeaders["Vary"] = "Origin";
+      }
+      res.writeHead(204, optHeaders);
       res.end();
       return;
     }
 
-    const urlObj = new URL(req.url ?? "/", `http://${host}:${options.port}`);
+    const rawUrlPath = (req.url ?? "/").split("?")[0] ?? "/";
+    let decodedRawPath = rawUrlPath;
+    try {
+      decodedRawPath = decodeURIComponent(rawUrlPath);
+    } catch {
+      sendJson(res, 400, { error: "Bad request path" });
+      return;
+    }
+    if (/(?:^|\/)\.\.(?:\/|$)/.test(rawUrlPath) || /(?:^|\/)\.\.(?:\/|$)/.test(decodedRawPath)) {
+      sendJson(res, 403, { error: "Forbidden: path traversal rejected" });
+      return;
+    }
+
+    const urlObj = new URL(req.url ?? "/", `http://${host}:${actualPort}`);
     const pathname = urlObj.pathname;
 
     try {
@@ -207,7 +289,7 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
           sandboxState: adapter.getCustomState?.() ?? null,
           tasks: store.listTasks(),
           notes: store.listNotes(),
-          macros: store.listMacros(),
+          macros: listEnrichedMacros(store),
           history: store.getHistoryPage(0, 40).entries,
           telemetry: session.getProfiler().getSummary(),
           providers: catalog.models,
@@ -230,8 +312,23 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
         const body = await readJsonBody(req);
         const prompt = String(body.prompt ?? "");
         const source = body.source === "voice" ? "voice" : "text";
-        const result = await session.submitPrompt(prompt, source);
+        const includeClipboard =
+          typeof body.includeClipboard === "boolean" ? body.includeClipboard : undefined;
+        const result = await session.submitPrompt(prompt, source, { includeClipboard });
         sendJson(res, 200, result);
+        return;
+      }
+
+      if (pathname === "/api/session/stop" && req.method === "POST") {
+        const body = await readJsonBody(req).catch((): Record<string, unknown> => ({}));
+        const scope =
+          typeof body.scope === "string" && body.scope.trim() ? body.scope.trim() : "api_stop";
+        const reason =
+          typeof body.reason === "string" && body.reason.trim()
+            ? body.reason.trim()
+            : "Stopped via API";
+        await session.emergencyStop(scope, reason);
+        sendJson(res, 200, { ok: true, overlay: session.getOverlayState() });
         return;
       }
 
@@ -319,16 +416,66 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
         return;
       }
 
+      if (pathname === "/api/suggest" && req.method === "GET") {
+        const q = urlObj.searchParams.get("q") ?? "";
+        const langParam = urlObj.searchParams.get("lang");
+        const lang =
+          langParam === "en-US" || langParam === "zh-CN"
+            ? langParam
+            : session.getSettings().language;
+        const lastWin = session.getLastSnapshot()?.frontmostWindow ?? null;
+        const app = urlObj.searchParams.get("app") ?? lastWin?.app ?? undefined;
+        const title = urlObj.searchParams.get("title") ?? lastWin?.title ?? undefined;
+        const result = suggestPrompts({
+          q,
+          lang,
+          app,
+          title,
+          historyTasks: session.getHistoryDb().listTasks({ limit: 120 }).tasks,
+          macros: listEnrichedMacros(store)
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
       if (await handleMacrosRoute(req, res, pathname, session, readJsonBody, sendJson)) {
+        return;
+      }
+
+      if (await handleBrowserBridgeRequest(req, res, urlObj, readJsonBody, sendJson, undefined, session)) {
+        return;
+      }
+
+      if (await handleGuardrailsRequest(req, res, urlObj, session, readJsonBody, sendJson)) {
+        return;
+      }
+
+      if (await handleHistoryRoute(req, res, urlObj, session, readJsonBody, sendJson)) {
+        return;
+      }
+
+      if (await handleInteractionRequest(req, res, { urlObj, session, readJsonBody, sendJson })) {
         return;
       }
 
       // Static frontend serving when `--static dist` is provided
       if (options.staticDir) {
         const root = path.resolve(options.staticDir);
-        const targetRel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+        let decodedPath = pathname;
+        try {
+          decodedPath = decodeURIComponent(pathname);
+        } catch {
+          sendJson(res, 400, { error: "Bad request path" });
+          return;
+        }
+        const targetRel = decodedPath === "/" ? "index.html" : decodedPath.replace(/^\/+/, "");
         let targetPath = path.resolve(root, targetRel);
-        if (!targetPath.startsWith(root) || !fs.existsSync(targetPath) || fs.statSync(targetPath).isDirectory()) {
+        const insideRoot = targetPath === root || targetPath.startsWith(root + path.sep);
+        if (!insideRoot) {
+          sendJson(res, 403, { error: "Forbidden" });
+          return;
+        }
+        if (!fs.existsSync(targetPath) || fs.statSync(targetPath).isDirectory()) {
           targetPath = path.join(root, "index.html");
         }
         if (fs.existsSync(targetPath)) {
@@ -341,6 +488,15 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
 
       sendJson(res, 404, { error: "Not found" });
     } catch (err) {
+      if (err instanceof PayloadTooLargeError || (err as { statusCode?: number })?.statusCode === 413) {
+        res.setHeader("Connection", "close");
+        sendJson(res, 413, { error: "Payload Too Large" });
+        return;
+      }
+      if (err instanceof SyntaxError) {
+        sendJson(res, 400, { error: "Invalid JSON request body" });
+        return;
+      }
       sendJson(res, 500, {
         error: sanitizeStatusText(err instanceof Error ? err.message : String(err))
       });
@@ -349,7 +505,13 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
 
   const wss = new WebSocketServer({ noServer: true });
   server.on("upgrade", (req, socket, head) => {
-    const reqUrl = new URL(req.url ?? "/", `http://${host}:${options.port}`);
+    const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+    if (!isLoopbackHostHeader(req.headers.host) || !isAllowedLocalOrigin(originHeader, actualPort)) {
+      socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    const reqUrl = new URL(req.url ?? "/", `http://${host}:${actualPort}`);
     if (reqUrl.pathname !== "/realtime/od" && reqUrl.pathname !== "/realtime/sd") {
       socket.destroy();
       return;
@@ -414,7 +576,7 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
           sandboxState: adapter.getCustomState?.() ?? null,
           tasks: store.listTasks(),
           notes: store.listNotes(),
-          macros: store.listMacros(),
+          macros: listEnrichedMacros(store),
           telemetry: session.getProfiler().getSummary(),
           providers: catalog.models,
           providerCatalog: catalog
@@ -443,28 +605,50 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
           case "input.text.append": {
             const text = String(data.text ?? "");
             const source = data.source === "voice" ? "voice" : "text";
-            void session.submitPrompt(text, source).then(async () => {
-              const s = await session.observe();
-              session.emitEvent("desktop.state", {
-                snapshot: s,
-                sandboxState: adapter.getCustomState?.() ?? null,
-                tasks: store.listTasks(),
-                notes: store.listNotes()
+            const includeClipboard =
+              typeof data.includeClipboard === "boolean" ? data.includeClipboard : undefined;
+            void session
+              .submitPrompt(text, source, { includeClipboard })
+              .then(async () => {
+                const s = await session.observe();
+                session.emitEvent("desktop.state", {
+                  snapshot: s,
+                  sandboxState: adapter.getCustomState?.() ?? null,
+                  tasks: store.listTasks(),
+                  notes: store.listNotes()
+                });
+              })
+              .catch((err) => {
+                const reason = sanitizeStatusText(err instanceof Error ? err.message : String(err));
+                session.emitEvent("computer.input.nack", {
+                  scope: "ws_error",
+                  reason
+                });
+                session.emitEvent("overlay.state", { ...session.getOverlayState() });
               });
-            });
             break;
           }
           case "computer.commands": {
             const lines = Array.isArray(data.lines) ? data.lines.map(String) : [];
-            void session.executeDslBatch(lines, "instant").then(async () => {
-              const s = await session.observe();
-              session.emitEvent("desktop.state", {
-                snapshot: s,
-                sandboxState: adapter.getCustomState?.() ?? null,
-                tasks: store.listTasks(),
-                notes: store.listNotes()
+            void session
+              .executeDslBatch(lines, "instant")
+              .then(async () => {
+                const s = await session.observe();
+                session.emitEvent("desktop.state", {
+                  snapshot: s,
+                  sandboxState: adapter.getCustomState?.() ?? null,
+                  tasks: store.listTasks(),
+                  notes: store.listNotes()
+                });
+              })
+              .catch((err) => {
+                const reason = sanitizeStatusText(err instanceof Error ? err.message : String(err));
+                session.emitEvent("computer.input.nack", {
+                  scope: "ws_error",
+                  reason
+                });
+                session.emitEvent("overlay.state", { ...session.getOverlayState() });
               });
-            });
             break;
           }
           case "computer.input.nack": {
@@ -479,19 +663,35 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
             break;
           }
           case "confirm.approve": {
-            session.resolveConfirm(true);
+            const confirmId = typeof data.id === "string" && data.id.trim() ? data.id.trim() : undefined;
+            session.resolveConfirm(true, undefined, confirmId);
             break;
           }
           case "confirm.cancel": {
-            session.resolveConfirm(false, "user_cancel");
+            const confirmId = typeof data.id === "string" && data.id.trim() ? data.id.trim() : undefined;
+            session.resolveConfirm(false, "user_cancel", confirmId);
             break;
           }
           case "annotations.clear": {
             session.clearAnnotations("user");
             break;
           }
-          case "annotation.dismiss": {
-            session.dismissAnnotation(String(data.id ?? ""));
+          case "annotation.dismiss":
+          case "annotations.remove": {
+            const ids: string[] = [];
+            if (Array.isArray(data.ids)) {
+              for (const item of data.ids) {
+                if (typeof item === "string" && item.trim()) {
+                  ids.push(item.trim());
+                }
+              }
+            }
+            if (typeof data.id === "string" && data.id.trim() && !ids.includes(data.id.trim())) {
+              ids.push(data.id.trim());
+            }
+            if (ids.length > 0) {
+              session.dismissAnnotations(ids);
+            }
             break;
           }
           case "settings.update": {
@@ -551,7 +751,7 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
 
   await new Promise<void>((resolve) => server.listen(options.port, host, () => resolve()));
   const addr = server.address();
-  const actualPort = typeof addr === "object" && addr ? addr.port : options.port;
+  actualPort = typeof addr === "object" && addr ? addr.port : options.port;
 
   return {
     port: actualPort,
@@ -562,12 +762,14 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
     settingsSocketPath,
     settingsAuthToken,
     async close() {
+      stopSessionMacroScheduler(session);
       session.off("protocol", broadcast);
       for (const ws of clients) ws.close();
       clients.clear();
       await new Promise<void>((r) => wss.close(() => r()));
       await new Promise<void>((r) => server.close(() => r()));
       if (settingsSock) await settingsSock.close();
+      historyDb.close();
     }
   };
 }

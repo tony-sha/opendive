@@ -9,11 +9,13 @@ import { makeSafeTempDirSync } from "../src/core/tmpdir.js";
 import {
   assignSomIds,
   cropPointToScreen,
+  findSmallestAxElementAtPoint,
   formatSomElementsPrompt,
   isPointInCropRegion,
   resolveSomCommand,
   screenPointToCrop
 } from "../src/core/som.js";
+import { HybridExecutor } from "../src/core/hybrid-executor.js";
 import {
   DEFAULT_OPENDIVE_SETTINGS,
   type AxElement,
@@ -354,5 +356,100 @@ rl.on("line", (line) => {
     } finally {
       adapter.dispose();
     }
+  });
+
+  it("prefers the smallest-area AxElement at overlapping coordinates so containers never shadow nested buttons or tabs", async () => {
+    const outerSidebarContainer: AxElement = {
+      id: "ax_sidebar",
+      somId: 1,
+      role: "button",
+      label: "MessagingApp Sidebar",
+      x: 140,
+      y: 80,
+      width: 180,
+      height: 600,
+      secure: false
+    };
+    const searchBtn: AxElement = {
+      id: "ax_search",
+      somId: 3,
+      role: "button",
+      label: "Search",
+      x: 146,
+      y: 138,
+      width: 164,
+      height: 32,
+      secure: false
+    };
+    const calendarTab: AxElement = {
+      id: "ax_calendar",
+      somId: 10,
+      role: "radiobutton",
+      label: "Calendar",
+      x: 146,
+      y: 254,
+      width: 164,
+      height: 32,
+      secure: false
+    };
+
+    const hit = findSmallestAxElementAtPoint([outerSidebarContainer, calendarTab, searchBtn], 228, 154);
+    expect(hit?.id).toBe("ax_search");
+    expect(hit?.label).toBe("Search");
+
+    const axPressCalls: Array<Record<string, unknown>> = [];
+    const snap = makeSnapshot({
+      frontmostWindow: {
+        id: "w1",
+        app: "MessagingApp",
+        bundleId: "com.example.messaging",
+        title: "MessagingApp - Alice",
+        x: 138,
+        y: 48,
+        width: 1209,
+        height: 827,
+        focused: true
+      },
+      elements: [outerSidebarContainer, searchBtn, calendarTab]
+    });
+
+    const adapter: DesktopAdapter = {
+      platform: "macos",
+      async captureSnapshot() {
+        return snap;
+      },
+      async move() {},
+      async click() {},
+      async axPress(target) {
+        axPressCalls.push(target as Record<string, unknown>);
+        return { ok: true, fallbackNeeded: false, method: "ax-press", role: target.role, title: target.title };
+      },
+      async mouseDown() {},
+      async mouseUp() {},
+      async drag() {},
+      async scroll() {},
+      async typeText() {},
+      async pressKey() {},
+      async keyDown() {},
+      async keyUp() {},
+      async releaseAll() {},
+      async openApp() {}
+    };
+
+    const executor = new HybridExecutor();
+    const res = await executor.dispatchClick(
+      adapter,
+      { kind: "click", raw: "click 228,154", button: "left", count: 1, x: 228, y: 154 },
+      snap
+    );
+    expect(res.usedAxDirect).toBe(true);
+    expect(axPressCalls).toHaveLength(1);
+    expect(axPressCalls[0]).toMatchObject({
+      x: 228,
+      y: 154,
+      role: "button",
+      title: "Search",
+      index: 3
+    });
   });
 });
