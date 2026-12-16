@@ -12,6 +12,7 @@ import { isEffortParameterError, streamChatCompletionsSse } from "./openai-compa
 import {
   buildEffortFallbacks,
   buildOpenDiveSystemPrompt,
+  extractPrunedTurnMessages,
   resolveReasoningEffort,
   type PlanRequest,
   type PlanUsage,
@@ -115,12 +116,22 @@ export class OpenAITerraProvider implements PlannerProvider {
     let res: Response | null = null;
     for (let i = 0; i < efforts.length; i++) {
       const effort = efforts[i];
+      const priorInput = extractPrunedTurnMessages(req.conversationMessages).map((m) => ({
+        role: m.role,
+        content: [
+          {
+            type: m.role === "assistant" ? "output_text" : "input_text",
+            text: m.text
+          }
+        ]
+      }));
       const body: Record<string, unknown> = {
         model: this.cfg.model,
         stream: true,
         instructions: systemPrompt,
         max_output_tokens: req.maxTokens ?? 1024,
         input: [
+          ...priorInput,
           {
             role: "user",
             content: contentParts

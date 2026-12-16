@@ -1,6 +1,7 @@
 // Authentic OpenAI Skydive Line-Oriented Command DSL Parser & Invariant Validator
 // Faithfully reproduces command syntax and safety invariants extracted from Skydive.app 26.1214.1002552
 
+import { parseSemanticTargetCommand } from "./target-resolver.js";
 import type { MouseButton, Point, OpenDiveCommand } from "./types.js";
 
 export interface InputHoldState {
@@ -216,6 +217,72 @@ export function parseOpenDiveLine(
     const path = rest.slice(0, colonIdx).trim();
     const content = rest.slice(colonIdx + 1).trim().replace(/\\n/g, "\n");
     return { command: { kind: "note_write", raw: line, path, content } };
+  }
+
+  if (/^mcp(?:\s+|$)/i.test(line)) {
+    const rest = line.slice(3).trim();
+    const match = rest.match(/^(\S+)\s+(\S+)(?:\s+([\s\S]+))?$/);
+    if (!match) {
+      return { error: "Use mcp <serverId> <toolName> [<jsonArgs>]." };
+    }
+    const serverId = match[1].trim();
+    const toolName = match[2].trim();
+    const rawArgs = match[3]?.trim() ?? "";
+    let parsedArgs: Record<string, unknown> = {};
+    if (rawArgs) {
+      try {
+        const val = JSON.parse(rawArgs) as unknown;
+        if (!val || typeof val !== "object" || Array.isArray(val)) {
+          return { error: "MCP tool arguments must be a JSON object." };
+        }
+        parsedArgs = val as Record<string, unknown>;
+      } catch {
+        return { error: "Invalid JSON arguments in mcp command." };
+      }
+    }
+    return {
+      command: {
+        kind: "mcp",
+        raw: line,
+        serverId,
+        toolName,
+        args: parsedArgs
+      }
+    };
+  }
+
+  // Handle semantic target primitives: `click_target <desc>` and `type_target <desc> :: <text>`
+  const semanticCmd = parseSemanticTargetCommand(line);
+  if (semanticCmd) {
+    if (semanticCmd.kind === "type_target") {
+      if (holdState && holdState.heldKeys.size > 0) {
+        return { error: "Use release before text when any keys or modifiers are held." };
+      }
+      if (semanticCmd.text.length > 4096) {
+        return { error: "Oversized text command." };
+      }
+      return {
+        command: {
+          kind: "type_target",
+          raw: line,
+          target: semanticCmd.target,
+          text: semanticCmd.text
+        }
+      };
+    }
+    return {
+      command: {
+        kind: "click_target",
+        raw: line,
+        target: semanticCmd.target
+      }
+    };
+  }
+  if (/^click_target\b/i.test(line)) {
+    return { error: "Use click_target <target description>." };
+  }
+  if (/^type_target\b/i.test(line)) {
+    return { error: "Use type_target <target description> :: <text>." };
   }
 
   const tokens = line.split(/\s+/);

@@ -12,10 +12,19 @@ import readline from "node:readline";
 import { promisify } from "node:util";
 import { evaluateAppGuardrailDetail, type AppGuardrailsConfig } from "../core/app-guardrails.js";
 import { INPUT_AX_ROLES, resolveMacOSAppCandidates, shouldUseNativeAxPress } from "../core/hybrid-executor.js";
+import type { ActionSnapshotSummary } from "../core/post-action-verify.js";
 import { checkPrivacyShield } from "../core/safety.js";
 import { findSmallestAxElementAtPoint } from "../core/som.js";
 import { resolveSafeTmpDir } from "../core/tmpdir.js";
-import type { AxElement, CropRegion, DesktopSnapshot, MouseButton, Point, WindowInfo } from "../core/types.js";
+import type {
+  AxElement,
+  CropRegion,
+  DesktopSnapshot,
+  DisplayInfo,
+  MouseButton,
+  Point,
+  WindowInfo
+} from "../core/types.js";
 import type {
   AxActionResult,
   AxPressTarget,
@@ -64,6 +73,10 @@ interface BridgeSnapshotJSON {
   fps?: number;
   framesCaptured?: number;
   framesSkippedChangeGate?: number;
+  displays?: DisplayInfo[];
+  primaryImageWidth?: number;
+  primaryImageHeight?: number;
+  secondaryCollageHeight?: number;
 }
 
 export type MacExecFileFn = (
@@ -602,7 +615,8 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
           maxEdge,
           quality,
           somEnabled,
-          focusWindowCrop
+          focusWindowCrop,
+          includeSecondaryDisplays: Boolean(options?.includeSecondaryDisplays)
         };
         if (requestedCrop) {
           rpcParams.cropRegion = requestedCrop;
@@ -691,6 +705,16 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
               scaleFactor: parsed.scaleFactor
             },
             ...(typeof parsed.displayId === "number" ? { displayId: parsed.displayId } : {}),
+            ...(Array.isArray(parsed.displays) ? { displays: parsed.displays } : {}),
+            ...(typeof parsed.primaryImageWidth === "number"
+              ? { primaryImageWidth: parsed.primaryImageWidth }
+              : {}),
+            ...(typeof parsed.primaryImageHeight === "number"
+              ? { primaryImageHeight: parsed.primaryImageHeight }
+              : {}),
+            ...(typeof parsed.secondaryCollageHeight === "number"
+              ? { secondaryCollageHeight: parsed.secondaryCollageHeight }
+              : {}),
             cursor: { ...this.cursor },
             frontmostWindow,
             windows: frontmostWindow ? [frontmostWindow] : [],
@@ -1101,6 +1125,67 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
   async releaseAll(): Promise<void> {
     if (this.bridgePath) {
       await this.rpc("release").catch(() => {});
+    }
+  }
+
+  async getFocusedState(options?: { blockedApps?: string[] }): Promise<ActionSnapshotSummary | null> {
+    if (!this.bridgePath) return null;
+    try {
+      const resp = await this.rpcRaw("focused-state", {
+        ...(options?.blockedApps?.length ? { blockedApps: options.blockedApps } : {})
+      });
+      if (resp.ok !== true || !resp.data || typeof resp.data !== "object") {
+        return null;
+      }
+      const d = resp.data as {
+        app?: string;
+        bundleId?: string;
+        windowTitle?: string | null;
+        privacyBlocked?: boolean;
+        redacted?: boolean;
+        role?: string | null;
+        title?: string | null;
+        value?: string | null;
+        focusedElement?: {
+          role?: string;
+          title?: string | null;
+          value?: string | null;
+          redacted?: boolean;
+        } | null;
+      };
+      if (d.privacyBlocked) {
+        return {
+          appName: d.app ?? "",
+          bundleId: d.bundleId ?? "",
+          windowTitle: null,
+          inputValue: undefined,
+          focusedElement: null,
+          timestamp: Date.now()
+        };
+      }
+      const fe = d.focusedElement;
+      const role = fe?.role ?? d.role ?? undefined;
+      const label = (fe?.title ?? d.title ?? undefined) || undefined;
+      const isRedacted = Boolean(d.redacted || fe?.redacted);
+      const rawVal = isRedacted ? undefined : (fe?.value ?? d.value ?? undefined);
+      const inputValue = typeof rawVal === "string" ? rawVal : undefined;
+      return {
+        appName: d.app ?? "",
+        bundleId: d.bundleId ?? "",
+        windowTitle: d.windowTitle ?? undefined,
+        ...(inputValue !== undefined ? { inputValue } : {}),
+        focusedElement: role
+          ? {
+              role,
+              label,
+              ...(inputValue !== undefined ? { value: inputValue } : {}),
+              focused: true
+            }
+          : null,
+        timestamp: Date.now()
+      };
+    } catch {
+      return null;
     }
   }
 

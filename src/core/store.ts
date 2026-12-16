@@ -11,6 +11,7 @@ import {
 } from "./macros.js";
 import type {
   HistoryEntry,
+  MacroParamEntry,
   OpenDiveMacro,
   OpenDiveSettings,
   OpenDiveTask,
@@ -99,6 +100,8 @@ export interface SaveMacroInput {
   name: string;
   triggers?: string[];
   commands: string[];
+  templateCommands?: string[];
+  params?: Array<{ name: string; label: string; defaultValue: string; kind?: "text" | "url" | "query" }>;
   description?: string;
 }
 
@@ -321,22 +324,28 @@ export class OpenDiveMemoryStore {
 
   // --- Local Macros / Workflows ---
 
-  listMacros(): OpenDiveMacro[] {
-    return this.state.macros.map((m) => ({
+  private cloneMacro(m: OpenDiveMacro): OpenDiveMacro {
+    const clonedParams = Array.isArray(m.params)
+      ? m.params.map((p): MacroParamEntry => (typeof p === "string" ? p : { ...p }))
+      : m.params && typeof m.params === "object"
+        ? { ...m.params }
+        : undefined;
+    return {
       ...m,
       triggers: [...m.triggers],
-      commands: [...m.commands]
-    }));
+      commands: [...m.commands],
+      ...(m.templateCommands ? { templateCommands: [...m.templateCommands] } : {}),
+      ...(clonedParams !== undefined ? { params: clonedParams } : {})
+    };
+  }
+
+  listMacros(): OpenDiveMacro[] {
+    return this.state.macros.map((m) => this.cloneMacro(m));
   }
 
   getMacro(id: string): OpenDiveMacro | null {
     const found = this.state.macros.find((m) => m.id === id);
-    if (!found) return null;
-    return {
-      ...found,
-      triggers: [...found.triggers],
-      commands: [...found.commands]
-    };
+    return found ? this.cloneMacro(found) : null;
   }
 
   findMacroByPrompt(prompt: string): OpenDiveMacro | null {
@@ -347,10 +356,26 @@ export class OpenDiveMemoryStore {
     const now = Date.now();
     const name = input.name.trim();
     const commands = sanitizeMacroCommands(input.commands);
+    if (commands.length === 0) {
+      throw new Error("Macro commands cannot be empty");
+    }
     const triggers = normalizeMacroTriggers(
       input.triggers && input.triggers.length > 0 ? input.triggers : [name]
     );
     const description = input.description?.trim() || undefined;
+    const templateCommands = Array.isArray(input.templateCommands)
+      ? input.templateCommands.map((l) => l.trim()).filter(Boolean)
+      : undefined;
+    const params = Array.isArray(input.params)
+      ? input.params
+          .filter((p) => p && typeof p.name === "string" && p.name.trim())
+          .map((p) => ({
+            name: p.name.trim(),
+            label: (p.label || p.name).trim(),
+            defaultValue: String(p.defaultValue ?? ""),
+            ...(p.kind ? { kind: p.kind } : {})
+          }))
+      : undefined;
 
     if (input.id) {
       const existing = this.state.macros.find((m) => m.id === input.id);
@@ -358,10 +383,12 @@ export class OpenDiveMemoryStore {
         existing.name = name;
         existing.triggers = triggers.length > 0 ? triggers : [name];
         existing.commands = commands;
+        if (templateCommands !== undefined) existing.templateCommands = templateCommands;
+        if (params !== undefined) existing.params = params;
         existing.description = description;
         existing.updatedAt = now;
         this.flush();
-        return { ...existing, triggers: [...existing.triggers], commands: [...existing.commands] };
+        return this.cloneMacro(existing);
       }
     }
 
@@ -370,6 +397,8 @@ export class OpenDiveMemoryStore {
       name,
       triggers: triggers.length > 0 ? triggers : [name],
       commands,
+      ...(templateCommands && templateCommands.length > 0 ? { templateCommands } : {}),
+      ...(params && params.length > 0 ? { params } : {}),
       description,
       createdAt: now,
       updatedAt: now,
@@ -377,7 +406,7 @@ export class OpenDiveMemoryStore {
     };
     this.state.macros.unshift(macro);
     this.flush();
-    return { ...macro, triggers: [...macro.triggers], commands: [...macro.commands] };
+    return this.cloneMacro(macro);
   }
 
   recordMacroRun(id: string): OpenDiveMacro | null {
@@ -389,7 +418,7 @@ export class OpenDiveMemoryStore {
     macro.updatedAt = now;
     this.incrementMetric("macros_executed");
     this.flush();
-    return { ...macro, triggers: [...macro.triggers], commands: [...macro.commands] };
+    return this.cloneMacro(macro);
   }
 
   deleteMacro(id: string): boolean {

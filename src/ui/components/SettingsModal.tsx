@@ -806,6 +806,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               checked={settings.autoRefineVoice !== false}
               onChange={(v) => onUpdate({ autoRefineVoice: v })}
             />
+            <ToggleRow
+              label={copy.toggleVoiceAutoSend}
+              checked={Boolean(settings.voiceAutoSend)}
+              onChange={(v) => onUpdate({ voiceAutoSend: v })}
+            />
 
             <Field
               label={copy.executionModeLabel}
@@ -1145,6 +1150,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   label={copy.toggleDrawCursor}
                   checked={settings.drawCursorInVideo}
                   onChange={(v) => onUpdate({ drawCursorInVideo: v })}
+                />
+                <ToggleRow
+                  label={copy.toggleIncludeSecondaryDisplays}
+                  checked={Boolean(settings.includeSecondaryDisplays)}
+                  onChange={(v) => onUpdate({ includeSecondaryDisplays: v })}
                 />
                 <ToggleRow
                   label={copy.toggleSpeakReplies}

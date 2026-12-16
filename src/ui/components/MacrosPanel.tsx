@@ -5,21 +5,40 @@
 import {
   Bell,
   BookmarkPlus,
+  Braces,
   ChevronDown,
   ChevronRight,
+  Circle,
   Clock,
   Keyboard,
   Play,
   Plus,
   Slash,
+  Square,
   Trash2,
   Zap
 } from "lucide-react";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import type { OpenDiveMacro, OpenDiveTask } from "../../core/types";
 import { UI_TEXT, type UILanguage } from "../i18n";
 
 export type MacroScheduleKind = "interval" | "daily";
+
+export interface MacroParamSpec {
+  name: string;
+  label: string;
+  defaultValue: string;
+}
+
+export type RawMacroParamInput =
+  | string
+  | {
+      name?: string;
+      key?: string;
+      label?: string;
+      defaultValue?: string;
+      default?: string;
+    };
 
 export interface MacroScheduleConfig {
   enabled: boolean;
@@ -36,6 +55,7 @@ export interface ScheduledOpenDiveMacro extends OpenDiveMacro {
   hotkey?: string;
   shortcut?: string;
   shortcutLabel?: string;
+  params?: RawMacroParamInput[] | Record<string, string | { label?: string; default?: string; defaultValue?: string }>;
   schedule?: {
     enabled?: boolean;
     kind?: MacroScheduleKind;
@@ -46,11 +66,16 @@ export interface ScheduledOpenDiveMacro extends OpenDiveMacro {
   };
 }
 
+export interface RecorderStatusState {
+  recording: boolean;
+  stepCount: number;
+}
+
 export interface MacrosPanelProps {
   lang?: UILanguage;
   macros: ScheduledOpenDiveMacro[];
   tasks: OpenDiveTask[];
-  onRunMacro?: (macroId: string) => Promise<void> | void;
+  onRunMacro?: (macroId: string, params?: Record<string, string>) => Promise<void> | void;
   onCreateMacro?: (input: {
     name: string;
     triggers: string[];
@@ -61,6 +86,80 @@ export interface MacrosPanelProps {
   onSaveTaskAsMacro?: (taskId: number, name?: string) => Promise<void> | void;
   onScheduleMacro?: (macroId: string, config: MacroScheduleConfig) => Promise<void> | void;
   onRefresh?: () => Promise<void> | void;
+  recorderState?: RecorderStatusState | null;
+  initialRecorderState?: RecorderStatusState;
+  initialParamRunnerId?: string | null;
+}
+
+export function extractMacroParams(macro: ScheduledOpenDiveMacro): MacroParamSpec[] {
+  const byName = new Map<string, MacroParamSpec>();
+
+  if (Array.isArray(macro.params)) {
+    for (const item of macro.params) {
+      if (typeof item === "string") {
+        const clean = item.trim();
+        if (clean && !byName.has(clean)) {
+          byName.set(clean, { name: clean, label: clean, defaultValue: "" });
+        }
+      } else if (item && typeof item === "object") {
+        const name = String(item.name ?? item.key ?? "").trim();
+        if (!name) continue;
+        const label = String(item.label ?? name).trim() || name;
+        const defaultValue = String(item.defaultValue ?? item.default ?? "");
+        byName.set(name, { name, label, defaultValue });
+      }
+    }
+  } else if (macro.params && typeof macro.params === "object") {
+    for (const [rawKey, rawVal] of Object.entries(macro.params)) {
+      const name = rawKey.trim();
+      if (!name) continue;
+      if (typeof rawVal === "string") {
+        byName.set(name, { name, label: name, defaultValue: rawVal });
+      } else if (rawVal && typeof rawVal === "object") {
+        byName.set(name, {
+          name,
+          label: String(rawVal.label ?? name).trim() || name,
+          defaultValue: String(rawVal.defaultValue ?? rawVal.default ?? "")
+        });
+      }
+    }
+  }
+
+  // Also scan {{var}} or {{var=default}} or {{var:default}} tokens in commands
+  const pattern = /\{\{\s*([a-zA-Z0-9_.-]+)(?:\s*[=:]\s*([^}]+))?\s*\}\}/g;
+  for (const cmd of macro.commands) {
+    let match: RegExpExecArray | null;
+    pattern.lastIndex = 0;
+    while ((match = pattern.exec(cmd)) !== null) {
+      const name = match[1].trim();
+      const inlineDefault = (match[2] ?? "").trim();
+      const existing = byName.get(name);
+      if (!existing) {
+        byName.set(name, { name, label: name, defaultValue: inlineDefault });
+      } else if (!existing.defaultValue && inlineDefault) {
+        byName.set(name, { ...existing, defaultValue: inlineDefault });
+      }
+    }
+  }
+
+  return Array.from(byName.values());
+}
+
+export function applyMacroParamValues(commands: string[], values: Record<string, string>): string[] {
+  const pattern = /\{\{\s*([a-zA-Z0-9_.-]+)(?:\s*[=:]\s*([^}]+))?\s*\}\}/g;
+  return commands.map((cmd) =>
+    cmd.replace(pattern, (full, rawName: string, rawDefault?: string) => {
+      const key = rawName.trim();
+      if (Object.prototype.hasOwnProperty.call(values, key)) {
+        const val = values[key];
+        if (val !== undefined && val !== "") return val;
+      }
+      if (rawDefault !== undefined && rawDefault.trim() !== "") {
+        return rawDefault.trim();
+      }
+      return full;
+    })
+  );
 }
 
 const MACRO_SCHEDULE_STORAGE_KEY = "opendive.macroSchedules";
@@ -153,7 +252,10 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
   onDeleteMacro,
   onSaveTaskAsMacro,
   onScheduleMacro,
-  onRefresh
+  onRefresh,
+  recorderState,
+  initialRecorderState,
+  initialParamRunnerId = null
 }) => {
   const t = UI_TEXT[lang];
   const [creating, setCreating] = useState(false);
@@ -180,6 +282,26 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  // Demo Recorder state
+  const [recording, setRecording] = useState<boolean>(initialRecorderState?.recording ?? false);
+  const [recordedSteps, setRecordedSteps] = useState<number>(initialRecorderState?.stepCount ?? 0);
+  const [recordName, setRecordName] = useState("");
+  const [recorderBusy, setRecorderBusy] = useState(false);
+  const [localRecorderPreview, setLocalRecorderPreview] = useState(false);
+
+  // Parameterized macro inline input state
+  const [paramRunnerId, setParamRunnerId] = useState<string | null>(initialParamRunnerId);
+  const [paramValues, setParamValues] = useState<Record<string, string>>(() => {
+    if (!initialParamRunnerId) return {};
+    const target = macros.find((m) => m.id === initialParamRunnerId);
+    if (!target) return {};
+    const init: Record<string, string> = {};
+    for (const spec of extractMacroParams(target)) {
+      init[spec.name] = spec.defaultValue;
+    }
+    return init;
+  });
+
   useEffect(() => {
     setLocalSchedules(readLocalScheduleOverrides());
   }, []);
@@ -189,6 +311,53 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
   }, [macros]);
 
   const effectiveMacros = fetchedMacros ?? macros;
+
+  const syncRecorderStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/recorder/status").catch(() => null);
+      if (!res || !res.ok) return;
+      const data = (await res.json().catch(() => ({}))) as {
+        recording?: boolean;
+        active?: boolean;
+        stepCount?: number;
+        steps?: unknown[];
+      };
+      const isRec = Boolean(data.recording ?? data.active);
+      const count =
+        typeof data.stepCount === "number"
+          ? data.stepCount
+          : Array.isArray(data.steps)
+            ? data.steps.length
+            : 0;
+      setRecording(isRec);
+      setRecordedSteps(count);
+      setLocalRecorderPreview(false);
+    } catch {
+      // Silent fallback when recorder endpoint is unavailable
+    }
+  }, []);
+
+  useEffect(() => {
+    if (recorderState && initialRecorderState === undefined) {
+      setRecording(recorderState.recording);
+      setRecordedSteps(recorderState.stepCount);
+      setLocalRecorderPreview(false);
+    }
+  }, [recorderState, initialRecorderState]);
+
+  useEffect(() => {
+    if (initialRecorderState === undefined) {
+      void syncRecorderStatus();
+    }
+  }, [initialRecorderState, syncRecorderStatus]);
+
+  useEffect(() => {
+    if (!recording || localRecorderPreview || initialRecorderState !== undefined) return;
+    const timer = setInterval(() => {
+      void syncRecorderStatus();
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [recording, localRecorderPreview, initialRecorderState, syncRecorderStatus]);
 
   const refreshMacrosList = async () => {
     if (onRefresh) {
@@ -215,26 +384,175 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
     [tasks]
   );
 
-  const showTransientNotice = (msg: string) => {
+  const showTransientNotice = (msg: string, durationMs = 5000) => {
     setNoticeMsg(msg);
     setTimeout(() => {
       setNoticeMsg((prev) => (prev === msg ? null : prev));
-    }, 2500);
+    }, durationMs);
   };
 
-  const handleRun = async (macroId: string) => {
+  const handleStartRecording = async () => {
     setErrorMsg(null);
-    setBusyId(`run:${macroId}`);
+    setRecorderBusy(true);
+    try {
+      const res = await fetch("/api/recorder/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({})
+      }).catch(() => null);
+
+      if (!res || res.status === 404) {
+        setLocalRecorderPreview(true);
+        setRecording(true);
+        setRecordedSteps(0);
+        showTransientNotice(t.macrosRecordStartedNotice);
+        return;
+      }
+
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setErrorMsg(data.error ?? `HTTP ${res.status}`);
+        return;
+      }
+
+      setLocalRecorderPreview(false);
+      setRecording(true);
+      setRecordedSteps(0);
+      showTransientNotice(t.macrosRecordStartedNotice);
+    } finally {
+      setRecorderBusy(false);
+    }
+  };
+
+  const handleStopRecording = async () => {
+    setErrorMsg(null);
+    setRecorderBusy(true);
+    const trimmedName = recordName.trim();
+    try {
+      if (localRecorderPreview) {
+        const previewMacro: ScheduledOpenDiveMacro = {
+          id: `rec-${Date.now()}`,
+          name: trimmedName || (lang === "en-US" ? "Recorded Demo" : "演示录制宏"),
+          triggers: [trimmedName || (lang === "en-US" ? "recorded demo" : "演示录制宏")],
+          commands: ["open_app Finder", "sleep 250"],
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          runCount: 0
+        };
+        setFetchedMacros([previewMacro, ...effectiveMacros]);
+        setRecording(false);
+        setRecordedSteps(0);
+        setRecordName("");
+        setLocalRecorderPreview(false);
+        showTransientNotice(t.macrosRecordPreviewNotice);
+        return;
+      }
+
+      const res = await fetch("/api/recorder/stop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          save: true,
+          language: lang,
+          ...(trimmedName ? { name: trimmedName } : {})
+        })
+      }).catch(() => null);
+
+      if (!res || res.status === 404) {
+        setRecording(false);
+        setRecordedSteps(0);
+        setRecordName("");
+        showTransientNotice(t.macrosRecordPreviewNotice);
+        return;
+      }
+
+      const stopData = (await res.json().catch(() => ({}))) as {
+        empty?: boolean;
+        saved?: unknown;
+        error?: string;
+        message?: string;
+        name?: string;
+        draft?: { name?: string; stepCount?: number };
+        macro?: ScheduledOpenDiveMacro;
+      };
+
+      setRecording(false);
+      setRecordedSteps(0);
+
+      if (!res.ok) {
+        setErrorMsg(stopData.error ?? stopData.message ?? `HTTP ${res.status}`);
+        return;
+      }
+
+      if (stopData.empty || stopData.saved === false) {
+        setErrorMsg(stopData.error ?? stopData.message ?? t.macrosRecordEmptyNotice);
+        return;
+      }
+
+      setRecordName("");
+      const savedMacro =
+        stopData.macro && typeof stopData.macro === "object" ? stopData.macro : undefined;
+      if (savedMacro && !onRefresh) {
+        setFetchedMacros((prev) => {
+          const base = prev ?? macros;
+          return [savedMacro, ...base.filter((m) => m.id !== savedMacro.id)];
+        });
+      }
+      const savedName = (savedMacro?.name ?? stopData.name ?? stopData.draft?.name ?? trimmedName).trim();
+      const stepCount =
+        stopData.draft?.stepCount ?? savedMacro?.commands?.length ?? 0;
+      const savedNotice =
+        savedName && stepCount > 0
+          ? lang === "en-US"
+            ? `Saved "${savedName}" (${stepCount} steps)`
+            : `已保存「${savedName}」（共 ${stepCount} 步）`
+          : savedName
+            ? lang === "en-US"
+              ? `Saved "${savedName}"`
+              : `已保存「${savedName}」`
+            : t.macrosRecordSavedNotice;
+      showTransientNotice(savedNotice, 5000);
+      await refreshMacrosList();
+    } finally {
+      setRecorderBusy(false);
+    }
+  };
+
+  const handleRun = async (macro: ScheduledOpenDiveMacro, overrideParams?: Record<string, string>) => {
+    const specs = extractMacroParams(macro);
+    if (specs.length > 0 && !overrideParams) {
+      if (paramRunnerId === macro.id) {
+        setParamRunnerId(null);
+        return;
+      }
+      const defaults: Record<string, string> = {};
+      for (const spec of specs) {
+        defaults[spec.name] = spec.defaultValue;
+      }
+      setParamValues(defaults);
+      setParamRunnerId(macro.id);
+      return;
+    }
+
+    setErrorMsg(null);
+    setBusyId(`run:${macro.id}`);
     try {
       if (onRunMacro) {
-        await onRunMacro(macroId);
+        await onRunMacro(macro.id, overrideParams);
       } else {
-        const res = await fetch(`/api/macros/${encodeURIComponent(macroId)}/run`, { method: "POST" });
+        const res = await fetch(`/api/macros/${encodeURIComponent(macro.id)}/run`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(
+            overrideParams ? { params: overrideParams, variables: overrideParams } : {}
+          )
+        });
         if (!res.ok) {
           const data = (await res.json().catch(() => ({}))) as { error?: string };
           throw new Error(data.error ?? "Failed to run macro");
         }
       }
+      setParamRunnerId(null);
       await refreshMacrosList();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -412,45 +730,102 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       {/* Header */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700, color: "#e2e8f0" }}>
           <Zap size={14} color="#38bdf8" />
           <span>
             {t.macrosHeaderTitle} ({effectiveMacros.length})
           </span>
+          {recording && (
+            <span className="macro-recording-pill" role="status">
+              <span className="macro-record-dot" aria-hidden="true" />
+              <span>{t.macrosRecordingLabel}</span>
+              <span>· {recordedSteps} {t.macrosRecordedStepsUnit}</span>
+            </span>
+          )}
         </div>
-        <button
-          type="button"
-          onClick={() => setCreating((v) => !v)}
-          style={{
-            padding: "4px 10px",
-            borderRadius: 8,
-            border: "1px solid rgba(56,189,248,0.4)",
-            background: creating ? "rgba(56,189,248,0.22)" : "rgba(56,189,248,0.12)",
-            color: "#7dd3fc",
-            fontSize: 11,
-            fontWeight: 600,
-            cursor: "pointer",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 4
-          }}
-        >
-          <Plus size={11} /> {creating ? t.macrosCancelBtn : t.macrosNewBtn}
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          {recording ? (
+            <button
+              type="button"
+              className="macro-record-btn active"
+              onClick={() => void handleStopRecording()}
+              disabled={recorderBusy}
+            >
+              <Square size={10} fill="currentColor" />
+              <span>{t.macrosRecordStopBtn}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="macro-record-btn"
+              onClick={() => void handleStartRecording()}
+              disabled={recorderBusy}
+            >
+              <Circle size={10} fill="#fb7185" color="#fb7185" />
+              <span>{t.macrosRecordStartBtn}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setCreating((v) => !v)}
+            style={{
+              padding: "4px 10px",
+              borderRadius: 8,
+              border: "1px solid rgba(56,189,248,0.4)",
+              background: creating ? "rgba(56,189,248,0.22)" : "rgba(56,189,248,0.12)",
+              color: "#7dd3fc",
+              fontSize: 11,
+              fontWeight: 600,
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 4
+            }}
+          >
+            <Plus size={11} /> {creating ? t.macrosCancelBtn : t.macrosNewBtn}
+          </button>
+        </div>
       </div>
+
+      {recording && (
+        <div className="macro-recording-bar">
+          <span className="macro-record-dot" aria-hidden="true" />
+          <span className="macro-recording-count">
+            {t.macrosRecordingLabel} · {recordedSteps} {t.macrosRecordedStepsUnit}
+          </span>
+          <input
+            type="text"
+            value={recordName}
+            onChange={(e) => setRecordName(e.target.value)}
+            placeholder={t.macrosRecordNamePlaceholder}
+            style={{ ...inputStyle, flex: 1, minWidth: 160 }}
+          />
+          <button
+            type="button"
+            className="macro-record-btn active"
+            onClick={() => void handleStopRecording()}
+            disabled={recorderBusy}
+          >
+            <Square size={10} fill="currentColor" />
+            <span>{t.macrosRecordStopBtn}</span>
+          </button>
+        </div>
+      )}
 
       {noticeMsg && <div className="macro-notice-banner">{noticeMsg}</div>}
 
       {errorMsg && (
         <div
+          role="alert"
           style={{
-            padding: "6px 8px",
-            borderRadius: 7,
-            background: "rgba(244,63,94,0.16)",
-            border: "1px solid rgba(244,63,94,0.4)",
+            padding: "8px 10px",
+            borderRadius: 8,
+            background: "rgba(244,63,94,0.18)",
+            border: "1px solid rgba(244,63,94,0.48)",
             color: "#fda4af",
-            fontSize: 11
+            fontSize: 11.5,
+            fontWeight: 500
           }}
         >
           {errorMsg}
@@ -539,6 +914,8 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
             const editingSched = editingScheduleId === macro.id;
             const running = busyId === `run:${macro.id}`;
             const cfg = extractMacroScheduleConfig(macro, localSchedules);
+            const macroParams = extractMacroParams(macro);
+            const paramRunnerOpen = paramRunnerId === macro.id && macroParams.length > 0;
 
             return (
               <div
@@ -602,7 +979,7 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => void handleRun(macro.id)}
+                      onClick={() => void handleRun(macro)}
                       disabled={running}
                       title={t.macrosRunTitle}
                       style={{
@@ -642,7 +1019,7 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
                   </div>
                 </div>
 
-                {/* Metadata Badges: / Slash Alias, Shortcut Tag, Schedule Status & Trigger tags */}
+                {/* Metadata Badges: / Slash Alias, Shortcut Tag, Schedule Status, Params & Trigger tags */}
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 4, alignItems: "center" }}>
                   {cfg.slashAlias && (
                     <span className="macro-badge slash">
@@ -665,6 +1042,12 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
                       {cfg.notifyOnComplete && <Bell size={9} />}
                     </span>
                   )}
+                  {macroParams.map((p) => (
+                    <span key={p.name} className="macro-badge param">
+                      <Braces size={9} />
+                      {`{{${p.name}}}`}
+                    </span>
+                  ))}
                   {macro.triggers.map((tr) => (
                     <span
                       key={tr}
@@ -680,6 +1063,60 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
                     </span>
                   ))}
                 </div>
+
+                {/* Compact Inline Parameter Input Runner */}
+                {paramRunnerOpen && (
+                  <form
+                    className="macro-param-runner"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleRun(macro, paramValues);
+                    }}
+                  >
+                    <div className="macro-param-runner-title">
+                      <Braces size={12} color="#7dd3fc" />
+                      <span>{t.macrosParamsPromptTitle}</span>
+                    </div>
+                    <div className="macro-param-fields-grid">
+                      {macroParams.map((spec) => (
+                        <label key={spec.name} className="macro-schedule-field">
+                          <span>
+                            {spec.label}
+                            {spec.defaultValue ? ` (${t.macrosParamDefaultHint}: ${spec.defaultValue})` : ""}
+                          </span>
+                          <input
+                            type="text"
+                            value={paramValues[spec.name] ?? spec.defaultValue}
+                            onChange={(e) =>
+                              setParamValues((prev) => ({ ...prev, [spec.name]: e.target.value }))
+                            }
+                            placeholder={spec.defaultValue || t.macrosParamInputPlaceholder}
+                            style={inputStyle}
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                      <button
+                        type="button"
+                        className="console-btn ghost"
+                        onClick={() => setParamRunnerId(null)}
+                        style={{ padding: "4px 10px", fontSize: 11 }}
+                      >
+                        {t.macrosCancelBtn}
+                      </button>
+                      <button
+                        type="submit"
+                        className="console-btn primary"
+                        disabled={running}
+                        style={{ padding: "4px 12px", fontSize: 11 }}
+                      >
+                        <Play size={10} />
+                        {running ? "..." : t.macrosParamsRunBtn}
+                      </button>
+                    </div>
+                  </form>
+                )}
 
                 {/* Inline Alias, Shortcut & Schedule Editor */}
                 {editingSched && (

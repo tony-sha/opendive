@@ -4,11 +4,28 @@
 // 3. Per-task acceleration telemetry (accelHits: { instant, axDirect, visionFallback })
 
 import {
+  closeMatchingTab,
+  getActiveBrowserTab,
+  listBrowserTabs,
   normalizeBrowserName,
+  openBrowserUrl,
+  reloadActiveTab,
   SUPPORTED_BROWSERS,
+  switchBrowserTab,
   validateHttpUrl,
+  type BrowserBridgeOptions,
+  type BrowserTabInfo,
   type SupportedBrowser
 } from "../adapters/browser-bridge.js";
+import {
+  cdpClickSelector,
+  cdpNavigate,
+  cdpTypeSelector,
+  listCdpPages,
+  probeCdpStatus,
+  type CdpActionResult,
+  type CdpBridgeOptions
+} from "../adapters/cdp-bridge.js";
 import type { DesktopAdapter } from "../adapters/types.js";
 import { evaluateAppGuardrailDetail, type AppGuardrailsConfig } from "./app-guardrails.js";
 import { InstantCommandMatcher, type InstantMatch } from "./instant-commands.js";
@@ -40,7 +57,16 @@ export type BrowserFastPathAction =
   | { action: "switch"; queryOrIndex: string | number; browser?: SupportedBrowser }
   | { action: "open"; url: string; browser?: SupportedBrowser }
   | { action: "reload"; browser?: SupportedBrowser }
-  | { action: "close"; query: string; browser?: SupportedBrowser };
+  | { action: "close"; query: string; browser?: SupportedBrowser }
+  | { action: "click_dom"; selector: string; pageId?: string; browser?: SupportedBrowser }
+  | {
+      action: "type_dom";
+      selector: string;
+      text: string;
+      pressEnter?: boolean;
+      pageId?: string;
+      browser?: SupportedBrowser;
+    };
 
 export interface BrowserGuardrailResult {
   allowed: boolean;
@@ -61,6 +87,27 @@ export interface HybridDispatchResult {
   method: string;
   usedAxDirect: boolean;
   usedVisionFallback: boolean;
+}
+
+export interface BrowserActionExecutionOptions {
+  cdpOptions?: CdpBridgeOptions;
+  cdpProbeTimeoutMs?: number;
+  browserBridgeOptions?: BrowserBridgeOptions;
+  allowedBrowsers?: SupportedBrowser[];
+  blockedBrowsers?: SupportedBrowser[];
+  isTabAllowed?: (tab: { browser?: string; title?: string; url?: string }) => {
+    allowed: boolean;
+    reason?: string;
+  };
+  onFallbackOpenUrl?: (url: string) => Promise<void>;
+}
+
+export interface BrowserActionExecutionResult {
+  ok: boolean;
+  channel: "cdp" | "applescript" | "os_open";
+  summaryText: string;
+  data?: Record<string, unknown>;
+  error?: string;
 }
 
 export const PRESSABLE_AX_ROLES = new Set<string>([
@@ -1010,7 +1057,7 @@ export class HybridExecutor {
   }
 
   /**
-   * Executes a `text` / `type #N` command preferring native `axSetValue` when targeting
+   * Executes a `text` / `type #N` / `type_target` command preferring native `axSetValue` when targeting
    * a SoM input or native focused input field, seamlessly falling back to clipboard/typing input.
    */
   async dispatchText(
@@ -1019,7 +1066,7 @@ export class HybridExecutor {
     snapshot: DesktopSnapshot,
     delayMs: number,
     resolvedElement?: AxElement,
-    options?: { forceCgEvent?: boolean }
+    options?: { forceCgEvent?: boolean; focusByClick?: boolean }
   ): Promise<HybridDispatchResult> {
     const hitElement =
       resolvedElement ??
@@ -1058,6 +1105,14 @@ export class HybridExecutor {
       }
     }
 
+    if (options?.focusByClick && typeof cmd.x === "number" && typeof cmd.y === "number") {
+      await adapter.click(cmd.x, cmd.y, "left", 1, {
+        somId: cmd.somId,
+        element: hitElement,
+        skipAx: true
+      });
+    }
+
     if (adapter.axSetValue) {
       await adapter.typeText(cmd.content, delayMs, {
         somId: cmd.somId,
@@ -1076,5 +1131,455 @@ export class HybridExecutor {
       usedAxDirect: false,
       usedVisionFallback: true
     };
+  }
+
+  /**
+   * Executes a browser action preferring local Chrome/Arc/Edge CDP (`cdp-bridge.ts`)
+   * when connected, and seamlessly falling back to AppleScript (`browser-bridge.ts`).
+   */
+  async executeBrowserAction(
+    actionSpec: BrowserFastPathAction,
+    options: BrowserActionExecutionOptions = {}
+  ): Promise<BrowserActionExecutionResult> {
+    const blockedSet = new Set(options.blockedBrowsers ?? []);
+    const allowedBrowsers = options.allowedBrowsers;
+    const isTabAllowed = options.isTabAllowed ?? (() => ({ allowed: true }));
+
+    // 1. Try CDP Light Channel first for Chromium-family browsers when connected
+    const canTryCdp =
+      actionSpec.browser !== "Safari" &&
+      (actionSpec.action === "list" ||
+        actionSpec.action === "active" ||
+        actionSpec.action === "open" ||
+        actionSpec.action === "click_dom" ||
+        actionSpec.action === "type_dom");
+
+    if (canTryCdp) {
+      const cdpOpts: CdpBridgeOptions = {
+        ...options.cdpOptions,
+        probeTimeoutMs: options.cdpProbeTimeoutMs ?? options.cdpOptions?.probeTimeoutMs ?? 300
+      };
+      const status = await probeCdpStatus(cdpOpts).catch(() => null);
+      if (status?.available) {
+        const cdpBrowser = normalizeBrowserName(status.browser ?? "");
+        const browserAllowed =
+          cdpBrowser !== null &&
+          !blockedSet.has(cdpBrowser) &&
+          (!actionSpec.browser ||
+            cdpBrowser.toLowerCase() === actionSpec.browser.toLowerCase()) &&
+          (!allowedBrowsers || allowedBrowsers.includes(cdpBrowser));
+
+        if (browserAllowed) {
+          const pagesRes = await listCdpPages(cdpOpts).catch(() => null);
+          if (pagesRes?.available) {
+            if (actionSpec.action === "list") {
+              const safeTabs: BrowserTabInfo[] = pagesRes.pages
+                .map((p, idx) => ({
+                  browser: cdpBrowser,
+                  windowIndex: 1,
+                  tabIndex: idx + 1,
+                  title: p.title,
+                  url: p.url,
+                  active: idx === 0
+                }))
+                .filter((t) => isTabAllowed(t).allowed);
+              return {
+                ok: true,
+                channel: "cdp",
+                data: { tabs: safeTabs, browser: cdpBrowser, cdpPort: pagesRes.port },
+                summaryText: `Listed ${safeTabs.length} browser tab(s) via CDP`
+              };
+            }
+
+            if (actionSpec.action === "active") {
+              const first = pagesRes.pages[0];
+              if (first) {
+                const tab: BrowserTabInfo = {
+                  browser: cdpBrowser,
+                  windowIndex: 1,
+                  tabIndex: 1,
+                  title: first.title,
+                  url: first.url,
+                  active: true
+                };
+                const tabGuard = isTabAllowed(tab);
+                if (!tabGuard.allowed) {
+                  const err = tabGuard.reason ?? "Active tab blocked by guardrail";
+                  return { ok: false, channel: "cdp", summaryText: err, error: err };
+                }
+                return {
+                  ok: true,
+                  channel: "cdp",
+                  data: { browser: cdpBrowser, tab, cdpPort: pagesRes.port },
+                  summaryText: `${tab.title || tab.url}`
+                };
+              }
+            }
+
+            if (actionSpec.action === "open") {
+              const first = pagesRes.pages[0];
+              if (first) {
+                const targetTab: BrowserTabInfo = {
+                  browser: cdpBrowser,
+                  windowIndex: 1,
+                  tabIndex: 1,
+                  title: first.title,
+                  url: first.url,
+                  active: true
+                };
+                const tabGuard = isTabAllowed(targetTab);
+                if (!tabGuard.allowed) {
+                  const err = tabGuard.reason ?? "Target tab blocked by guardrail";
+                  return { ok: false, channel: "cdp", summaryText: err, error: err };
+                }
+                const navRes = await cdpNavigate(first.id, actionSpec.url, cdpOpts);
+                if (navRes.ok) {
+                  return {
+                    ok: true,
+                    channel: "cdp",
+                    data: {
+                      browser: cdpBrowser,
+                      url: navRes.url ?? actionSpec.url,
+                      pageId: navRes.pageId,
+                      cdpPort: pagesRes.port
+                    },
+                    summaryText: `Opened ${navRes.url ?? actionSpec.url} via CDP`
+                  };
+                }
+              }
+            }
+
+            if (actionSpec.action === "click_dom") {
+              const targetPage =
+                (actionSpec.pageId
+                  ? pagesRes.pages.find((p) => p.id === actionSpec.pageId)
+                  : undefined) ?? pagesRes.pages[0];
+              if (targetPage) {
+                const clickRes = await this.cdpClickIfAvailable(
+                  targetPage.id,
+                  actionSpec.selector,
+                  {
+                    ...cdpOpts,
+                    blockedBrowsers: options.blockedBrowsers,
+                    allowedBrowsers: options.allowedBrowsers,
+                    isTabAllowed: options.isTabAllowed
+                  }
+                );
+                if (clickRes.ok) {
+                  return {
+                    ok: true,
+                    channel: "cdp",
+                    data: {
+                      browser: cdpBrowser,
+                      pageId: targetPage.id,
+                      selector: actionSpec.selector,
+                      detail: clickRes.detail,
+                      cdpPort: pagesRes.port
+                    },
+                    summaryText: `Clicked ${actionSpec.selector} via CDP`
+                  };
+                }
+                return {
+                  ok: false,
+                  channel: "cdp",
+                  error: clickRes.error ?? "CDP click failed",
+                  summaryText: clickRes.error ?? "CDP click failed"
+                };
+              }
+            }
+
+            if (actionSpec.action === "type_dom") {
+              const targetPage =
+                (actionSpec.pageId
+                  ? pagesRes.pages.find((p) => p.id === actionSpec.pageId)
+                  : undefined) ?? pagesRes.pages[0];
+              if (targetPage) {
+                const typeRes = await this.cdpTypeIfAvailable(
+                  targetPage.id,
+                  actionSpec.selector,
+                  actionSpec.text,
+                  {
+                    ...cdpOpts,
+                    pressEnter: actionSpec.pressEnter,
+                    blockedBrowsers: options.blockedBrowsers,
+                    allowedBrowsers: options.allowedBrowsers,
+                    isTabAllowed: options.isTabAllowed
+                  }
+                );
+                if (typeRes.ok) {
+                  return {
+                    ok: true,
+                    channel: "cdp",
+                    data: {
+                      browser: cdpBrowser,
+                      pageId: targetPage.id,
+                      selector: actionSpec.selector,
+                      detail: typeRes.detail,
+                      cdpPort: pagesRes.port
+                    },
+                    summaryText: `Typed into ${actionSpec.selector} via CDP`
+                  };
+                }
+                return {
+                  ok: false,
+                  channel: "cdp",
+                  error: typeRes.error ?? "CDP type failed",
+                  summaryText: typeRes.error ?? "CDP type failed"
+                };
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (actionSpec.action === "click_dom" || actionSpec.action === "type_dom") {
+      const err = "CDP browser DOM action unavailable or blocked by guardrail";
+      return { ok: false, channel: "cdp", error: err, summaryText: err };
+    }
+
+    // 2. Fallback to AppleScript browser-bridge.ts
+    const bridgeOpts = options.browserBridgeOptions;
+    if (actionSpec.action === "list") {
+      if (!actionSpec.browser && blockedSet.size > 0 && allowedBrowsers && allowedBrowsers.length > 0) {
+        const tabs: BrowserTabInfo[] = [];
+        for (const b of allowedBrowsers) {
+          const r = await listBrowserTabs(b, bridgeOpts);
+          if (r.ok) tabs.push(...r.tabs);
+        }
+        const safeTabs = tabs.filter((t) => isTabAllowed(t).allowed);
+        return {
+          ok: true,
+          channel: "applescript",
+          data: { tabs: safeTabs },
+          summaryText: `Listed ${safeTabs.length} browser tab(s)`
+        };
+      }
+      const r = await listBrowserTabs(actionSpec.browser, bridgeOpts);
+      if (r.ok) {
+        const safeTabs = r.tabs.filter((t) => isTabAllowed(t).allowed);
+        return {
+          ok: true,
+          channel: "applescript",
+          data: { tabs: safeTabs, browser: r.browser },
+          summaryText: `Listed ${safeTabs.length} browser tab(s)`
+        };
+      }
+      return {
+        ok: false,
+        channel: "applescript",
+        error: r.error,
+        summaryText: r.error ?? "Failed to list browser tabs"
+      };
+    }
+
+    if (actionSpec.action === "active") {
+      const targetBrowser =
+        actionSpec.browser ??
+        (blockedSet.size > 0 && allowedBrowsers?.length ? allowedBrowsers[0] : undefined);
+      const r = await getActiveBrowserTab(targetBrowser, bridgeOpts);
+      if (r.ok && r.tab) {
+        const tabGuard = isTabAllowed(r.tab);
+        if (!tabGuard.allowed) {
+          const err = tabGuard.reason ?? "Active tab blocked by guardrail";
+          return { ok: false, channel: "applescript", error: err, summaryText: err };
+        }
+        return {
+          ok: true,
+          channel: "applescript",
+          data: { browser: r.browser, tab: r.tab },
+          summaryText: `${r.tab.title || r.tab.url}`
+        };
+      }
+      return {
+        ok: false,
+        channel: "applescript",
+        error: r.error,
+        summaryText: r.error ?? "Failed to get active browser tab"
+      };
+    }
+
+    if (actionSpec.action === "switch") {
+      let res = null;
+      if (!actionSpec.browser && blockedSet.size > 0 && allowedBrowsers?.length) {
+        for (const b of allowedBrowsers) {
+          const attempt = await switchBrowserTab(actionSpec.queryOrIndex, b, bridgeOpts);
+          if (attempt.ok) {
+            res = attempt;
+            break;
+          }
+          res = attempt;
+        }
+      } else {
+        res = await switchBrowserTab(actionSpec.queryOrIndex, actionSpec.browser, bridgeOpts);
+      }
+      if (res?.ok) {
+        return {
+          ok: true,
+          channel: "applescript",
+          data: { browser: res.browser, tab: res.tab },
+          summaryText: `Switched to ${res.tab?.title || actionSpec.queryOrIndex}`
+        };
+      }
+      const err = res?.error ?? "Failed to switch tab";
+      return { ok: false, channel: "applescript", error: err, summaryText: err };
+    }
+
+    if (actionSpec.action === "reload") {
+      const targetBrowser =
+        actionSpec.browser ??
+        (blockedSet.size > 0 && allowedBrowsers?.length ? allowedBrowsers[0] : undefined);
+      const res = await reloadActiveTab(targetBrowser, bridgeOpts);
+      if (res.ok) {
+        return {
+          ok: true,
+          channel: "applescript",
+          data: { browser: res.browser, tab: res.tab },
+          summaryText: `Reloaded ${res.tab?.title || res.browser || "tab"}`
+        };
+      }
+      const err = res.error ?? "Failed to reload tab";
+      return { ok: false, channel: "applescript", error: err, summaryText: err };
+    }
+
+    if (actionSpec.action === "close") {
+      let res = null;
+      if (!actionSpec.browser && blockedSet.size > 0 && allowedBrowsers?.length) {
+        for (const b of allowedBrowsers) {
+          const attempt = await closeMatchingTab(actionSpec.query, b, bridgeOpts);
+          if (attempt.ok) {
+            res = attempt;
+            break;
+          }
+          res = attempt;
+        }
+      } else {
+        res = await closeMatchingTab(actionSpec.query, actionSpec.browser, bridgeOpts);
+      }
+      if (res?.ok) {
+        return {
+          ok: true,
+          channel: "applescript",
+          data: { browser: res.browser, closed: res.closed },
+          summaryText: `Closed ${res.closed?.title || actionSpec.query}`
+        };
+      }
+      const err = res?.error ?? "Failed to close tab";
+      return { ok: false, channel: "applescript", error: err, summaryText: err };
+    }
+
+    // actionSpec.action === "open"
+    const targetBrowser =
+      actionSpec.browser ??
+      (blockedSet.size > 0 && allowedBrowsers?.length ? allowedBrowsers[0] : undefined);
+    const res = await openBrowserUrl(actionSpec.url, targetBrowser, bridgeOpts);
+    if (res.ok) {
+      return {
+        ok: true,
+        channel: "applescript",
+        data: { browser: res.browser, url: res.url, tab: res.tab },
+        summaryText: `Opened ${res.url}`
+      };
+    }
+    if (res.fallbackRecommended && options.onFallbackOpenUrl) {
+      await options.onFallbackOpenUrl(actionSpec.url);
+      return {
+        ok: true,
+        channel: "os_open",
+        data: { url: actionSpec.url },
+        summaryText: `Opened ${actionSpec.url}`
+      };
+    }
+    const err = res.error ?? "Failed to open URL";
+    return { ok: false, channel: "applescript", error: err, summaryText: err };
+  }
+
+  private async verifyCdpDomGuardrails(
+    pageId: string,
+    options?: CdpBridgeOptions &
+      Pick<BrowserActionExecutionOptions, "blockedBrowsers" | "allowedBrowsers" | "isTabAllowed">
+  ): Promise<{ ok: true; browser: SupportedBrowser } | { ok: false; error: string }> {
+    const cdpOpts: CdpBridgeOptions = {
+      ...options,
+      probeTimeoutMs: options?.probeTimeoutMs ?? 300
+    };
+    const status = await probeCdpStatus(cdpOpts).catch(() => null);
+    if (!status?.available) {
+      return { ok: false, error: status?.reason ?? "CDP debugging port unavailable" };
+    }
+    const cdpBrowser = normalizeBrowserName(status.browser ?? "");
+    if (!cdpBrowser) {
+      return { ok: false, error: `Unrecognized CDP browser "${status.browser ?? ""}" blocked by guardrail` };
+    }
+    const blockedSet = new Set(options?.blockedBrowsers ?? []);
+    if (blockedSet.has(cdpBrowser)) {
+      return { ok: false, error: `Browser "${cdpBrowser}" is blocked by guardrail` };
+    }
+    if (options?.allowedBrowsers && !options.allowedBrowsers.includes(cdpBrowser)) {
+      return { ok: false, error: `Browser "${cdpBrowser}" is not in allowedBrowsers` };
+    }
+    const pagesRes = await listCdpPages(cdpOpts).catch(() => null);
+    if (!pagesRes?.available) {
+      return { ok: false, error: pagesRes?.error ?? "Unable to list CDP pages" };
+    }
+    const page = pagesRes.pages.find((p) => p.id === pageId);
+    if (!page) {
+      return { ok: false, error: `CDP page "${pageId}" not found` };
+    }
+    const tabGuard = options?.isTabAllowed
+      ? options.isTabAllowed({ browser: cdpBrowser, title: page.title, url: page.url })
+      : evaluateBrowserBridgeGuardrail({
+          browser: cdpBrowser,
+          targetTitle: page.title,
+          targetUrl: page.url,
+          privacyShield: true
+        });
+    if (!tabGuard.allowed) {
+      return { ok: false, error: tabGuard.reason ?? "Target tab blocked by guardrail" };
+    }
+    return { ok: true, browser: cdpBrowser };
+  }
+
+  async cdpClickIfAvailable(
+    pageId: string,
+    selector: string,
+    options?: CdpBridgeOptions &
+      Pick<BrowserActionExecutionOptions, "blockedBrowsers" | "allowedBrowsers" | "isTabAllowed">
+  ): Promise<CdpActionResult> {
+    const guard = await this.verifyCdpDomGuardrails(pageId, options);
+    if (!guard.ok) {
+      return {
+        ok: false,
+        available: false,
+        pageId,
+        selector,
+        fallbackRecommended: true,
+        error: guard.error
+      };
+    }
+    return cdpClickSelector(pageId, selector, options);
+  }
+
+  async cdpTypeIfAvailable(
+    pageId: string,
+    selector: string,
+    text: string,
+    options?: CdpBridgeOptions &
+      Pick<BrowserActionExecutionOptions, "blockedBrowsers" | "allowedBrowsers" | "isTabAllowed"> & {
+        pressEnter?: boolean;
+      }
+  ): Promise<CdpActionResult> {
+    const guard = await this.verifyCdpDomGuardrails(pageId, options);
+    if (!guard.ok) {
+      return {
+        ok: false,
+        available: false,
+        pageId,
+        selector,
+        fallbackRecommended: true,
+        error: guard.error
+      };
+    }
+    return cdpTypeSelector(pageId, selector, text, options);
   }
 }

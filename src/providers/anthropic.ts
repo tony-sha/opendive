@@ -1,7 +1,12 @@
 // Anthropic Claude Multimodal Streaming Vision Planner (Direct Fetch SSE, Zero SDK)
 
 import { formatProviderHttpError, joinUrlPath, proxyFetch } from "./http.js";
-import { buildOpenDiveSystemPrompt, type PlanRequest, type PlannerProvider } from "./types.js";
+import {
+  buildOpenDiveSystemPrompt,
+  extractPrunedTurnMessages,
+  type PlanRequest,
+  type PlannerProvider
+} from "./types.js";
 
 export class AnthropicProvider implements PlannerProvider {
   readonly id: string;
@@ -36,6 +41,11 @@ export class AnthropicProvider implements PlannerProvider {
     }
     content.push({ type: "text", text: req.prompt });
 
+    const priorTurns = extractPrunedTurnMessages(req.conversationMessages).map((m) => ({
+      role: m.role,
+      content: m.text
+    }));
+
     const res = await proxyFetch(joinUrlPath(this.baseUrl, "/messages"), {
       method: "POST",
       signal: req.signal,
@@ -49,7 +59,7 @@ export class AnthropicProvider implements PlannerProvider {
         max_tokens: req.maxTokens ?? 512,
         stream: true,
         system: systemPrompt,
-        messages: [{ role: "user", content }]
+        messages: [...priorTurns, { role: "user", content }]
       })
     });
 

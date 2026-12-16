@@ -3600,15 +3600,27 @@ final class LiveStepPillPanel: NSPanel, NSTextFieldDelegate {
     }
 }
 
-// MARK: - Ask 只读问屏可复制结果卡（AskResultPanel）
+// MARK: - Ask 只读问屏多轮追问与一键转执行卡片（AskResultPanel）
 
-final class AskResultPanel: NSPanel {
+struct AskConversationTurn {
+    let id: String?
+    let question: String
+    var answer: String
+    var isLoading: Bool
+    var isError: Bool
+}
+
+final class AskResultPanel: NSPanel, NSTextFieldDelegate {
     var onDismiss: (() -> Void)?
+    var onRequestFollowUpFocus: (() -> Void)?
+    var onFollowUpSubmit: ((String, String?) -> Void)?
+    var onRunAsAction: ((String?, String?, String?, String?) -> Void)?
 
     private let shadowPad: CGFloat = 16
     private let cardWidth: CGFloat = 580
     private let cornerRadius: CGFloat = 16
     private let headerHeight: CGFloat = 38
+    private let footerHeight: CGFloat = 46
 
     private let rootCanvas = NSView(frame: .zero)
     private let shadowWrapper = NSView(frame: .zero)
@@ -3623,6 +3635,15 @@ final class AskResultPanel: NSPanel {
     private let scrollView = NSScrollView(frame: .zero)
     private let textView = NSTextView(frame: .zero)
 
+    private let footerDivider = NSView(frame: .zero)
+    private let followUpContainer = NSView(frame: .zero)
+    private let followUpField = ComposerTextField(frame: .zero)
+    private let followUpSendButton = GlassIconButton(frame: .zero)
+    private let runAsActionButton = ConfirmPillButton(frame: .zero)
+
+    private var turns: [AskConversationTurn] = []
+    private(set) var conversationId: String?
+    private(set) var latestAskId: String?
     private var currentAnswerText = ""
     private var isEnglish = false
     private var copyResetWork: DispatchWorkItem?
@@ -3631,7 +3652,7 @@ final class AskResultPanel: NSPanel {
 
     init() {
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 612, height: 180),
+            contentRect: NSRect(x: 0, y: 0, width: 612, height: 226),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -3649,8 +3670,26 @@ final class AskResultPanel: NSPanel {
         setupViews()
     }
 
-    override var canBecomeKey: Bool { false }
+    override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown || event.type == .rightMouseDown {
+            let pt = event.locationInWindow
+            let containerRect = followUpContainer.convert(followUpContainer.bounds, to: nil)
+            if containerRect.contains(pt) {
+                onRequestFollowUpFocus?()
+            }
+        }
+        super.sendEvent(event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if followUpField.performKeyEquivalent(with: event) {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     private func setupViews() {
         rootCanvas.wantsLayer = true
@@ -3737,16 +3776,82 @@ final class AskResultPanel: NSPanel {
         scrollView.documentView = textView
         glassView.addSubview(scrollView)
 
+        footerDivider.wantsLayer = true
+        footerDivider.layer?.backgroundColor = NSColor(white: 1.0, alpha: 0.09).cgColor
+        glassView.addSubview(footerDivider)
+
+        followUpContainer.wantsLayer = true
+        followUpContainer.layer?.cornerRadius = 10
+        followUpContainer.layer?.backgroundColor = NSColor(white: 1.0, alpha: 0.07).cgColor
+        followUpContainer.layer?.borderWidth = 1.0
+        followUpContainer.layer?.borderColor = NSColor(white: 1.0, alpha: 0.14).cgColor
+        glassView.addSubview(followUpContainer)
+
+        followUpField.isEditable = true
+        followUpField.isSelectable = true
+        followUpField.allowsEditingTextAttributes = false
+        followUpField.importsGraphics = false
+        followUpField.isBordered = false
+        followUpField.drawsBackground = false
+        followUpField.focusRingType = .none
+        followUpField.textColor = .white
+        followUpField.font = NSFont.systemFont(ofSize: 12.5, weight: .regular)
+        followUpField.cell?.usesSingleLineMode = true
+        followUpField.cell?.lineBreakMode = .byTruncatingHead
+        followUpField.delegate = self
+        followUpContainer.addSubview(followUpField)
+
+        followUpSendButton.cornerRadiusValue = 11
+        followUpSendButton.restBackgroundColor = NSColor(srgbRed: 0.22, green: 0.74, blue: 0.97, alpha: 0.90)
+        followUpSendButton.hoverBackgroundColor = NSColor(srgbRed: 0.35, green: 0.80, blue: 0.99, alpha: 1.0)
+        followUpSendButton.setSymbol("arrow.up", pointSize: 11, weight: .bold, tint: NSColor(srgbRed: 0.04, green: 0.07, blue: 0.12, alpha: 1.0))
+        followUpSendButton.target = self
+        followUpSendButton.action = #selector(handleFollowUpSendTap)
+        followUpContainer.addSubview(followUpSendButton)
+
+        runAsActionButton.normalBG = NSColor(srgbRed: 0.08, green: 0.72, blue: 0.48, alpha: 0.28)
+        runAsActionButton.hoverBG = NSColor(srgbRed: 0.10, green: 0.82, blue: 0.56, alpha: 0.44)
+        runAsActionButton.borderColor = NSColor(srgbRed: 0.22, green: 0.90, blue: 0.65, alpha: 0.55)
+        runAsActionButton.labelColor = NSColor(srgbRed: 0.86, green: 1.0, blue: 0.94, alpha: 0.98)
+        runAsActionButton.title = "转为执行"
+        runAsActionButton.target = self
+        runAsActionButton.action = #selector(handleRunAsActionTap)
+        glassView.addSubview(runAsActionButton)
+
         contentView = rootCanvas
     }
 
-    func showLoading(question: String, anchorFrame: NSRect?, on screen: NSScreen, isEnglish: Bool) {
+    func focusFollowUpField() {
+        makeKeyAndOrderFront(nil)
+        makeFirstResponder(followUpField)
+        if let editor = followUpField.currentEditor() as? NSTextView {
+            editor.isRichText = false
+            editor.importsGraphics = false
+            editor.allowsUndo = true
+        }
+    }
+
+    func showLoading(
+        question: String,
+        anchorFrame: NSRect?,
+        on screen: NSScreen,
+        isEnglish: Bool,
+        isFollowUp: Bool = false
+    ) {
         let placeholder = isEnglish ? "Reading current screen and thinking…" : "正在读取当前屏幕并整理回答…"
-        present(
+        if !isFollowUp {
+            turns.removeAll()
+            conversationId = nil
+            latestAskId = nil
+        }
+        turns.append(AskConversationTurn(
+            id: nil,
             question: question,
             answer: placeholder,
             isLoading: true,
-            isError: false,
+            isError: false
+        ))
+        presentConversation(
             anchorFrame: anchorFrame,
             on: screen,
             isEnglish: isEnglish
@@ -3757,59 +3862,142 @@ final class AskResultPanel: NSPanel {
         question: String,
         answer: String,
         isError: Bool = false,
+        askId: String? = nil,
+        conversationId: String? = nil,
         anchorFrame: NSRect?,
         on screen: NSScreen,
         isEnglish: Bool
     ) {
-        present(
-            question: question,
-            answer: answer,
-            isLoading: false,
-            isError: isError,
+        if let cid = conversationId, !cid.isEmpty {
+            self.conversationId = cid
+        }
+        if let aid = askId, !aid.isEmpty {
+            self.latestAskId = aid
+        }
+        if let lastIdx = turns.indices.last, turns[lastIdx].isLoading {
+            turns[lastIdx] = AskConversationTurn(
+                id: askId ?? turns[lastIdx].id,
+                question: question,
+                answer: answer,
+                isLoading: false,
+                isError: isError
+            )
+        } else {
+            turns.append(AskConversationTurn(
+                id: askId,
+                question: question,
+                answer: answer,
+                isLoading: false,
+                isError: isError
+            ))
+        }
+        presentConversation(
             anchorFrame: anchorFrame,
             on: screen,
             isEnglish: isEnglish
         )
     }
 
-    private func present(
-        question: String,
-        answer: String,
-        isLoading: Bool,
-        isError: Bool,
+    private func buildConversationAttributedString() -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        let qFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        let qColor = NSColor(srgbRed: 0.45, green: 0.85, blue: 1.0, alpha: 0.96)
+        let bodyFont = NSFont.systemFont(ofSize: 13.5, weight: .regular)
+
+        let qPara = NSMutableParagraphStyle()
+        qPara.paragraphSpacingBefore = 6
+        qPara.paragraphSpacing = 3
+
+        let firstQPara = NSMutableParagraphStyle()
+        firstQPara.paragraphSpacing = 3
+
+        let bodyPara = NSMutableParagraphStyle()
+        bodyPara.lineSpacing = 3.5
+        bodyPara.paragraphSpacing = 6
+
+        let showQuestionHeaders = turns.count > 1
+        for (idx, turn) in turns.enumerated() {
+            if idx > 0 {
+                out.append(NSAttributedString(string: "\n"))
+            }
+            if showQuestionHeaders {
+                let prefix = isEnglish ? "Q\(idx + 1): " : "追问 \(idx + 1)："
+                let qDisplay = idx == 0 ? (isEnglish ? "Q1: \(turn.question)\n" : "问 1：\(turn.question)\n") : "\(prefix)\(turn.question)\n"
+                out.append(NSAttributedString(
+                    string: qDisplay,
+                    attributes: [
+                        .font: qFont,
+                        .foregroundColor: qColor,
+                        .paragraphStyle: idx == 0 ? firstQPara : qPara
+                    ]
+                ))
+            }
+            let bodyColor: NSColor = turn.isError
+                ? NSColor(srgbRed: 1.0, green: 0.74, blue: 0.74, alpha: 0.96)
+                : (turn.isLoading ? NSColor(white: 1.0, alpha: 0.62) : NSColor(white: 1.0, alpha: 0.94))
+            out.append(NSAttributedString(
+                string: turn.answer,
+                attributes: [
+                    .font: bodyFont,
+                    .foregroundColor: bodyColor,
+                    .paragraphStyle: bodyPara
+                ]
+            ))
+        }
+        return out
+    }
+
+    private func presentConversation(
         anchorFrame: NSRect?,
         on screen: NSScreen,
         isEnglish: Bool
     ) {
         self.isEnglish = isEnglish
-        self.currentAnswerText = isLoading ? "" : answer
+        let latestTurn = turns.last
+        let isAnyLoading = turns.contains { $0.isLoading }
+        let hasErrorOnly = (latestTurn?.isError == true) && !(turns.contains { !$0.isLoading && !$0.isError && !$0.answer.isEmpty })
+
+        self.currentAnswerText = turns.last(where: { !$0.isLoading && !$0.isError && !$0.answer.isEmpty })?.answer ?? ""
         copyResetWork?.cancel()
 
-        questionLabel.stringValue = question
-        copyButton.isEnabled = !isLoading && !answer.isEmpty
+        let headerQuestion = turns.first?.question ?? latestTurn?.question ?? ""
+        if turns.count > 1 {
+            let turnTag = isEnglish ? " (\(turns.count) turns)" : "（\(turns.count) 轮对话）"
+            questionLabel.stringValue = headerQuestion + turnTag
+        } else {
+            questionLabel.stringValue = headerQuestion
+        }
+
+        copyButton.isEnabled = !currentAnswerText.isEmpty
         copyButton.alphaValue = copyButton.isEnabled ? 1.0 : 0.45
         copyButton.title = isEnglish ? "Copy" : "复制"
         closeButton.toolTip = isEnglish ? "Close (Esc)" : "关闭 (Esc)"
 
-        tintOverlay.layer?.borderColor = (isError
+        let placeholder = isEnglish ? "Ask a follow-up… (Enter to send)" : "继续追问…（回车发送，支持粘贴）"
+        followUpField.placeholderAttributedString = NSAttributedString(
+            string: placeholder,
+            attributes: [
+                .foregroundColor: NSColor(white: 1.0, alpha: 0.42),
+                .font: NSFont.systemFont(ofSize: 12.5, weight: .regular)
+            ]
+        )
+        followUpField.isEnabled = !isAnyLoading
+        followUpSendButton.isEnabled = !isAnyLoading
+        followUpSendButton.alphaValue = isAnyLoading ? 0.45 : 1.0
+        followUpSendButton.toolTip = isEnglish ? "Send follow-up (Enter)" : "发送追问 (Enter)"
+
+        runAsActionButton.title = isEnglish ? "Run as Action" : "转为执行"
+        runAsActionButton.isEnabled = !isAnyLoading && !hasErrorOnly && !turns.isEmpty
+        runAsActionButton.alphaValue = runAsActionButton.isEnabled ? 1.0 : 0.45
+        runAsActionButton.toolTip = isEnglish
+            ? "Convert this Q&A into desktop control action"
+            : "将该问答转为桌面操控执行"
+
+        tintOverlay.layer?.borderColor = ((latestTurn?.isError == true)
             ? NSColor(srgbRed: 0.96, green: 0.36, blue: 0.36, alpha: 0.55)
             : NSColor(srgbRed: 0.22, green: 0.74, blue: 0.97, alpha: 0.34)).cgColor
 
-        let bodyFont = NSFont.systemFont(ofSize: 13.5, weight: .regular)
-        let bodyColor: NSColor = isError
-            ? NSColor(srgbRed: 1.0, green: 0.74, blue: 0.74, alpha: 0.96)
-            : (isLoading ? NSColor(white: 1.0, alpha: 0.62) : NSColor(white: 1.0, alpha: 0.94))
-
-        let para = NSMutableParagraphStyle()
-        para.lineSpacing = 3.5
-        let attr = NSAttributedString(
-            string: answer,
-            attributes: [
-                .font: bodyFont,
-                .foregroundColor: bodyColor,
-                .paragraphStyle: para
-            ]
-        )
+        let attr = buildConversationAttributedString()
         textView.textStorage?.setAttributedString(attr)
 
         let textContentW = cardWidth - 36
@@ -3818,8 +4006,8 @@ final class AskResultPanel: NSPanel {
             lm.ensureLayout(for: tc)
         }
         let usedHeight = textView.layoutManager?.usedRect(for: textView.textContainer!).height ?? 60
-        let scrollH = min(280, max(54, ceil(usedHeight + 16)))
-        let cardH = headerHeight + 1 + scrollH + 10
+        let scrollH = min(280, max(64, ceil(usedHeight + 16)))
+        let cardH = headerHeight + 1 + scrollH + 1 + footerHeight
         let winW = cardWidth + shadowPad * 2
         let winH = cardH + shadowPad * 2
 
@@ -3860,8 +4048,25 @@ final class AskResultPanel: NSPanel {
         questionLabel.frame = NSRect(x: 38, y: headerY + 10, width: max(120, copyButton.frame.minX - 46), height: 18)
         divider.frame = NSRect(x: 14, y: headerY, width: cardWidth - 28, height: 1)
 
-        scrollView.frame = NSRect(x: 14, y: 8, width: cardWidth - 28, height: scrollH)
-        textView.frame = NSRect(x: 0, y: 0, width: scrollView.contentSize.width, height: max(scrollH, ceil(usedHeight + 14)))
+        scrollView.frame = NSRect(x: 14, y: footerHeight + 1, width: cardWidth - 28, height: scrollH)
+        let docH = max(scrollH, ceil(usedHeight + 14))
+        textView.frame = NSRect(x: 0, y: 0, width: scrollView.contentSize.width, height: docH)
+
+        footerDivider.frame = NSRect(x: 14, y: footerHeight, width: cardWidth - 28, height: 1)
+        let actionBtnW: CGFloat = isEnglish ? 106 : 86
+        runAsActionButton.frame = NSRect(x: cardWidth - 14 - actionBtnW, y: 9, width: actionBtnW, height: 28)
+
+        let inputBoxW = max(180, runAsActionButton.frame.minX - 14 - 8)
+        followUpContainer.frame = NSRect(x: 14, y: 8, width: inputBoxW, height: 30)
+        followUpSendButton.frame = NSRect(x: inputBoxW - 4 - 22, y: 4, width: 22, height: 22)
+        followUpField.frame = NSRect(x: 10, y: 6, width: max(100, followUpSendButton.frame.minX - 16), height: 18)
+
+        // 自动滚到底部，确保最新追问回答可见
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let endLoc = (self.textView.string as NSString).length
+            self.textView.scrollRangeToVisible(NSRange(location: endLoc, length: 0))
+        }
 
         shouldBeVisible = true
         presentationGeneration &+= 1
@@ -3886,6 +4091,9 @@ final class AskResultPanel: NSPanel {
         shouldBeVisible = false
         presentationGeneration &+= 1
         let dismissGen = presentationGeneration
+        followUpField.stringValue = ""
+        makeFirstResponder(nil)
+        resignKey()
         guard isVisible else { return }
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.13
@@ -3898,6 +4106,29 @@ final class AskResultPanel: NSPanel {
             self.orderOut(nil)
             self.alphaValue = 1.0
         })
+    }
+
+    private func submitFollowUpIfReady() {
+        let isAnyLoading = turns.contains { $0.isLoading }
+        guard !isAnyLoading else { return }
+        let q = followUpField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        followUpField.stringValue = ""
+        onFollowUpSubmit?(q, conversationId)
+    }
+
+    @objc private func handleFollowUpSendTap() {
+        submitFollowUpIfReady()
+    }
+
+    @objc private func handleRunAsActionTap() {
+        guard runAsActionButton.isEnabled else { return }
+        let lastValid = turns.last(where: { !$0.isLoading && !$0.isError })
+        let askId = latestAskId ?? lastValid?.id
+        let convId = conversationId
+        let q = lastValid?.question ?? turns.last?.question
+        let a = lastValid?.answer
+        onRunAsAction?(askId, convId, q, a)
     }
 
     @objc private func handleCopyTap() {
@@ -3918,6 +4149,21 @@ final class AskResultPanel: NSPanel {
     @objc private func handleCloseTap() {
         dismissAnimated()
         onDismiss?()
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if textView.hasMarkedText() {
+            return false
+        }
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            submitFollowUpIfReady()
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            handleCloseTap()
+            return true
+        }
+        return false
     }
 }
 
@@ -5022,7 +5268,30 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     private var frontmostWindowTitle: String = ""
     private var continuousVoice: Bool = false
     private var autoRefineVoice: Bool = true
+    private var voiceAutoSend: Bool = false
     private var userActivatedVoiceInSession: Bool = false
+    private var voiceTriggeredInCurrentDraft: Bool = false
+    private var isRecordingMacro: Bool = false
+    private var isRecorderBusy: Bool = false
+    private var macroEventMonitor: Any?
+    private var macroTextBuffer: String = ""
+    private var macroTextFlushWork: DispatchWorkItem?
+    private var macroLastObservedApp: String?
+    private var macroPendingScrollDx: Int = 0
+    private var macroPendingScrollDy: Int = 0
+    private var macroScrollFlushWork: DispatchWorkItem?
+    private let macroEventSerialQueue = DispatchQueue(label: "com.opendive.macro-recorder-events")
+    private static let protectedRecorderBundleIDs: Set<String> = [
+        "com.apple.keychainaccess",
+        "com.bitwarden.desktop",
+        "com.dashlane.dashlanephonefinal",
+        "com.nordsec.nordpass",
+        "me.proton.pass.catalyst",
+        "me.proton.pass.electron",
+        "com.1password.1password",
+        "com.agilebits.onepassword7",
+        "org.keepassxc.keepassxc"
+    ]
     private var voiceAnchorText: String = ""
     private var voiceConsumedTranscriptLen: Int = 0
     private var lastVoiceTranscript: String = ""
@@ -5122,9 +5391,15 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
             object: nil,
             queue: .main
         ) { [weak self] note in
-            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                  app.bundleIdentifier != Bundle.main.bundleIdentifier else { return }
-            self?.previousFrontmostApp = app
+            guard let self = self,
+                  let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            if self.isRecordingMacro {
+                self.flushMacroTextBuffer()
+                self.flushMacroScrollBuffer()
+            }
+            if app.bundleIdentifier != Bundle.main.bundleIdentifier {
+                self.previousFrontmostApp = app
+            }
         }
     }
 
@@ -5133,6 +5408,7 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        stopMacroEventMonitor(flushPending: false)
         permTimer?.invalidate()
         confirmRingPanel?.dismiss(animated: false)
         agentCursorPanel?.hide(animated: false)
@@ -5164,9 +5440,12 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                         : (self.isEnglish ? "Local server ready; connecting..." : "本地服务已就绪，正在同步实时通道…")
                 )
             case .stopped:
+                self.stopMacroEventMonitor(flushPending: false)
                 self.isConnected = false
                 self.isWorking = false
                 self.isPaused = false
+                self.isRecordingMacro = false
+                self.isRecorderBusy = false
                 self.currentStepIndex = nil
                 self.currentMaxSteps = nil
                 self.currentStepAction = ""
@@ -5174,9 +5453,11 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                 self.lastConfirmReason = nil
                 self.wsTask?.cancel(with: .goingAway, reason: nil)
                 self.wsTask = nil
+                self.refreshStatusBarIcon()
                 self.refreshOrbState()
                 self.refreshActionButton()
                 self.refreshLiveStepPill()
+                self.rebuildMenus()
                 self.setTransientFeedback(
                     self.isEnglish ? "Local server stopped · Restart from menu bar" : "本地服务已停止 · 可从顶部菜单栏重启"
                 )
@@ -5201,19 +5482,20 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
 
     // MARK: - 原生菜单栏 (NSStatusItem)
 
-    private func makeBlossomStatusBarImage(listening: Bool) -> NSImage {
+    private func makeBlossomStatusBarImage(listening: Bool, recordingMacro: Bool = false) -> NSImage {
+        let showRedDot = listening || recordingMacro
         let size = NSSize(width: 18, height: 18)
         let useLightInk: Bool = {
-            guard listening else { return false }
+            guard showRedDot else { return false }
             let appearance = statusItem?.button?.effectiveAppearance ?? NSApp.effectiveAppearance
             return appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         }()
-        let petalInk: NSColor = listening ? (useLightInk ? .white : .black) : .black
+        let petalInk: NSColor = showRedDot ? (useLightInk ? .white : .black) : .black
 
         let img = NSImage(size: size, flipped: false) { _ in
             let center = NSPoint(x: 9, y: 9)
 
-            // 纯净 4 瓣花朵 Blossom 矢量轮廓（无鼠标箭头），平时为系统模板图标；仅用户手动开麦时绘制右上角红点并切彩色渲染
+            // 纯净 4 瓣花朵 Blossom 矢量轮廓（无鼠标箭头），平时为系统模板图标；仅用户手动开麦或录制宏时绘制右上角红点并切彩色渲染
             for i in 0..<4 {
                 let angle = CGFloat(i) * (.pi / 2.0)
                 let dx = cos(angle) * 3.7
@@ -5238,7 +5520,7 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
             petalInk.setFill()
             core.fill()
 
-            if listening {
+            if showRedDot {
                 let dotRect = NSRect(x: 11.4, y: 11.4, width: 5.4, height: 5.4)
                 let haloRect = dotRect.insetBy(dx: -0.7, dy: -0.7)
                 (useLightInk ? NSColor.black.withAlphaComponent(0.48) : NSColor.white.withAlphaComponent(0.88)).setFill()
@@ -5250,15 +5532,22 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
 
             return true
         }
-        img.isTemplate = !listening
+        img.isTemplate = !showRedDot
         return img
     }
 
     private func refreshStatusBarIcon() {
         guard let button = statusItem?.button else { return }
-        button.image = makeBlossomStatusBarImage(listening: isListening)
+        button.image = makeBlossomStatusBarImage(listening: isListening, recordingMacro: isRecordingMacro)
         button.title = ""
         button.imagePosition = .imageOnly
+        if isRecordingMacro {
+            button.toolTip = isEnglish ? "OpenDive — 🔴 Recording Macro…" : "OpenDive — 🔴 录制宏中…"
+        } else if !permSnapshot.criticalMissing.isEmpty {
+            button.toolTip = isEnglish ? "OpenDive — Permissions required" : "OpenDive — 缺少关键系统权限"
+        } else {
+            button.toolTip = "OpenDive"
+        }
     }
 
     private func setupMenuBar() {
@@ -5279,33 +5568,40 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         if let button = statusItem?.button {
             button.title = ""
             button.imagePosition = .imageOnly
-            button.toolTip = missingCritical
-                ? (isEnglish ? "OpenDive — Permissions required" : "OpenDive — 缺少关键系统权限")
-                : "OpenDive"
+            if isRecordingMacro {
+                button.toolTip = isEnglish ? "OpenDive — 🔴 Recording Macro…" : "OpenDive — 🔴 录制宏中…"
+            } else {
+                button.toolTip = missingCritical
+                    ? (isEnglish ? "OpenDive — Permissions required" : "OpenDive — 缺少关键系统权限")
+                    : "OpenDive"
+            }
             button.setAccessibilityTitle("OpenDive")
         }
 
         let menu = NSMenu()
         menu.delegate = self
 
-        // 1. 状态行（服务状态 + 模型名）
+        // 1. 状态行（服务状态 + 模型名 + 宏录制状态）
         let modelDisplay = currentActiveModelSpec()
-        let stateText: String
+        let baseStateText: String
         switch supervisor.state {
         case .running(let external):
             let tag = external ? (isEnglish ? "External" : "外部") : (isEnglish ? "Managed" : "托管")
-            stateText = isEnglish
+            baseStateText = isEnglish
                 ? "● Running (\(tag)) · Model: \(modelDisplay.isEmpty ? "—" : modelDisplay)"
                 : "● 运行中 (\(tag)) · 模型: \(modelDisplay.isEmpty ? "—" : modelDisplay)"
         case .starting:
-            stateText = isEnglish
+            baseStateText = isEnglish
                 ? "◐ Starting… · Model: \(modelDisplay.isEmpty ? "—" : modelDisplay)"
                 : "◐ 启动中… · 模型: \(modelDisplay.isEmpty ? "—" : modelDisplay)"
         case .stopped:
-            stateText = isEnglish
+            baseStateText = isEnglish
                 ? "○ Stopped · Model: \(modelDisplay.isEmpty ? "—" : modelDisplay)"
                 : "○ 已停止 · 模型: \(modelDisplay.isEmpty ? "—" : modelDisplay)"
         }
+        let stateText = isRecordingMacro
+            ? "\(baseStateText) · " + (isEnglish ? "🔴 Recording Macro…" : "🔴 录制宏中…")
+            : baseStateText
         let statusMenuItem = NSMenuItem(title: stateText, action: nil, keyEquivalent: "")
         statusMenuItem.isEnabled = false
         menu.addItem(statusMenuItem)
@@ -5499,7 +5795,7 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         langRoot.submenu = langMenu
         menu.addItem(langRoot)
 
-        // 8. 持续语音模式 & 语音自动语义整理开关
+        // 8. 持续语音模式、语音自动语义整理与可选语音自动发送开关
         let contItem = NSMenuItem(
             title: isEnglish ? "Continuous Voice Mode" : "持续语音输入模式",
             action: #selector(toggleContinuousVoiceSetting),
@@ -5516,6 +5812,14 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         refineItem.state = autoRefineVoice ? .on : .off
         menu.addItem(refineItem)
 
+        let autoSendItem = NSMenuItem(
+            title: isEnglish ? "Auto-Send Voice on Pause" : "语音停顿后自动发送",
+            action: #selector(toggleVoiceAutoSendSetting),
+            keyEquivalent: ""
+        )
+        autoSendItem.state = voiceAutoSend ? .on : .off
+        menu.addItem(autoSendItem)
+
         menu.addItem(NSMenuItem.separator())
 
         menu.addItem(NSMenuItem(
@@ -5523,6 +5827,16 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
             action: #selector(toggleVoice),
             keyEquivalent: ""
         ))
+
+        let macroRecordItem = NSMenuItem(
+            title: isRecordingMacro
+                ? (isEnglish ? "🔴 Stop & Save Macro" : "🔴 停止并保存宏")
+                : (isEnglish ? "Start Recording Macro" : "开始录制宏"),
+            action: #selector(toggleMacroRecording),
+            keyEquivalent: ""
+        )
+        macroRecordItem.isEnabled = !isRecorderBusy
+        menu.addItem(macroRecordItem)
         menu.addItem(NSMenuItem(
             title: isEnglish ? "Clear Annotations (Esc)" : "清除屏幕标注 (Esc)",
             action: #selector(clearAnnotations),
@@ -6046,7 +6360,23 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
 
         askResultPanel = AskResultPanel()
         askResultPanel.onDismiss = { [weak self] in
-            self?.refreshActionButton()
+            guard let self = self else { return }
+            if NSApp.isActive || self.askResultPanel.isKeyWindow {
+                self.yieldFocusToPreviousApp()
+            }
+            self.refreshActionButton()
+        }
+        askResultPanel.onRequestFollowUpFocus = { [weak self] in
+            guard let self = self else { return }
+            self.capturePreviousFrontmostApp()
+            NSApp.activate(ignoringOtherApps: true)
+            self.askResultPanel.focusFollowUpField()
+        }
+        askResultPanel.onFollowUpSubmit = { [weak self] question, conversationId in
+            self?.submitAskQuestion(question, conversationId: conversationId, isFollowUp: true)
+        }
+        askResultPanel.onRunAsAction = { [weak self] askId, conversationId, question, answer in
+            self?.convertAskToAction(askId: askId, conversationId: conversationId, question: question, answer: answer)
         }
 
         onboardingPanel = OnboardingPanel()
@@ -6761,7 +7091,8 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                     self.voiceRefineDebounceWorkItem?.cancel()
                     self.triggerAutoVoiceRefine(
                         snapshotText: composed,
-                        snapshotRevision: self.composerEditRevision
+                        snapshotRevision: self.composerEditRevision,
+                        allowAutoSend: true
                     )
                 } else {
                     self.scheduleVoiceRefineOnPause()
@@ -6870,6 +7201,7 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                     DispatchQueue.main.async {
                         if let ask = self.askResultPanel, ask.isVisible {
                             ask.dismissAnimated()
+                            ask.onDismiss?()
                             return
                         }
                         if let pill = self.liveStepPillPanel, pill.isVisible && pill.isSteerExpanded {
@@ -6913,12 +7245,16 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                 if let editor = self.liveStepPillPanel?.firstResponder as? NSTextView, editor.hasMarkedText() {
                     return ev
                 }
+                if let editor = self.askResultPanel?.firstResponder as? NSTextView, editor.hasMarkedText() {
+                    return ev
+                }
                 if let pill = self.liveStepPillPanel, pill.isVisible && pill.isSteerExpanded {
                     pill.collapseSteer(notifyCollapse: true)
                     return nil
                 }
                 if let ask = self.askResultPanel, ask.isVisible {
                     ask.dismissAnimated()
+                    ask.onDismiss?()
                     return nil
                 }
                 if let onboarding = self.onboardingPanel, onboarding.isVisible {
@@ -7026,6 +7362,9 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         if let refine = settingsObj["autoRefineVoice"] as? Bool {
             autoRefineVoice = refine
         }
+        if let autoSend = settingsObj["voiceAutoSend"] as? Bool {
+            voiceAutoSend = autoSend
+        }
         if let prov = settingsObj["provider"] as? String {
             activeProvider = prov
             supervisor.updateModelName(prov)
@@ -7074,6 +7413,17 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                     self.applySettingsPayload(settingsObj, announceProviderChange: false)
                 } else {
                     self.refreshOrbState()
+                }
+                if let recObj = payload["recorderState"] as? [String: Any],
+                   let recording = recObj["recording"] as? Bool {
+                    self.isRecordingMacro = recording
+                    if recording {
+                        self.startMacroEventMonitor()
+                    } else {
+                        self.stopMacroEventMonitor(flushPending: false)
+                    }
+                    self.refreshStatusBarIcon()
+                    self.rebuildMenus()
                 }
                 self.setTransientFeedback(nil)
                 self.syncOnboardingContext()
@@ -7229,6 +7579,24 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                 DispatchQueue.main.async {
                     self.applySettingsPayload(settingsObj, announceProviderChange: true)
                     self.fetchProviders(forceRefresh: false)
+                }
+            }
+            return
+        }
+
+        if type == "recorder.state" || type == "recorder.status" {
+            if let recording = (payload["recording"] as? Bool) ?? (payload["active"] as? Bool) {
+                DispatchQueue.main.async {
+                    self.isRecordingMacro = recording
+                    if recording {
+                        if self.macroEventMonitor == nil {
+                            self.startMacroEventMonitor()
+                        }
+                    } else {
+                        self.stopMacroEventMonitor(flushPending: false)
+                    }
+                    self.refreshStatusBarIcon()
+                    self.rebuildMenus()
                 }
             }
             return
@@ -8123,13 +8491,21 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         let snapRev = composerEditRevision
         guard !snapText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let item = DispatchWorkItem { [weak self] in
-            self?.triggerAutoVoiceRefine(snapshotText: snapText, snapshotRevision: snapRev)
+            self?.triggerAutoVoiceRefine(
+                snapshotText: snapText,
+                snapshotRevision: snapRev,
+                allowAutoSend: true
+            )
         }
         voiceRefineDebounceWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.80, execute: item)
     }
 
-    private func triggerAutoVoiceRefine(snapshotText: String, snapshotRevision: Int) {
+    private func triggerAutoVoiceRefine(
+        snapshotText: String,
+        snapshotRevision: Int,
+        allowAutoSend: Bool = false
+    ) {
         guard autoRefineVoice else { return }
         let trimmed = snapshotText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, case .running = supervisor.state else { return }
@@ -8174,13 +8550,24 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                       self.inputField.stringValue == snapshotText else {
                     return
                 }
-                guard refined != snapshotText else { return }
-                self.composerEditRevision &+= 1
-                self.voiceAnchorText = refined
-                self.voiceConsumedTranscriptLen = self.lastVoiceTranscript.count
-                self.userEditedDuringVoice = false
-                self.setInputFieldProgrammatically(refined, registerUndo: true)
-                self.refreshActionButton()
+                if refined != snapshotText {
+                    self.composerEditRevision &+= 1
+                    self.voiceAnchorText = refined
+                    self.voiceConsumedTranscriptLen = self.lastVoiceTranscript.count
+                    self.userEditedDuringVoice = false
+                    self.setInputFieldProgrammatically(refined, registerUndo: true)
+                    self.refreshActionButton()
+                }
+                // 仅当用户主动开启了本轮语音录音且 voiceAutoSend == true 时，纠偏完成后自动触发发送执行（绝不隐式开麦）
+                if allowAutoSend
+                    && self.voiceAutoSend
+                    && self.voiceTriggeredInCurrentDraft
+                    && self.userActivatedVoiceInSession
+                    && !self.hasConfirm
+                    && !self.isWorking
+                    && !self.isPaused {
+                    self.submitPrompt()
+                }
             }
         }.resume()
     }
@@ -8193,6 +8580,9 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
             voiceAnchorText = inputField.stringValue
             voiceConsumedTranscriptLen = lastVoiceTranscript.count
             userEditedDuringVoice = true
+            if inputField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                voiceTriggeredInCurrentDraft = false
+            }
         }
         historyBrowseIndex = -1
         ghostDismissed = false
@@ -8274,6 +8664,7 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         voiceConsumedTranscriptLen = 0
         lastVoiceTranscript = ""
         userEditedDuringVoice = false
+        voiceTriggeredInCurrentDraft = false
         clipboardHintKind = nil
         clipboardHintText = nil
         composerEditRevision &+= 1
@@ -8302,6 +8693,7 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
 
     private func stopVoiceAndKeepOrRefine() {
         userActivatedVoiceInSession = false
+        voiceTriggeredInCurrentDraft = false
         voiceRefineDebounceWorkItem?.cancel()
         voiceRefineDebounceWorkItem = nil
         if voice.isActivelyCapturing {
@@ -8320,13 +8712,15 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         if !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             triggerAutoVoiceRefine(
                 snapshotText: current,
-                snapshotRevision: composerEditRevision
+                snapshotRevision: composerEditRevision,
+                allowAutoSend: false
             )
         }
     }
 
     private func startListeningVoice() {
         userActivatedVoiceInSession = true
+        voiceTriggeredInCurrentDraft = true
         isListening = true
         voiceRefineDebounceWorkItem?.cancel()
         voiceRefineDebounceWorkItem = nil
@@ -8440,6 +8834,535 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                 : (isEnglish ? "Auto-refine voice disabled" : "已关闭语音自动语义整理"),
             autoCollapseAfter: 2.5
         )
+    }
+
+    @objc private func toggleVoiceAutoSendSetting() {
+        let nextValue = !voiceAutoSend
+        voiceAutoSend = nextValue
+        rebuildMenus()
+
+        let endpoint = supervisor.baseURL.appendingPathComponent("api/settings")
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 3.0
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["voiceAutoSend": nextValue])
+
+        loopbackURLSession.dataTask(with: req) { [weak self] data, resp, err in
+            guard let self = self else { return }
+            DispatchQueue.main.async {
+                if err == nil,
+                   let http = resp as? HTTPURLResponse,
+                   (200..<300).contains(http.statusCode),
+                   let data = data,
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let settingsObj = json["settings"] as? [String: Any] {
+                    self.applySettingsPayload(settingsObj, announceProviderChange: false)
+                } else if self.isConnected {
+                    self.sendJSON(["type": "settings.update", "data": ["voiceAutoSend": nextValue]])
+                }
+            }
+        }.resume()
+
+        setTransientFeedback(
+            nextValue
+                ? (isEnglish ? "Auto-send voice on pause enabled (only after manual mic start)" : "已开启语音停顿后自动发送（仅主动开麦后生效）")
+                : (isEnglish ? "Auto-send voice on pause disabled" : "已关闭语音停顿后自动发送"),
+            autoCollapseAfter: 3.0
+        )
+    }
+
+    private static func isProtectedRecorderApp(appName: String, bundleId: String) -> Bool {
+        let lowerBid = bundleId.lowercased()
+        if !lowerBid.isEmpty && protectedRecorderBundleIDs.contains(lowerBid) {
+            return true
+        }
+        let combined = "\(appName) \(bundleId)".lowercased()
+        let patterns = ["bitwarden", "1password", "dashlane", "nordpass", "proton pass", "protonpass", "keychain", "keepass", "password vault"]
+        return patterns.contains { combined.contains($0) }
+    }
+
+    private func isProtectedPasswordContextActive() -> Bool {
+        if IsSecureEventInputEnabled() {
+            return true
+        }
+        let targetApp = previousFrontmostApp ?? NSWorkspace.shared.frontmostApplication
+        let appName = targetApp?.localizedName ?? ""
+        let bid = targetApp?.bundleIdentifier ?? ""
+        return OpenDiveAppDelegate.isProtectedRecorderApp(appName: appName, bundleId: bid)
+    }
+
+    private func currentRecorderForegroundContext() -> (blocked: Bool, isSelf: Bool, appName: String, bundleId: String) {
+        let fgApp = NSWorkspace.shared.frontmostApplication
+        let appName = fgApp?.localizedName ?? ""
+        let bid = fgApp?.bundleIdentifier ?? ""
+        let isSelf = !bid.isEmpty && bid == Bundle.main.bundleIdentifier
+        let blocked = IsSecureEventInputEnabled() || OpenDiveAppDelegate.isProtectedRecorderApp(appName: appName, bundleId: bid)
+        return (blocked, isSelf, appName, bid)
+    }
+
+    private func isAppKitPointInsideOpenDiveUI(_ appKitPt: NSPoint) -> Bool {
+        if let btnWin = statusItem?.button?.window, btnWin.isVisible, btnWin.frame.contains(appKitPt) {
+            return true
+        }
+        for win in NSApp.windows {
+            if win === overlayWindow || win === confirmRingPanel || win === agentCursorPanel {
+                continue
+            }
+            if !win.ignoresMouseEvents && win.isVisible && win.frame.contains(appKitPt) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func recorderWindowPayload(appName: String, bundleId: String) -> [String: Any]? {
+        if appName.isEmpty && bundleId.isEmpty {
+            return nil
+        }
+        return [
+            "id": bundleId.isEmpty ? appName : bundleId,
+            "app": appName,
+            "bundleId": bundleId,
+            "title": "",
+            "x": 0,
+            "y": 0,
+            "width": 0,
+            "height": 0,
+            "focused": true
+        ]
+    }
+
+    private func postRecorderEvent(_ payload: [String: Any]) {
+        let endpoint = supervisor.baseURL.appendingPathComponent("api/recorder/event")
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        macroEventSerialQueue.async { [weak self] in
+            guard self != nil else { return }
+            var req = URLRequest(url: endpoint)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 3.0
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = bodyData
+            let sem = DispatchSemaphore(value: 0)
+            loopbackURLSession.dataTask(with: req) { _, _, _ in
+                sem.signal()
+            }.resume()
+            _ = sem.wait(timeout: .now() + 2.5)
+        }
+    }
+
+    private func maybeEmitMacroAppSwitch(appName: String, bundleId: String) {
+        guard !appName.isEmpty, bundleId != Bundle.main.bundleIdentifier else { return }
+        if macroLastObservedApp == appName { return }
+        macroLastObservedApp = appName
+        var payload: [String: Any] = [
+            "kind": "open_app",
+            "app": appName,
+            "timestamp": Int(Date().timeIntervalSince1970 * 1000)
+        ]
+        if let win = recorderWindowPayload(appName: appName, bundleId: bundleId) {
+            payload["window"] = win
+        }
+        postRecorderEvent(payload)
+    }
+
+    private func flushMacroTextBuffer(appName: String? = nil, bundleId: String? = nil) {
+        macroTextFlushWork?.cancel()
+        macroTextFlushWork = nil
+        let buffered = macroTextBuffer
+        macroTextBuffer = ""
+        guard !buffered.isEmpty else { return }
+        if IsSecureEventInputEnabled() { return }
+        let fg = currentRecorderForegroundContext()
+        if fg.blocked { return }
+        let useApp = appName ?? fg.appName
+        let useBid = bundleId ?? fg.bundleId
+        var payload: [String: Any] = [
+            "kind": "type",
+            "text": buffered,
+            "timestamp": Int(Date().timeIntervalSince1970 * 1000)
+        ]
+        if let win = recorderWindowPayload(appName: useApp, bundleId: useBid) {
+            payload["window"] = win
+        }
+        postRecorderEvent(payload)
+    }
+
+    private func flushMacroScrollBuffer(appName: String? = nil, bundleId: String? = nil) {
+        macroScrollFlushWork?.cancel()
+        macroScrollFlushWork = nil
+        let dx = macroPendingScrollDx
+        let dy = macroPendingScrollDy
+        macroPendingScrollDx = 0
+        macroPendingScrollDy = 0
+        guard dx != 0 || dy != 0 else { return }
+        let fg = currentRecorderForegroundContext()
+        if fg.blocked { return }
+        let useApp = appName ?? fg.appName
+        let useBid = bundleId ?? fg.bundleId
+        var payload: [String: Any] = [
+            "kind": "scroll",
+            "dx": dx,
+            "dy": dy,
+            "timestamp": Int(Date().timeIntervalSince1970 * 1000)
+        ]
+        if let win = recorderWindowPayload(appName: useApp, bundleId: useBid) {
+            payload["window"] = win
+        }
+        postRecorderEvent(payload)
+    }
+
+    private static func mapKeyEventToChord(_ ev: NSEvent) -> (chord: String?, printable: String?) {
+        let flags = ev.modifierFlags.intersection([.command, .control, .option, .shift])
+        let hasCmd = flags.contains(.command)
+        let hasCtrl = flags.contains(.control)
+        let hasOpt = flags.contains(.option)
+        let hasShift = flags.contains(.shift)
+
+        let specialKeyName: String?
+        switch ev.keyCode {
+        case 36, 76: specialKeyName = "enter"
+        case 48: specialKeyName = "tab"
+        case 53: specialKeyName = "escape"
+        case 51: specialKeyName = "backspace"
+        case 117: specialKeyName = "delete"
+        case 123: specialKeyName = "left"
+        case 124: specialKeyName = "right"
+        case 125: specialKeyName = "down"
+        case 126: specialKeyName = "up"
+        case 49: specialKeyName = (hasCmd || hasCtrl || hasOpt) ? "space" : nil
+        default: specialKeyName = nil
+        }
+
+        if hasCmd || hasCtrl || hasOpt || specialKeyName != nil {
+            var mods: [String] = []
+            if hasCmd { mods.append("cmd") }
+            if hasCtrl { mods.append("ctrl") }
+            if hasOpt { mods.append("alt") }
+            if hasShift { mods.append("shift") }
+            let baseKey: String
+            if let sp = specialKeyName {
+                baseKey = sp
+            } else if let raw = ev.charactersIgnoringModifiers?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty {
+                baseKey = raw
+            } else {
+                return (nil, nil)
+            }
+            let chord = (mods + [baseKey]).joined(separator: "+")
+            return (chord, nil)
+        }
+
+        if let chars = ev.characters, !chars.isEmpty {
+            let filtered = String(chars.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F })
+            if !filtered.isEmpty {
+                return (nil, filtered)
+            }
+        }
+        return (nil, nil)
+    }
+
+    private func startMacroEventMonitor() {
+        stopMacroEventMonitor(flushPending: false)
+        macroTextBuffer = ""
+        macroLastObservedApp = nil
+        macroPendingScrollDx = 0
+        macroPendingScrollDy = 0
+
+        macroEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel]) { [weak self] ev in
+            guard let self = self else { return }
+            let evType = ev.type
+            let mouseLoc = NSEvent.mouseLocation
+            let clickCount = (evType == .leftMouseDown || evType == .rightMouseDown) ? ev.clickCount : 1
+            let scrollDx = evType == .scrollWheel ? (ev.hasPreciseScrollingDeltas ? Int(ev.scrollingDeltaX.rounded()) : Int((ev.scrollingDeltaX * 18.0).rounded())) : 0
+            let scrollDy = evType == .scrollWheel ? (ev.hasPreciseScrollingDeltas ? Int(ev.scrollingDeltaY.rounded()) : Int((ev.scrollingDeltaY * 18.0).rounded())) : 0
+            let keyMapped: (chord: String?, printable: String?) = evType == .keyDown
+                ? OpenDiveAppDelegate.mapKeyEventToChord(ev)
+                : (nil, nil)
+
+            DispatchQueue.main.async {
+                guard self.isRecordingMacro else { return }
+                let fg = self.currentRecorderForegroundContext()
+                if fg.blocked {
+                    self.macroTextFlushWork?.cancel()
+                    self.macroTextFlushWork = nil
+                    self.macroTextBuffer = ""
+                    return
+                }
+
+                switch evType {
+                case .leftMouseDown, .rightMouseDown:
+                    if fg.isSelf || self.isAppKitPointInsideOpenDiveUI(mouseLoc) {
+                        return
+                    }
+                    self.flushMacroTextBuffer(appName: fg.appName, bundleId: fg.bundleId)
+                    self.flushMacroScrollBuffer(appName: fg.appName, bundleId: fg.bundleId)
+                    self.maybeEmitMacroAppSwitch(appName: fg.appName, bundleId: fg.bundleId)
+                    let screen = NSScreen.screens.first(where: { $0.frame.contains(mouseLoc) }) ?? self.currentTargetScreen()
+                    let serverPt = HUDGeometry.appKitPointToServer(mouseLoc, on: screen)
+                    var payload: [String: Any] = [
+                        "kind": (evType == .leftMouseDown && clickCount == 2) ? "double_click" : "click",
+                        "button": evType == .rightMouseDown ? "right" : "left",
+                        "x": Int(serverPt.x.rounded()),
+                        "y": Int(serverPt.y.rounded()),
+                        "timestamp": Int(Date().timeIntervalSince1970 * 1000)
+                    ]
+                    if let win = self.recorderWindowPayload(appName: fg.appName, bundleId: fg.bundleId) {
+                        payload["window"] = win
+                    }
+                    self.postRecorderEvent(payload)
+
+                case .scrollWheel:
+                    if fg.isSelf || self.isAppKitPointInsideOpenDiveUI(mouseLoc) {
+                        return
+                    }
+                    if scrollDx == 0 && scrollDy == 0 {
+                        return
+                    }
+                    self.flushMacroTextBuffer(appName: fg.appName, bundleId: fg.bundleId)
+                    self.maybeEmitMacroAppSwitch(appName: fg.appName, bundleId: fg.bundleId)
+                    self.macroPendingScrollDx += scrollDx
+                    self.macroPendingScrollDy += scrollDy
+                    self.macroScrollFlushWork?.cancel()
+                    let scrollWork = DispatchWorkItem { [weak self] in
+                        self?.flushMacroScrollBuffer(appName: fg.appName, bundleId: fg.bundleId)
+                    }
+                    self.macroScrollFlushWork = scrollWork
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: scrollWork)
+
+                case .keyDown:
+                    if fg.isSelf || NSApp.isActive || IsSecureEventInputEnabled() {
+                        self.macroTextFlushWork?.cancel()
+                        self.macroTextFlushWork = nil
+                        self.macroTextBuffer = ""
+                        return
+                    }
+                    if let chord = keyMapped.chord {
+                        self.flushMacroTextBuffer(appName: fg.appName, bundleId: fg.bundleId)
+                        self.flushMacroScrollBuffer(appName: fg.appName, bundleId: fg.bundleId)
+                        self.maybeEmitMacroAppSwitch(appName: fg.appName, bundleId: fg.bundleId)
+                        var payload: [String: Any] = [
+                            "kind": "press",
+                            "chord": chord,
+                            "timestamp": Int(Date().timeIntervalSince1970 * 1000)
+                        ]
+                        if let win = self.recorderWindowPayload(appName: fg.appName, bundleId: fg.bundleId) {
+                            payload["window"] = win
+                        }
+                        self.postRecorderEvent(payload)
+                    } else if let printable = keyMapped.printable {
+                        self.flushMacroScrollBuffer(appName: fg.appName, bundleId: fg.bundleId)
+                        self.maybeEmitMacroAppSwitch(appName: fg.appName, bundleId: fg.bundleId)
+                        self.macroTextBuffer += printable
+                        self.macroTextFlushWork?.cancel()
+                        let flushWork = DispatchWorkItem { [weak self] in
+                            self?.flushMacroTextBuffer(appName: fg.appName, bundleId: fg.bundleId)
+                        }
+                        self.macroTextFlushWork = flushWork
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: flushWork)
+                    }
+
+                default:
+                    break
+                }
+            }
+        }
+    }
+
+    private func stopMacroEventMonitor(flushPending: Bool) {
+        macroTextFlushWork?.cancel()
+        macroTextFlushWork = nil
+        macroScrollFlushWork?.cancel()
+        macroScrollFlushWork = nil
+        if flushPending {
+            flushMacroTextBuffer()
+            flushMacroScrollBuffer()
+        } else {
+            macroTextBuffer = ""
+            macroPendingScrollDx = 0
+            macroPendingScrollDy = 0
+        }
+        if let mon = macroEventMonitor {
+            NSEvent.removeMonitor(mon)
+            macroEventMonitor = nil
+        }
+        macroLastObservedApp = nil
+    }
+
+    @objc private func toggleMacroRecording() {
+        guard !isRecorderBusy else { return }
+        if isRecordingMacro {
+            stopAndSaveMacroRecording()
+        } else {
+            startMacroRecording()
+        }
+    }
+
+    private func startMacroRecording() {
+        if isProtectedPasswordContextActive() {
+            setTransientFeedback(
+                isEnglish
+                    ? "Secure input or password manager active; macro recording blocked"
+                    : "检测到密码框或受保护应用，已禁止录制宏",
+                autoCollapseAfter: 3.5
+            )
+            return
+        }
+        guard case .running = supervisor.state else {
+            setTransientFeedback(
+                isEnglish ? "Local service is not running" : "本地服务未运行，无法开始录制宏",
+                autoCollapseAfter: 3.0
+            )
+            return
+        }
+
+        isRecorderBusy = true
+        rebuildMenus()
+
+        let endpoint = supervisor.baseURL.appendingPathComponent("api/recorder/start")
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 4.0
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "skipSecureFields": true,
+            "excludePasswordApps": true,
+            "language": currentLanguage
+        ])
+
+        loopbackURLSession.dataTask(with: req) { [weak self] data, resp, err in
+            guard let self = self else { return }
+            DispatchQueue.main.async {
+                self.isRecorderBusy = false
+                if let err = err {
+                    self.isRecordingMacro = false
+                    self.refreshStatusBarIcon()
+                    self.rebuildMenus()
+                    self.setTransientFeedback(
+                        self.isEnglish ? "Recorder start failed: \(err.localizedDescription)" : "启动宏录制失败：\(err.localizedDescription)",
+                        autoCollapseAfter: 3.5
+                    )
+                    return
+                }
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                if (200..<300).contains(code) {
+                    self.isRecordingMacro = true
+                    self.startMacroEventMonitor()
+                    self.refreshStatusBarIcon()
+                    self.rebuildMenus()
+                    self.setTransientFeedback(
+                        self.isEnglish
+                            ? "🔴 Recording macro… (click menu bar to stop & save)"
+                            : "🔴 录制宏中…（可在顶部菜单栏点击「停止并保存宏」）",
+                        autoCollapseAfter: 4.0
+                    )
+                } else if code == 404 || code == 501 {
+                    self.isRecordingMacro = false
+                    self.refreshStatusBarIcon()
+                    self.rebuildMenus()
+                    self.setTransientFeedback(
+                        self.isEnglish
+                            ? "Macro recorder endpoint unavailable (HTTP \(code))"
+                            : "宏录制接口暂未启用 (HTTP \(code))",
+                        autoCollapseAfter: 3.5
+                    )
+                } else {
+                    self.isRecordingMacro = false
+                    self.refreshStatusBarIcon()
+                    self.rebuildMenus()
+                    let errMsg = (json?["error"] as? String) ?? "HTTP \(code)"
+                    self.setTransientFeedback(
+                        self.isEnglish ? "Recorder start rejected: \(errMsg)" : "无法开始录制宏：\(errMsg)",
+                        autoCollapseAfter: 3.5
+                    )
+                }
+            }
+        }.resume()
+    }
+
+    private func stopAndSaveMacroRecording() {
+        isRecorderBusy = true
+        stopMacroEventMonitor(flushPending: true)
+        rebuildMenus()
+
+        let endpoint = supervisor.baseURL.appendingPathComponent("api/recorder/stop")
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 5.0
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "save": true,
+            "language": currentLanguage
+        ])
+
+        macroEventSerialQueue.async { [weak self] in
+            guard self != nil else { return }
+            loopbackURLSession.dataTask(with: req) { [weak self] data, resp, err in
+                guard let self = self else { return }
+                DispatchQueue.main.async {
+                    self.isRecorderBusy = false
+                    self.isRecordingMacro = false
+                    self.refreshStatusBarIcon()
+                    self.rebuildMenus()
+
+                    if let err = err {
+                        self.setTransientFeedback(
+                            self.isEnglish ? "Stop recorder failed: \(err.localizedDescription)" : "停止录制失败：\(err.localizedDescription)",
+                            autoCollapseAfter: 3.5
+                        )
+                        return
+                    }
+                    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                    if (200..<300).contains(code) {
+                        let isEmpty = (json?["empty"] as? Bool) == true || (json?["saved"] as? Bool) == false
+                        if isEmpty {
+                            let msg = ((json?["message"] as? String) ?? "")
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                            self.setTransientFeedback(
+                                msg.isEmpty
+                                    ? (self.isEnglish ? "No steps recorded; cancelled saving empty macro" : "未录到任何操作步骤，已取消保存")
+                                    : msg,
+                                autoCollapseAfter: 3.5
+                            )
+                            return
+                        }
+                        let macroObj = json?["macro"] as? [String: Any]
+                        let macroName = ((macroObj?["name"] as? String) ?? (json?["name"] as? String) ?? "")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        let msg: String
+                        if macroName.isEmpty {
+                            msg = self.isEnglish ? "✅ Macro stopped and saved" : "✅ 宏录制已停止并保存"
+                        } else {
+                            msg = self.isEnglish ? "✅ Saved macro: \(macroName)" : "✅ 已保存宏：\(macroName)"
+                        }
+                        self.setTransientFeedback(msg, autoCollapseAfter: 3.5)
+                    } else if code == 400 {
+                        let errMsg = ((json?["error"] as? String) ?? (json?["message"] as? String) ?? "")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        self.setTransientFeedback(
+                            errMsg.isEmpty
+                                ? (self.isEnglish ? "No desktop steps recorded; cancelled saving" : "未录到任何操作步骤，请先在桌面点击或输入后再停止保存")
+                                : errMsg,
+                            autoCollapseAfter: 4.5
+                        )
+                    } else if code == 404 || code == 501 {
+                        self.setTransientFeedback(
+                            self.isEnglish
+                                ? "Macro recorder endpoint unavailable (HTTP \(code))"
+                                : "宏录制接口暂未启用 (HTTP \(code))",
+                            autoCollapseAfter: 3.5
+                        )
+                    } else {
+                        let errMsg = (json?["error"] as? String) ?? "HTTP \(code)"
+                        self.setTransientFeedback(
+                            self.isEnglish ? "Stop recorder error: \(errMsg)" : "停止并保存宏失败：\(errMsg)",
+                            autoCollapseAfter: 3.5
+                        )
+                    }
+                }
+            }.resume()
+        }
     }
 
     @objc private func cycleMode() {
@@ -8560,6 +9483,7 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
 
     @objc private func emergencyStop() {
         userActivatedVoiceInSession = false
+        voiceTriggeredInCurrentDraft = false
         if isListening || voice.isActivelyCapturing {
             _ = voice.stop()
             isListening = false
@@ -8751,22 +9675,40 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         return nil
     }
 
-    private func submitAskQuestion(_ question: String) {
+    private func submitAskQuestion(
+        _ question: String,
+        conversationId: String? = nil,
+        isFollowUp: Bool = false
+    ) {
         let screen = composerPanel.isVisible ? (composerPanel.screen ?? activeTargetScreen()) : activeTargetScreen()
         let anchor: NSRect? = composerPanel.isVisible ? composerPanel.frame : nil
-        askResultPanel.showLoading(question: question, anchorFrame: anchor, on: screen, isEnglish: isEnglish)
-        setTransientFeedback(isEnglish ? "Asking screen: \(question)" : "只读问屏中：\(question)")
+        askResultPanel.showLoading(
+            question: question,
+            anchorFrame: anchor,
+            on: screen,
+            isEnglish: isEnglish,
+            isFollowUp: isFollowUp
+        )
+        setTransientFeedback(
+            isEnglish
+                ? (isFollowUp ? "Following up: \(question)" : "Asking screen: \(question)")
+                : (isFollowUp ? "追问屏幕中：\(question)" : "只读问屏中：\(question)")
+        )
 
         let endpoint = supervisor.baseURL.appendingPathComponent("api/ask")
         var req = URLRequest(url: endpoint)
         req.httpMethod = "POST"
         req.timeoutInterval = 45.0
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: [
+        var body: [String: Any] = [
             "question": question,
             "prompt": question,
             "language": currentLanguage
-        ])
+        ]
+        if let cid = conversationId, !cid.isEmpty {
+            body["conversationId"] = cid
+        }
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
         loopbackURLSession.dataTask(with: req) { [weak self] data, resp, err in
             guard let self = self else { return }
@@ -8776,7 +9718,16 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
 
                 if let err = err {
                     let msg = self.isEnglish ? "Ask failed: \(err.localizedDescription)" : "问屏请求失败：\(err.localizedDescription)"
-                    self.askResultPanel.showAnswer(question: question, answer: msg, isError: true, anchorFrame: targetAnchor, on: targetScreen, isEnglish: self.isEnglish)
+                    self.askResultPanel.showAnswer(
+                        question: question,
+                        answer: msg,
+                        isError: true,
+                        askId: nil,
+                        conversationId: conversationId,
+                        anchorFrame: targetAnchor,
+                        on: targetScreen,
+                        isEnglish: self.isEnglish
+                    )
                     self.setTransientFeedback(msg, autoCollapseAfter: 3.5)
                     return
                 }
@@ -8784,6 +9735,8 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                 let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
                 let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 let rawError = (json?["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let respConversationId = ((json?["conversationId"] as? String) ?? conversationId)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let askId = ((json?["id"] as? String) ?? (json?["askId"] as? String) ?? respConversationId)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let answerText = ((json?["answer"] as? String)
                     ?? (json?["text"] as? String)
                     ?? (json?["reply"] as? String)
@@ -8794,7 +9747,16 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
 
                 if !(200..<300).contains(statusCode) || (answerText.isEmpty && rawError != nil) {
                     let errDesc = rawError ?? (self.isEnglish ? "Server returned HTTP \(statusCode)" : "服务端返回状态 \(statusCode)")
-                    self.askResultPanel.showAnswer(question: question, answer: errDesc, isError: true, anchorFrame: targetAnchor, on: targetScreen, isEnglish: self.isEnglish)
+                    self.askResultPanel.showAnswer(
+                        question: question,
+                        answer: errDesc,
+                        isError: true,
+                        askId: askId,
+                        conversationId: respConversationId,
+                        anchorFrame: targetAnchor,
+                        on: targetScreen,
+                        isEnglish: self.isEnglish
+                    )
                     self.setTransientFeedback(errDesc, autoCollapseAfter: 3.5)
                     return
                 }
@@ -8806,11 +9768,98 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                     question: question,
                     answer: finalAnswer,
                     isError: false,
+                    askId: askId,
+                    conversationId: respConversationId,
                     anchorFrame: targetAnchor,
                     on: targetScreen,
                     isEnglish: self.isEnglish
                 )
                 self.setTransientFeedback(nil)
+            }
+        }.resume()
+    }
+
+    private func convertAskToAction(
+        askId: String?,
+        conversationId: String?,
+        question: String?,
+        answer: String?
+    ) {
+        askResultPanel.dismissAnimated()
+        if isAskMode {
+            isAskMode = false
+            currentMode = "drive"
+            refreshModeButton()
+            refreshLocalizedUI()
+            sendJSON(["type": "settings.update", "data": ["mode": "drive"]])
+        }
+        yieldFocusToPreviousApp()
+        setTransientFeedback(
+            isEnglish ? "Converting Ask into desktop action…" : "正在将问答转为桌面操控…",
+            autoCollapseAfter: 3.0
+        )
+
+        let rawId = (askId?.isEmpty == false ? askId! : (conversationId?.isEmpty == false ? conversationId! : "latest"))
+        let safeId = rawId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "latest"
+        let endpoint = supervisor.baseURL
+            .appendingPathComponent("api")
+            .appendingPathComponent("ask")
+            .appendingPathComponent(safeId)
+            .appendingPathComponent("to-action")
+
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 15.0
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var body: [String: Any] = ["language": currentLanguage]
+        if let aid = askId, !aid.isEmpty { body["id"] = aid }
+        if let cid = conversationId, !cid.isEmpty { body["conversationId"] = cid }
+        if let q = question, !q.isEmpty { body["question"] = q }
+        if let a = answer, !a.isEmpty { body["answer"] = a }
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+
+        loopbackURLSession.dataTask(with: req) { [weak self] data, resp, err in
+            guard let self = self else { return }
+            DispatchQueue.main.async {
+                if let err = err {
+                    self.setTransientFeedback(
+                        self.isEnglish ? "Run as Action failed: \(err.localizedDescription)" : "转为执行失败：\(err.localizedDescription)",
+                        autoCollapseAfter: 3.5
+                    )
+                    return
+                }
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                if (200..<300).contains(code) {
+                    let resultObj = json?["result"] as? [String: Any]
+                    let started = (resultObj?["started"] as? Bool)
+                        ?? (json?["submitted"] as? Bool)
+                        ?? (json?["started"] as? Bool)
+                        ?? true
+                    let actionPrompt = ((json?["prompt"] as? String)
+                        ?? (json?["actionPrompt"] as? String)
+                        ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !started && !actionPrompt.isEmpty {
+                        self.dispatchAfterYieldingFocus { [weak self] in
+                            self?.sendJSON(["type": "input.text.append", "data": ["text": actionPrompt, "source": "text"]])
+                        }
+                    }
+                    self.setTransientFeedback(
+                        self.isEnglish ? "Started action from Ask" : "已开始按问答内容执行操作",
+                        autoCollapseAfter: 3.0
+                    )
+                } else if code == 404 || code == 501 {
+                    self.setTransientFeedback(
+                        self.isEnglish ? "Run as Action endpoint unavailable (HTTP \(code))" : "转为执行接口暂未启用 (HTTP \(code))",
+                        autoCollapseAfter: 3.5
+                    )
+                } else {
+                    let errMsg = (json?["error"] as? String) ?? "HTTP \(code)"
+                    self.setTransientFeedback(
+                        self.isEnglish ? "Run as Action rejected: \(errMsg)" : "转为执行失败：\(errMsg)",
+                        autoCollapseAfter: 3.5
+                    )
+                }
             }
         }.resume()
     }

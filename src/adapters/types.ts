@@ -1,4 +1,5 @@
 import type { AppGuardrailsConfig } from "../core/app-guardrails.js";
+import type { ActionSnapshotSummary } from "../core/post-action-verify.js";
 import type {
   AxElement,
   CropRegion,
@@ -14,6 +15,7 @@ export interface CaptureSnapshotOptions {
   jpegQuality?: number;
   somEnabled?: boolean;
   focusWindowCrop?: boolean;
+  includeSecondaryDisplays?: boolean;
   cropRegion?: CropRegion;
   privacyShield?: boolean;
   guardrails?: AppGuardrailsConfig | null;
@@ -88,5 +90,6 @@ export interface DesktopAdapter {
   axPress?(target: AxPressTarget): Promise<AxActionResult>;
   axSetValue?(text: string, options?: AxSetValueOptions): Promise<AxActionResult>;
   focusWindow?(windowId: string): Promise<void>;
+  getFocusedState?(options?: { blockedApps?: string[] }): Promise<ActionSnapshotSummary | null>;
   getCustomState?(): Record<string, unknown>;
 }

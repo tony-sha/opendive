@@ -1,3 +1,4 @@
+import type { ConversationMessage } from "../core/context-window.js";
 import type { RecentTaskMemory } from "../core/history-db.js";
 import { formatSomElementsPrompt } from "../core/som.js";
 import type { DesktopSnapshot, HistoryEntry, ModelSpeed, OpenDiveSettings } from "../core/types.js";
@@ -46,6 +47,16 @@ export interface PlanRequest {
   settings: OpenDiveSettings;
   history: HistoryEntry[];
   recentTaskMemories?: RecentTaskMemory[];
+  /** Optional app shortcut playbook prompt block matched for the active foreground app */
+  playbookPrompt?: string;
+  /** Optional connected external MCP tools prompt block */
+  mcpToolsPrompt?: string;
+  /** Optional AX tree full/incremental diff prompt block (from AxTreeDiffTracker) */
+  axDiffPrompt?: string;
+  /** Optional localized screen change bounding box prompt hint (from computeChangeBoundingBox) */
+  diffBoxPrompt?: string;
+  /** Optional pruned multi-turn conversation messages (from pruneConversationFrames) */
+  conversationMessages?: ConversationMessage[];
   /** Optional plain-text system prompt override (bypasses OpenDive Line DSL instructions) */
   systemPromptOverride?: string;
   /** Optional max output tokens override */
@@ -61,6 +72,29 @@ export interface PlannerProvider {
   streamPlan(req: PlanRequest): AsyncIterable<string>;
 }
 
+export function extractPrunedTurnMessages(
+  conversationMessages?: ConversationMessage[]
+): Array<{ role: "user" | "assistant"; text: string }> {
+  if (!conversationMessages || conversationMessages.length === 0) return [];
+  const out: Array<{ role: "user" | "assistant"; text: string }> = [];
+  for (const msg of conversationMessages) {
+    const role = msg.role === "assistant" ? "assistant" : "user";
+    let text = "";
+    if (typeof msg.content === "string") {
+      text = msg.content.trim();
+    } else if (Array.isArray(msg.content)) {
+      text = msg.content
+        .map((part) => (typeof part?.text === "string" ? part.text.trim() : ""))
+        .filter(Boolean)
+        .join("\n");
+    }
+    if (text) {
+      out.push({ role, text });
+    }
+  }
+  return out;
+}
+
 export function buildOpenDiveSystemPrompt(req: PlanRequest): string {
   if (req.systemPromptOverride?.trim()) {
     return req.systemPromptOverride;
@@ -68,6 +102,16 @@ export function buildOpenDiveSystemPrompt(req: PlanRequest): string {
   const { dimensions, cursor, frontmostWindow, elements, cropRegion } = req.snapshot;
   const elSummary = formatSomElementsPrompt(elements, 40);
   const hasSomElements = elements.some((e) => !e.secure && e.somId !== undefined);
+
+  const secondaryCollageH = req.snapshot.secondaryCollageHeight ?? 0;
+  const primaryImgW = req.snapshot.primaryImageWidth ?? dimensions.width;
+  const primaryImgH = req.snapshot.primaryImageHeight ?? dimensions.height;
+  const multiDisplayNotice =
+    secondaryCollageH > 0
+      ? [
+          `Multi-Display Collage Active: The attached screenshot places the primary display in the TOP region (${primaryImgW}x${primaryImgH} image pixels mapping to logical 0..${dimensions.width}, 0..${dimensions.height}) and appends a ${secondaryCollageH}px secondary-display thumbnail strip at the BOTTOM. All DSL coordinates (X,Y) and [#N] elements map ONLY to the TOP primary display region — NEVER scale vertical Y against the combined height including the bottom thumbnail strip.`
+        ]
+      : [];
 
   const cropNotice = cropRegion
     ? (() => {
@@ -89,10 +133,12 @@ export function buildOpenDiveSystemPrompt(req: PlanRequest): string {
   const somGuidance =
     hasSomElements || req.settings.somEnabled !== false
       ? [
-          `Set-of-Mark (SoM) Targeting: 看到带编号框 #N 的目标控件时，优先输出 "click #N" / "move #N" / "drag #A #B"，大幅提高点击精度。若 ## Visible UI Elements 中已有明确的“搜索/Search”按钮 #N，务必直接 "click #N"（或用 "press cmd+k"），严禁在顶部头像栏或标题区盲猜坐标。`,
+          `Set-of-Mark (SoM) & Semantic Targeting: 优先使用语义命令 "click_target <控件描述>" / "type_target <输入框描述> :: <文本>"，或带编号框的 "click #N" / "move #N" / "drag #A #B"，避免盲猜像素坐标。若 ## Visible UI Elements 中已有明确的“搜索/Search”按钮 #N，可直接 "click #N" 或 "click_target 搜索"（或用 "press cmd+k"），严禁在顶部头像栏或标题区盲猜坐标。`,
           `Messaging & Search Accuracy: Searching a contact needs "sleep 450" before clicking the top result (verify the row is the target contact, not a bot/tab). Type messages into the bottom composer [textarea] (never top header status buttons). In messaging apps (Feishu/Lark/WeChat/Slack), if the composer already displays the intended message text, NEVER re-type it; emit "confirm MS X,Y <reason>" and prefer "press enter" (keeping composer focus) to send.`
         ]
-      : [];
+      : [
+          `Semantic Targeting: Prefer "click_target <控件描述>" and "type_target <输入框描述> :: <文本>" over raw pixel guessing whenever accessibility labels are available.`
+        ];
 
   const langInstruction =
     req.settings.language === "en-US"
@@ -110,6 +156,22 @@ export function buildOpenDiveSystemPrompt(req: PlanRequest): string {
         ]
       : [];
 
+  const playbookSection = req.playbookPrompt?.trim()
+    ? [``, `## Active App Playbook`, req.playbookPrompt.trim()]
+    : [];
+
+  const mcpToolsSection = req.mcpToolsPrompt?.trim()
+    ? [``, `## Connected External MCP Tools`, req.mcpToolsPrompt.trim()]
+    : [];
+
+  const axDiffSection = req.axDiffPrompt?.trim()
+    ? [``, `## AX Tree State`, req.axDiffPrompt.trim()]
+    : [];
+
+  const diffBoxSection = req.diffBoxPrompt?.trim()
+    ? [``, `## Screen Change Focus`, req.diffBoxPrompt.trim()]
+    : [];
+
   return [
     `You are OpenDive, a real-time computer-use agent operating at the speed of thought.`,
     `Output ONLY valid OpenDive DSL commands, ONE COMMAND PER LINE. NEVER output plain prose, explanations, or markdown fences outside DSL arguments (put summaries inside "done <summary>").`,
@@ -117,9 +179,14 @@ export function buildOpenDiveSystemPrompt(req: PlanRequest): string {
     `Execution Mode: ${req.settings.mode.toUpperCase()} (${req.settings.mode === "guide" ? "ANNOTATIONS AND INK ONLY — NEVER output mouse/keyboard input commands!" : "full desktop control"}).`,
     `Screen: ${dimensions.width}x${dimensions.height} logical points (ALWAYS output coordinates in this ${dimensions.width}x${dimensions.height} space), current pointer: (${cursor.x},${cursor.y}).`,
     `Frontmost Window: ${frontmostWindow ? `${frontmostWindow.app}${frontmostWindow.bundleId ? ` (${frontmostWindow.bundleId})` : ""} — "${frontmostWindow.title}"` : "None"}.`,
+    ...multiDisplayNotice,
     ...cropNotice,
     ...somGuidance,
     ...memorySection,
+    ...playbookSection,
+    ...mcpToolsSection,
+    ...diffBoxSection,
+    ...axDiffSection,
     ``,
     `## Visible UI Elements`,
     elSummary || "(no AX elements available — use visual coordinates)",
@@ -127,6 +194,8 @@ export function buildOpenDiveSystemPrompt(req: PlanRequest): string {
     `## OpenDive Line DSL`,
     `move X,Y|#N [SPEED]           # Absolute move (or #N element); use +DX,+DY for relative`,
     `click [left|right|double] [X,Y|#N]`,
+    `click_target <description>    # Semantic target click (L1 AX fuzzy -> L2 decider -> L3 vision)`,
+    `type_target <desc> :: <text>  # Semantic target focus + text entry`,
     `drag X1,Y1|#A X2,Y2|#B`,
     `scroll DY[,DX]                # Integer pixels`,
     `release                       # MUST call before text or confirm if keys/buttons held`,
@@ -142,6 +211,9 @@ export function buildOpenDiveSystemPrompt(req: PlanRequest): string {
     `label <short status>          # Update floating composer status badge`,
     `open <AppName>                # Focus/launch application (supports Chinese or English names)`,
     `open_url <https://...>        # Open URL or deep link directly in default handler`,
+    ...(req.mcpToolsPrompt?.trim()
+      ? [`mcp <serverId> <toolName> [<jsonArgs>] # Call connected external MCP tool`]
+      : []),
     `note.write notes.md:<content> # Save to session VFS memory`,
     `continue [reason]             # Request a fresh screen frame and continue multi-step task`,
     `done [summary]                # End task cleanly once goal is verified on screen`,

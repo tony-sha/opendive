@@ -5,6 +5,7 @@ import { formatProviderHttpError, joinUrlPath, proxyFetch } from "./http.js";
 import {
   buildEffortFallbacks,
   buildOpenDiveSystemPrompt,
+  extractPrunedTurnMessages,
   resolveReasoningEffort,
   type PlanRequest,
   type PlannerProvider
@@ -76,6 +77,10 @@ export async function* streamChatCompletionsSse(opts: {
   let includeStreamUsage = true;
   for (let i = 0; i < efforts.length; i++) {
     const effort = efforts[i];
+    const priorTurns = extractPrunedTurnMessages(req.conversationMessages).map((m) => ({
+      role: m.role,
+      content: m.text
+    }));
     const body: Record<string, unknown> = {
       model: opts.model,
       stream: true,
@@ -83,6 +88,7 @@ export async function* streamChatCompletionsSse(opts: {
       max_tokens: req.maxTokens ?? opts.maxTokens ?? 512,
       messages: [
         { role: "system", content: systemPrompt },
+        ...priorTurns,
         { role: "user", content: userContent }
       ]
     };

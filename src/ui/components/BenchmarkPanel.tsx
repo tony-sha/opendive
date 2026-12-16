@@ -1,7 +1,7 @@
 // BenchmarkPanel — Model Latency, Token Usage, Cost & Hybrid Acceleration Comparison
 // Connects to GET /api/history/stats with graceful 404 degradation to /api/history summary or clean empty state.
 
-import { BarChart3, Clock, Coins, Cpu, RefreshCw, Sparkles, Zap } from "lucide-react";
+import { Award, BarChart3, Clock, Coins, Cpu, Layers, RefreshCw, Sparkles, Zap } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import type { HistoryTaskRecord } from "../../core/types";
 import { UI_TEXT, type UILanguage } from "../i18n";
@@ -27,9 +27,33 @@ export interface BenchmarkSummary {
   estimatedCostUsd: number;
 }
 
+export interface ChannelEfficiencyMetric {
+  steps: number;
+  avgLatencyMs: number;
+}
+
+export interface ChannelEfficiencySummary {
+  playbook: ChannelEfficiencyMetric;
+  ax: ChannelEfficiencyMetric;
+  browser: ChannelEfficiencyMetric;
+  vision: ChannelEfficiencyMetric;
+}
+
+export interface EvalBenchmarkSummary {
+  id: string;
+  suite: string;
+  passRate: number; // normalized 0..100
+  passedCases: number;
+  totalCases: number;
+  avgStepMs: number;
+  timestamp?: number;
+}
+
 export interface BenchmarkData {
   models: ModelBenchmarkStat[];
   summary: BenchmarkSummary;
+  channels?: ChannelEfficiencySummary;
+  recentEvaluations?: EvalBenchmarkSummary[];
 }
 
 export interface BenchmarkPanelProps {
@@ -55,6 +79,114 @@ function normalizeRate(rawRate: unknown, completed: number, total: number): numb
   }
   if (total <= 0) return 0;
   return Math.max(0, Math.min(100, (completed / total) * 100));
+}
+
+function emptyChannelSummary(): ChannelEfficiencySummary {
+  return {
+    playbook: { steps: 0, avgLatencyMs: 0 },
+    ax: { steps: 0, avgLatencyMs: 0 },
+    browser: { steps: 0, avgLatencyMs: 0 },
+    vision: { steps: 0, avgLatencyMs: 0 }
+  };
+}
+
+function parseChannelMetric(raw: unknown): ChannelEfficiencyMetric {
+  if (typeof raw === "number") {
+    return { steps: Math.max(0, Math.round(toFiniteNumber(raw, 0))), avgLatencyMs: 0 };
+  }
+  if (!raw || typeof raw !== "object") return { steps: 0, avgLatencyMs: 0 };
+  const rec = raw as Record<string, unknown>;
+  return {
+    steps: Math.max(0, Math.round(toFiniteNumber(rec.steps ?? rec.count ?? rec.hits, 0))),
+    avgLatencyMs: Math.max(0, toFiniteNumber(rec.avgLatencyMs ?? rec.avgMs ?? rec.latencyMs, 0))
+  };
+}
+
+function normalizeChannelEfficiency(
+  obj: Record<string, unknown>,
+  models: ModelBenchmarkStat[]
+): ChannelEfficiencySummary {
+  const rawChannels = obj.channels ?? obj.channelEfficiency ?? obj.channelStats;
+  if (rawChannels && typeof rawChannels === "object" && !Array.isArray(rawChannels)) {
+    const ch = rawChannels as Record<string, unknown>;
+    return {
+      playbook: parseChannelMetric(ch.playbook ?? ch.playbooks ?? ch.instant ?? ch.fastPath),
+      ax: parseChannelMetric(ch.ax ?? ch.axDirect ?? ch.ax_direct ?? ch.semantic),
+      browser: parseChannelMetric(ch.browser ?? ch.cdp ?? ch.dom),
+      vision: parseChannelMetric(ch.vision ?? ch.visual)
+    };
+  }
+
+  if (Array.isArray(rawChannels)) {
+    const summary = emptyChannelSummary();
+    for (const item of rawChannels) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const key = String(rec.channel ?? rec.name ?? "").toLowerCase();
+      const metric = parseChannelMetric(rec);
+      if (/playbook|instant|fast/.test(key)) summary.playbook = metric;
+      else if (/ax|semantic/.test(key)) summary.ax = metric;
+      else if (/browser|cdp|dom/.test(key)) summary.browser = metric;
+      else if (/vision|visual/.test(key)) summary.vision = metric;
+    }
+    return summary;
+  }
+
+  // Fallback aggregation from model acceleration counters
+  const summary = emptyChannelSummary();
+  for (const m of models) {
+    summary.playbook.steps += m.accelInstant;
+    summary.ax.steps += m.accelAx;
+    summary.vision.steps += m.accelVision;
+  }
+  return summary;
+}
+
+function normalizeRecentEvaluations(obj: Record<string, unknown>): EvalBenchmarkSummary[] {
+  const rawList = obj.recentEvaluations ?? obj.evaluations ?? obj.benchmarks ?? obj.evalSuites;
+  if (!Array.isArray(rawList)) return [];
+  const out: EvalBenchmarkSummary[] = [];
+  for (let i = 0; i < rawList.length; i += 1) {
+    const item = rawList[i];
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const suite = String(rec.suite ?? rec.name ?? rec.title ?? "").trim();
+    if (!suite) continue;
+    const totalCases = Math.max(0, Math.round(toFiniteNumber(rec.totalCases ?? rec.total ?? rec.cases, 0)));
+    const passedCases = Math.max(0, Math.round(toFiniteNumber(rec.passedCases ?? rec.passed ?? rec.succeeded, 0)));
+    const passRate = normalizeRate(rec.passRate ?? rec.accuracy ?? rec.successRate, passedCases, totalCases);
+    const avgStepMs = Math.max(0, toFiniteNumber(rec.avgStepMs ?? rec.avgLatencyMs ?? rec.stepTimeMs, 0));
+    const timestamp = typeof rec.timestamp === "number" ? rec.timestamp : undefined;
+    out.push({
+      id: String(rec.id ?? `eval-${i}`),
+      suite,
+      passRate,
+      passedCases,
+      totalCases,
+      avgStepMs,
+      timestamp
+    });
+  }
+  return out;
+}
+
+export function computeChannelEfficiencyPercentages(channels: ChannelEfficiencySummary): {
+  playbookPct: number;
+  axPct: number;
+  browserPct: number;
+  visionPct: number;
+  totalSteps: number;
+} {
+  const totalSteps =
+    channels.playbook.steps + channels.ax.steps + channels.browser.steps + channels.vision.steps;
+  if (totalSteps <= 0) {
+    return { playbookPct: 0, axPct: 0, browserPct: 0, visionPct: 0, totalSteps: 0 };
+  }
+  const playbookPct = Math.round((channels.playbook.steps / totalSteps) * 100);
+  const axPct = Math.round((channels.ax.steps / totalSteps) * 100);
+  const browserPct = Math.round((channels.browser.steps / totalSteps) * 100);
+  const visionPct = Math.max(0, 100 - playbookPct - axPct - browserPct);
+  return { playbookPct, axPct, browserPct, visionPct, totalSteps };
 }
 
 export function normalizeBenchmarkResponse(raw: unknown): BenchmarkData {
@@ -143,6 +275,9 @@ export function normalizeBenchmarkResponse(raw: unknown): BenchmarkData {
     totalTasks
   );
 
+  const channels = normalizeChannelEfficiency(obj, models);
+  const recentEvaluations = normalizeRecentEvaluations(obj);
+
   return {
     models,
     summary: {
@@ -151,7 +286,9 @@ export function normalizeBenchmarkResponse(raw: unknown): BenchmarkData {
       successRate,
       totalTokens,
       estimatedCostUsd
-    }
+    },
+    channels,
+    recentEvaluations
   };
 }
 
@@ -159,7 +296,9 @@ export function aggregateTasksFallback(tasks: HistoryTaskRecord[]): BenchmarkDat
   if (!Array.isArray(tasks) || tasks.length === 0) {
     return {
       models: [],
-      summary: { totalTasks: 0, completedTasks: 0, successRate: 0, totalTokens: 0, estimatedCostUsd: 0 }
+      summary: { totalTasks: 0, completedTasks: 0, successRate: 0, totalTokens: 0, estimatedCostUsd: 0 },
+      channels: emptyChannelSummary(),
+      recentEvaluations: []
     };
   }
 
@@ -215,6 +354,13 @@ export function aggregateTasksFallback(tasks: HistoryTaskRecord[]): BenchmarkDat
   const totalTasks = models.reduce((s, m) => s + m.taskCount, 0);
   const completedTasks = models.reduce((s, m) => s + m.completedCount, 0);
 
+  const channels = emptyChannelSummary();
+  for (const m of models) {
+    channels.playbook.steps += m.accelInstant;
+    channels.ax.steps += m.accelAx;
+    channels.vision.steps += m.accelVision;
+  }
+
   return {
     models,
     summary: {
@@ -223,7 +369,9 @@ export function aggregateTasksFallback(tasks: HistoryTaskRecord[]): BenchmarkDat
       successRate: totalTasks > 0 ? (completedTasks / totalTasks) * 100 : 0,
       totalTokens: 0,
       estimatedCostUsd: 0
-    }
+    },
+    channels,
+    recentEvaluations: []
   };
 }
 
@@ -323,6 +471,24 @@ export const BenchmarkPanel: React.FC<BenchmarkPanelProps> = ({
     }
   }, [initialData, refreshSignal, loadStats]);
 
+  const effectiveChannels = useMemo(() => {
+    if (data.channels) return data.channels;
+    const ch = emptyChannelSummary();
+    for (const m of data.models) {
+      ch.playbook.steps += m.accelInstant;
+      ch.ax.steps += m.accelAx;
+      ch.vision.steps += m.accelVision;
+    }
+    return ch;
+  }, [data.channels, data.models]);
+
+  const channelPcts = useMemo(
+    () => computeChannelEfficiencyPercentages(effectiveChannels),
+    [effectiveChannels]
+  );
+
+  const recentEvaluations = data.recentEvaluations ?? [];
+
   const sortedModels = useMemo(() => {
     const list = [...data.models];
     list.sort((a, b) => {
@@ -389,6 +555,138 @@ export const BenchmarkPanel: React.FC<BenchmarkPanelProps> = ({
             <Coins size={11} /> {t.benchmarkEstCost}
           </span>
           <span className="benchmark-kpi-val">{formatUsd(data.summary.estimatedCostUsd)}</span>
+        </div>
+      </div>
+
+      {/* Execution Channel Efficiency & Recent Evaluation Benchmark */}
+      <div className="benchmark-insights-grid">
+        <div className="benchmark-insight-card">
+          <div className="benchmark-insight-header">
+            <div className="benchmark-insight-title">
+              <Layers size={14} color="#38bdf8" />
+              <span>{t.benchmarkChannelSectionTitle}</span>
+            </div>
+            <span className="console-pill muted">
+              {channelPcts.totalSteps} {t.benchmarkChannelStepsUnit}
+            </span>
+          </div>
+          <p className="benchmark-insight-desc">{t.benchmarkChannelSectionDesc}</p>
+
+          <div className="benchmark-accel-bar" aria-label={t.benchmarkChannelSectionTitle}>
+            {channelPcts.totalSteps === 0 ? (
+              <div className="benchmark-accel-seg empty" style={{ width: "100%" }} />
+            ) : (
+              <>
+                {channelPcts.playbookPct > 0 && (
+                  <div
+                    className="benchmark-accel-seg instant"
+                    style={{ width: `${channelPcts.playbookPct}%` }}
+                  />
+                )}
+                {channelPcts.axPct > 0 && (
+                  <div className="benchmark-accel-seg ax" style={{ width: `${channelPcts.axPct}%` }} />
+                )}
+                {channelPcts.browserPct > 0 && (
+                  <div
+                    className="benchmark-accel-seg browser"
+                    style={{ width: `${channelPcts.browserPct}%` }}
+                  />
+                )}
+                {channelPcts.visionPct > 0 && (
+                  <div
+                    className="benchmark-accel-seg vision"
+                    style={{ width: `${channelPcts.visionPct}%` }}
+                  />
+                )}
+              </>
+            )}
+          </div>
+
+          <div className="benchmark-channel-cards">
+            {(
+              [
+                {
+                  key: "playbook",
+                  cls: "instant",
+                  label: t.channelPlaybookLabel,
+                  pct: channelPcts.playbookPct,
+                  metric: effectiveChannels.playbook
+                },
+                {
+                  key: "ax",
+                  cls: "ax",
+                  label: t.channelAxLabel,
+                  pct: channelPcts.axPct,
+                  metric: effectiveChannels.ax
+                },
+                {
+                  key: "browser",
+                  cls: "browser",
+                  label: t.channelBrowserLabel,
+                  pct: channelPcts.browserPct,
+                  metric: effectiveChannels.browser
+                },
+                {
+                  key: "vision",
+                  cls: "vision",
+                  label: t.channelVisionLabel,
+                  pct: channelPcts.visionPct,
+                  metric: effectiveChannels.vision
+                }
+              ] as const
+            ).map((ch) => (
+              <div key={ch.key} className="benchmark-channel-tile">
+                <span className={`legend-dot ${ch.cls}`}>{ch.label}</span>
+                <div className="benchmark-channel-nums">
+                  <span className="benchmark-channel-pct">{ch.pct}%</span>
+                  <span className="benchmark-channel-meta">
+                    {ch.metric.steps} {t.benchmarkChannelStepsUnit} · {formatDurationMs(ch.metric.avgLatencyMs)}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="benchmark-insight-card">
+          <div className="benchmark-insight-header">
+            <div className="benchmark-insight-title">
+              <Award size={14} color="#10b981" />
+              <span>{t.benchmarkEvalSectionTitle}</span>
+            </div>
+            {recentEvaluations.length > 0 && (
+              <span className="console-pill info">{recentEvaluations.length}</span>
+            )}
+          </div>
+
+          {recentEvaluations.length === 0 ? (
+            <div className="benchmark-eval-empty">{t.benchmarkEvalEmptyHint}</div>
+          ) : (
+            <div className="benchmark-eval-list">
+              {recentEvaluations.map((ev) => {
+                const pct = Math.round(ev.passRate);
+                const cls = pct >= 80 ? "good" : pct >= 50 ? "mid" : "low";
+                return (
+                  <div key={ev.id} className="benchmark-eval-row">
+                    <div className="benchmark-eval-main">
+                      <span className="benchmark-eval-suite">{ev.suite}</span>
+                      <span className="benchmark-eval-cases">
+                        {ev.passedCases}/{ev.totalCases} {t.benchmarkEvalCasesUnit}
+                      </span>
+                    </div>
+                    <div className="benchmark-eval-right">
+                      <span className="benchmark-eval-time">
+                        {t.benchmarkEvalAvgStepTime} {formatDurationMs(ev.avgStepMs)}
+                      </span>
+                      <span className={`benchmark-rate-pill ${cls}`}>
+                        {t.benchmarkEvalPassRate} {pct}%
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 

@@ -38,11 +38,21 @@ import { MacControlConsole, type ConsoleTabKey } from "../src/ui/components/MacC
 import { SettingsModal } from "../src/ui/components/SettingsModal.js";
 import {
   MacrosPanel,
+  applyMacroParamValues,
   buildMacroSchedulePayload,
+  extractMacroParams,
   extractMacroScheduleConfig,
   normalizeSlashAlias,
   type ScheduledOpenDiveMacro
 } from "../src/ui/components/MacrosPanel.js";
+import {
+  PlaybooksAndToolsPanel,
+  getDefaultPlaybooks,
+  normalizeCdpStatusPayload,
+  normalizeMcpClientsPayload,
+  normalizePlaybooksPayload,
+  sanitizeEndpointDisplay
+} from "../src/ui/components/PlaybooksAndToolsPanel.js";
 import { getUiCopy, UI_TEXT } from "../src/ui/i18n.js";
 
 describe("Web Control Console UI Upgrade (Wave 1 · Track 5)", () => {
@@ -350,10 +360,10 @@ describe("Web Control Console UI Upgrade (Wave 1 · Track 5)", () => {
     expect(normalizedHtml).toContain(UI_TEXT["en-US"].macrosScheduleBtn);
   });
 
-  it("renders MacControlConsole cleanly across all 5 segmented tabs in zh-CN and en-US", () => {
+  it("renders MacControlConsole cleanly across all 6 segmented tabs in zh-CN and en-US", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      const tabKeys: ConsoleTabKey[] = ["overview", "history", "macros", "guardrails", "stats"];
+      const tabKeys: ConsoleTabKey[] = ["overview", "history", "macros", "tools", "guardrails", "stats"];
 
       for (const tab of tabKeys) {
         const htmlZh = renderToStaticMarkup(
@@ -382,6 +392,7 @@ describe("Web Control Console UI Upgrade (Wave 1 · Track 5)", () => {
         expect(htmlZh).toContain(UI_TEXT["zh-CN"].consoleTabOverview);
         expect(htmlZh).toContain(UI_TEXT["zh-CN"].consoleTabHistory);
         expect(htmlZh).toContain(UI_TEXT["zh-CN"].consoleTabMacros);
+        expect(htmlZh).toContain(UI_TEXT["zh-CN"].consoleTabTools);
         expect(htmlZh).toContain(UI_TEXT["zh-CN"].consoleTabGuardrails);
         expect(htmlZh).toContain(UI_TEXT["zh-CN"].consoleTabStats);
       }
@@ -639,7 +650,12 @@ describe("Web Control Console UI Upgrade (Wave 1 · Track 5)", () => {
       ".zshrc",
       "/api/guardrails",
       "/api/history/stats",
+      "/api/playbooks",
+      "/api/mcp-clients",
+      "/api/cdp/status",
+      "/api/recorder",
       "/schedule",
+      "等待挂载",
       "SQLite",
       "autoEscalate",
       "fallbackProvider",
@@ -706,6 +722,28 @@ describe("Web Control Console UI Upgrade (Wave 1 · Track 5)", () => {
         })
       ),
       renderToStaticMarkup(
+        React.createElement(PlaybooksAndToolsPanel, {
+          lang: "zh-CN",
+          initialPreviewMode: true,
+          initialState: {
+            playbooks: getDefaultPlaybooks("zh-CN"),
+            mcpClients: [],
+            cdp: { ready: false }
+          }
+        })
+      ),
+      renderToStaticMarkup(
+        React.createElement(PlaybooksAndToolsPanel, {
+          lang: "en-US",
+          initialPreviewMode: true,
+          initialState: {
+            playbooks: getDefaultPlaybooks("en-US"),
+            mcpClients: [],
+            cdp: { ready: false }
+          }
+        })
+      ),
+      renderToStaticMarkup(
         React.createElement(BenchmarkPanel, {
           lang: "zh-CN",
           initialPreviewMode: true,
@@ -719,7 +757,8 @@ describe("Web Control Console UI Upgrade (Wave 1 · Track 5)", () => {
         React.createElement(MacrosPanel, {
           lang: "zh-CN",
           macros: [],
-          tasks: []
+          tasks: [],
+          initialRecorderState: { recording: false, stepCount: 0 }
         })
       )
     ].join("\n");
@@ -730,6 +769,194 @@ describe("Web Control Console UI Upgrade (Wave 1 · Track 5)", () => {
 
     const css = fs.readFileSync(path.resolve(process.cwd(), "src/ui/styles.css"), "utf8");
     expect(css).toContain("min-width: min(480px, calc(100% - 24px));");
+  });
+
+  it("renders PlaybooksAndToolsPanel cleanly with built-in playbooks, CDP status, and secret redaction (v0.3 Track 6)", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(sanitizeEndpointDisplay("https://mcp.example.com/sse?token=super_secret_123")).toBe(
+        "https://mcp.example.com/sse?token=***"
+      );
+      expect(sanitizeEndpointDisplay("https://user:pass@mcp.example.com/sse")).toBe(
+        "https://***@mcp.example.com/sse"
+      );
+
+      const normalizedPlaybooks = normalizePlaybooksPayload(null, "zh-CN");
+      expect(normalizedPlaybooks.length).toBeGreaterThanOrEqual(4);
+
+      const normalizedMcp = normalizeMcpClientsPayload({
+        clients: [
+          {
+            id: "gh",
+            name: "GitHub MCP",
+            endpoint: "https://api.example.com/mcp?api_key=ghp_SECRET999",
+            apiKey: "ghp_SECRET999",
+            status: "connected",
+            toolCount: 14,
+            enabled: true
+          }
+        ]
+      });
+      expect(normalizedMcp).toHaveLength(1);
+      expect(normalizedMcp[0].hasSecret).toBe(true);
+      expect(normalizedMcp[0].endpoint).not.toContain("ghp_SECRET999");
+
+      const cdpReady = normalizeCdpStatusPayload({
+        ready: true,
+        browser: "Chrome",
+        port: 9222,
+        tabCount: 6
+      });
+      expect(cdpReady).toEqual({ ready: true, browser: "Chrome", port: 9222, tabCount: 6 });
+
+      const htmlZh = renderToStaticMarkup(
+        React.createElement(PlaybooksAndToolsPanel, {
+          lang: "zh-CN",
+          initialPreviewMode: false,
+          initialState: {
+            playbooks: normalizedPlaybooks,
+            mcpClients: normalizedMcp,
+            cdp: cdpReady
+          }
+        })
+      );
+      expect(htmlZh).toContain("通讯软件快捷策略");
+      expect(htmlZh).toContain("浏览器极速导航策略");
+      expect(htmlZh).toContain("GitHub MCP");
+      expect(htmlZh).toContain("14 个工具");
+      expect(htmlZh).toContain(UI_TEXT["zh-CN"].mcpSecretProtectedBadge);
+      expect(htmlZh).not.toContain("ghp_SECRET999");
+      expect(htmlZh).toContain("Chrome :9222");
+      expect(htmlZh).toContain("6 个标签页");
+
+      const htmlInactiveEn = renderToStaticMarkup(
+        React.createElement(PlaybooksAndToolsPanel, {
+          lang: "en-US",
+          initialPreviewMode: true,
+          initialState: {
+            playbooks: getDefaultPlaybooks("en-US"),
+            mcpClients: [],
+            cdp: { ready: false }
+          }
+        })
+      );
+      expect(htmlInactiveEn).toContain(UI_TEXT["en-US"].toolsPreviewBadge);
+      expect(htmlInactiveEn).toContain(UI_TEXT["en-US"].cdpInactiveBadge);
+      expect(htmlInactiveEn).toContain("--remote-debugging-port=9222");
+      expect(htmlInactiveEn).toContain(UI_TEXT["en-US"].mcpEmptyHint);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("supports demo recorder indicator and parameterized {{var}} macro inline inputs in MacrosPanel (v0.3 Track 6)", () => {
+    const paramMacro: ScheduledOpenDiveMacro = {
+      id: "m-param",
+      name: "Search Repo Issues",
+      triggers: ["search issues"],
+      commands: ["open_url https://github.com/{{owner=skydive}}/{{repo}}/issues"],
+      params: [
+        { name: "owner", label: "Owner", defaultValue: "skydive" },
+        { name: "repo", label: "Repository", defaultValue: "opendive" }
+      ],
+      createdAt: 1000,
+      updatedAt: 1000,
+      runCount: 2
+    };
+
+    const specs = extractMacroParams(paramMacro);
+    expect(specs).toEqual([
+      { name: "owner", label: "Owner", defaultValue: "skydive" },
+      { name: "repo", label: "Repository", defaultValue: "opendive" }
+    ]);
+    expect(applyMacroParamValues(paramMacro.commands, { owner: "acme", repo: "console" })).toEqual([
+      "open_url https://github.com/acme/console/issues"
+    ]);
+
+    const htmlZh = renderToStaticMarkup(
+      React.createElement(MacrosPanel, {
+        lang: "zh-CN",
+        macros: [paramMacro],
+        tasks: [],
+        initialRecorderState: { recording: true, stepCount: 5 },
+        initialParamRunnerId: "m-param"
+      })
+    );
+
+    expect(htmlZh).toContain(UI_TEXT["zh-CN"].macrosRecordStopBtn);
+    expect(htmlZh).toContain("macro-record-dot");
+    expect(htmlZh).toContain("5 步已录");
+    expect(htmlZh).toContain("{{owner}}");
+    expect(htmlZh).toContain("{{repo}}");
+    expect(htmlZh).toContain(UI_TEXT["zh-CN"].macrosParamsPromptTitle);
+    expect(htmlZh).toContain('value="skydive"');
+    expect(htmlZh).toContain('value="opendive"');
+    expect(htmlZh).toContain(UI_TEXT["zh-CN"].macrosParamsRunBtn);
+  });
+
+  it("renders execution channel efficiency distribution and recent evaluation summary in BenchmarkPanel (v0.3 Track 6)", () => {
+    const normalized = normalizeBenchmarkResponse({
+      models: [
+        {
+          provider: "openai:gpt-4o",
+          taskCount: 8,
+          completedCount: 7,
+          successRate: 87.5,
+          avgDurationMs: 1800,
+          totalTokens: 9200,
+          estimatedCostUsd: 0.03,
+          accelInstant: 3,
+          accelAx: 3,
+          accelVision: 2
+        }
+      ],
+      channels: {
+        playbook: { steps: 10, avgLatencyMs: 25 },
+        ax: { steps: 15, avgLatencyMs: 60 },
+        browser: { steps: 15, avgLatencyMs: 140 },
+        vision: { steps: 10, avgLatencyMs: 1200 }
+      },
+      recentEvaluations: [
+        {
+          id: "eval-1",
+          suite: "Desktop Core v0.3",
+          passedCases: 18,
+          totalCases: 20,
+          avgStepMs: 420
+        }
+      ]
+    });
+
+    expect(normalized.channels?.browser).toEqual({ steps: 15, avgLatencyMs: 140 });
+    expect(normalized.recentEvaluations).toHaveLength(1);
+    expect(normalized.recentEvaluations?.[0].passRate).toBe(90);
+
+    const htmlZh = renderToStaticMarkup(
+      React.createElement(BenchmarkPanel, {
+        lang: "zh-CN",
+        initialData: normalized
+      })
+    );
+    expect(htmlZh).toContain(UI_TEXT["zh-CN"].benchmarkChannelSectionTitle);
+    expect(htmlZh).toContain(UI_TEXT["zh-CN"].channelPlaybookLabel);
+    expect(htmlZh).toContain(UI_TEXT["zh-CN"].channelAxLabel);
+    expect(htmlZh).toContain(UI_TEXT["zh-CN"].channelBrowserLabel);
+    expect(htmlZh).toContain(UI_TEXT["zh-CN"].channelVisionLabel);
+    expect(htmlZh).toContain("Desktop Core v0.3");
+    expect(htmlZh).toContain("18/20 项用例");
+    expect(htmlZh).toContain("90%");
+
+    const emptyEvalHtml = renderToStaticMarkup(
+      React.createElement(BenchmarkPanel, {
+        lang: "en-US",
+        initialData: {
+          models: [],
+          summary: { totalTasks: 0, completedTasks: 0, successRate: 0, totalTokens: 0, estimatedCostUsd: 0 }
+        }
+      })
+    );
+    expect(emptyEvalHtml).toContain(UI_TEXT["en-US"].benchmarkEvalEmptyHint);
   });
 });
 

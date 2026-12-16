@@ -6,16 +6,13 @@
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
-  closeMatchingTab,
-  getActiveBrowserTab,
-  listBrowserTabs,
-  openBrowserUrl,
-  reloadActiveTab,
-  switchBrowserTab,
   type BrowserBridgeOptions,
   type BrowserTabInfo
 } from "../adapters/browser-bridge.js";
+import type { CdpBridgeOptions } from "../adapters/cdp-bridge.js";
 import type { CaptureSnapshotOptions, DesktopAdapter } from "../adapters/types.js";
+import type { McpClientManager } from "../mcp/client.js";
+import { DemoOpenDiveProvider } from "../providers/demo.js";
 import type { PlannerProvider, PlanUsage } from "../providers/types.js";
 import {
   evaluateAppGuardrailDetail,
@@ -25,11 +22,24 @@ import {
   type AppGuardrailsConfig
 } from "./app-guardrails.js";
 import {
+  formatPlaybookForPrompt,
+  matchAppPlaybook
+} from "./app-playbooks.js";
+import {
+  AxTreeDiffTracker,
+  formatAxDiffForPrompt
+} from "./ax-diff.js";
+import {
   formatClipboardForPrompt,
   readClipboardContext,
   type ClipboardContext,
   type ReadClipboardContextOptions
 } from "./clipboard-context.js";
+import {
+  computeChangeBoundingBox,
+  pruneConversationFrames,
+  type ConversationMessage
+} from "./context-window.js";
 import {
   applyHoldTransition,
   createInitialHoldState,
@@ -38,6 +48,10 @@ import {
   StreamingLineSplitter,
   type InputHoldState
 } from "./dsl.js";
+import {
+  DisplayFrameFence,
+  type FencedActionKind
+} from "./frame-fence.js";
 import {
   computeStructuralSnapshotHash,
   computeZoomCropRegion,
@@ -62,6 +76,12 @@ import {
 } from "./hybrid-executor.js";
 import { InstantCommandMatcher } from "./instant-commands.js";
 import {
+  bindSlashArgsToParams,
+  parseSlashMacroInvocation,
+  renderParameterizedMacro,
+  type MacroParamDefinition
+} from "./macro-recorder.js";
+import {
   buildMacroPayloadFromTask,
   matchSlashMacros,
   normalizeMacroTrigger,
@@ -69,6 +89,11 @@ import {
   sanitizeMacroCommands,
   sanitizeMacroCommandsFromResults
 } from "./macros.js";
+import {
+  verifyMessageSent,
+  verifyTextEntered,
+  type PostActionSnapshot
+} from "./post-action-verify.js";
 import { listEnrichedMacros } from "../server/macros-routes.js";
 import {
   checkPrivacyShield,
@@ -78,6 +103,11 @@ import {
   resolveApprovalPolicy
 } from "./safety.js";
 import { formatSteerPromptContext, TaskSteerController } from "./steer-controller.js";
+import {
+  resolveSemanticTarget,
+  type SemanticDeciderCallback,
+  type SemanticRoleHint
+} from "./target-resolver.js";
 import { parseVoiceConfirmDecision } from "./voice-utterance.js";
 import { findSmallestAxElementAtPoint, getElementCenter, resolveSomCommand } from "./som.js";
 import { mergeProviderKeys, OpenDiveMemoryStore } from "./store.js";
@@ -133,8 +163,11 @@ export class DesktopSession extends EventEmitter {
   private holdState: InputHoldState;
   private steerController: TaskSteerController;
   private stallTracker: StallRecoveryTracker;
+  private frameFence: DisplayFrameFence;
+  private mcpManager?: McpClientManager;
   private inMemoryGuardrails: AppGuardrailsConfig | null = null;
   private readonly browserBridgeOptions?: BrowserBridgeOptions;
+  private readonly cdpOptions?: CdpBridgeOptions;
   private readonly clipboardOptions?: ReadClipboardContextOptions;
 
   private strokes: InkStroke[] = [];
@@ -171,14 +204,19 @@ export class DesktopSession extends EventEmitter {
     historyDb?: HistoryDatabase;
     settings?: Partial<OpenDiveSettings>;
     browserBridgeOptions?: BrowserBridgeOptions;
+    cdpOptions?: CdpBridgeOptions;
     clipboardOptions?: ReadClipboardContextOptions;
+    mcpManager?: McpClientManager;
   }) {
     super();
     this.sessionId = `od_${crypto.randomBytes(6).toString("hex")}`;
     this.adapter = options.adapter;
     this.providerResolver = options.providerResolver;
     this.browserBridgeOptions = options.browserBridgeOptions;
+    this.cdpOptions = options.cdpOptions;
     this.clipboardOptions = options.clipboardOptions;
+    this.mcpManager = options.mcpManager;
+    this.frameFence = new DisplayFrameFence();
     this.store = options.store ?? new OpenDiveMemoryStore();
     this.historyDb =
       options.historyDb ?? new HistoryDatabase({ persistPath: this.store.getPersistPath() });
@@ -330,6 +368,14 @@ export class DesktopSession extends EventEmitter {
     return this.steerController;
   }
 
+  getFrameFence(): DisplayFrameFence {
+    return this.frameFence;
+  }
+
+  getMcpManager(): McpClientManager | undefined {
+    return this.mcpManager;
+  }
+
   getHistory(limit = 12): import("./types.js").HistoryEntry[] {
     return this.store.getHistoryPage(0, limit).entries;
   }
@@ -479,6 +525,7 @@ export class DesktopSession extends EventEmitter {
       focusWindowCrop: overrideOptions?.cropRegion
         ? (overrideOptions.focusWindowCrop ?? false)
         : (this.settings.focusWindowCrop ?? true),
+      includeSecondaryDisplays: Boolean(this.settings.includeSecondaryDisplays),
       privacyShield: this.settings.privacyShield,
       guardrails,
       ...overrideOptions
@@ -509,6 +556,9 @@ export class DesktopSession extends EventEmitter {
       snap.cropRegion = undefined;
     } else if (overrideOptions?.cropRegion && !snap.cropRegion) {
       snap.cropRegion = overrideOptions.cropRegion;
+    }
+    if (!snap.privacyBlocked) {
+      this.frameFence.recordSnapshot(snap);
     }
     this.lastSnapshot = snap;
     this.lastCursor = { ...snap.cursor };
@@ -918,31 +968,82 @@ export class DesktopSession extends EventEmitter {
         });
       } else {
         // 2. Saved local macros / workflows (<1ms replay, full safety gate)
-        // Supports both exact prompt/trigger match and `/<slashAlias>` 0ms match
+        // Supports exact prompt/trigger match, `/<slashAlias>` 0ms match, and `/宏名 参数1 参数2` parameterized invocation
         let matchedMacro = this.store.findMacroByPrompt(trimmed);
+        const slashInvocation = trimmed.startsWith("/") ? parseSlashMacroInvocation(trimmed) : null;
         if (!matchedMacro && trimmed.startsWith("/")) {
           const enriched = listEnrichedMacros(this.store);
-          const slashMatches = matchSlashMacros(trimmed, enriched);
-          const needleAlias = normalizeSlashAlias(trimmed);
-          const needleNorm = normalizeMacroTrigger(trimmed.slice(1));
+          const aliasCandidate = slashInvocation?.isSlash && slashInvocation.alias
+            ? `/${slashInvocation.alias}`
+            : trimmed;
+          const slashMatches = matchSlashMacros(aliasCandidate, enriched);
+          const needleAlias = normalizeSlashAlias(aliasCandidate);
+          const needleNorm = normalizeMacroTrigger(aliasCandidate.slice(1));
           matchedMacro =
             slashMatches.find(
               (m) =>
                 (needleAlias && normalizeSlashAlias(m.slashAlias) === needleAlias) ||
-                (needleNorm && normalizeMacroTrigger(m.name) === needleNorm)
-            ) ?? (slashMatches.length === 1 && trimmed.slice(1).trim().length >= 2 ? slashMatches[0] : null);
+                (needleNorm && normalizeMacroTrigger(m.name) === needleNorm) ||
+                (needleNorm && m.triggers.some((t) => normalizeMacroTrigger(t) === needleNorm))
+            ) ?? (slashMatches.length === 1 && aliasCandidate.slice(1).trim().length >= 2 ? slashMatches[0] : null);
         }
         if (matchedMacro) {
           usedMacro = true;
           macroId = matchedMacro.id;
-          const macroResults = await this.executeMacroSequence(
-            matchedMacro,
-            task.id,
-            observationMs,
-            source,
-            abort.signal
-          );
-          results.push(...macroResults);
+          let effectiveMacro = matchedMacro;
+          const templateLines =
+            matchedMacro.templateCommands && matchedMacro.templateCommands.length > 0
+              ? matchedMacro.templateCommands
+              : matchedMacro.commands.some((c) => /{{\s*[a-zA-Z_][a-zA-Z0-9_]*\s*}}/.test(c))
+                ? matchedMacro.commands
+                : null;
+
+          if (templateLines) {
+            const paramDefs: MacroParamDefinition[] =
+              Array.isArray(matchedMacro.params) && matchedMacro.params.length > 0
+                ? matchedMacro.params
+                    .filter((p): p is Exclude<typeof p, string> => typeof p !== "string")
+                    .map((p) => ({
+                      name: String(p.name ?? p.key ?? "").trim(),
+                      label: String(p.label ?? p.name ?? p.key ?? "").trim(),
+                      defaultValue: String(p.defaultValue ?? p.default ?? ""),
+                      kind: p.kind
+                    }))
+                    .filter((p) => p.name.length > 0)
+                : extractInferredMacroParams(templateLines);
+            const inv = slashInvocation ?? parseSlashMacroInvocation(`/${matchedMacro.name}`);
+            const boundValues = bindSlashArgsToParams(inv, paramDefs);
+            try {
+              const renderedCommands = renderParameterizedMacro(
+                templateLines,
+                boundValues,
+                paramDefs
+              );
+              effectiveMacro = { ...matchedMacro, commands: renderedCommands };
+            } catch (err) {
+              const reason = err instanceof Error ? err.message : String(err);
+              this.setLabel(`Macro parameter error: ${reason}`);
+              results.push({
+                index: 0,
+                raw: trimmed,
+                ok: false,
+                reason,
+                durationMs: 0
+              });
+              effectiveMacro = { ...matchedMacro, commands: [] };
+            }
+          }
+
+          if (effectiveMacro.commands.length > 0) {
+            const macroResults = await this.executeMacroSequence(
+              effectiveMacro,
+              task.id,
+              observationMs,
+              source,
+              abort.signal
+            );
+            results.push(...macroResults);
+          }
         } else {
           // 3. Closed-loop multi-turn streaming planner with Fast + Smart Dual-Model Auto Escalation
           const primarySpec = this.settings.provider;
@@ -959,6 +1060,13 @@ export class DesktopSession extends EventEmitter {
           let lineIdx = 0;
           let turnSnapshot = snapshot;
           let turnObsMs = observationMs;
+          const axTracker = new AxTreeDiffTracker({
+            screenWidth: snapshot.dimensions.width,
+            screenHeight: snapshot.dimensions.height
+          });
+          let prevTurnElements: AxElement[] = [];
+          let diffBoxPrompt = "";
+          const conversationFrames: ConversationMessage[] = [];
 
           let escalateNextTurn = false;
           let pendingReasonEn = "";
@@ -998,6 +1106,26 @@ export class DesktopSession extends EventEmitter {
               }));
             if (clipCtx.available) {
               turn1ClipboardBlock = formatClipboardForPrompt(clipCtx);
+            }
+          }
+
+          let mcpToolsPrompt: string | undefined;
+          if (this.mcpManager) {
+            try {
+              const connected = await this.mcpManager.listConnectedTools({ useCache: true });
+              if (connected.tools.length > 0) {
+                mcpToolsPrompt = connected.tools
+                  .slice(0, 25)
+                  .map(
+                    (t) =>
+                      `- ${t.serverId} ${t.name}${
+                        t.description ? ` — ${t.description.replace(/\s+/g, " ").slice(0, 100)}` : ""
+                      }`
+                  )
+                  .join("\n");
+              }
+            } catch {
+              // Non-fatal external MCP discovery failure
             }
           }
 
@@ -1072,6 +1200,29 @@ export class DesktopSession extends EventEmitter {
                     .filter(Boolean)
                     .join("\n\n");
 
+            const turnEpoch =
+              this.frameFence.currentEpoch > 0
+                ? this.frameFence.currentEpoch
+                : this.frameFence.recordSnapshot(turnSnapshot).epoch;
+            const axDiff = axTracker.update(turnSnapshot.elements);
+            const axDiffPrompt = formatAxDiffForPrompt(axDiff, this.settings.language);
+            const activePlaybook = !turnSnapshot.privacyBlocked
+              ? matchAppPlaybook(
+                  turnSnapshot.frontmostWindow?.app,
+                  turnSnapshot.frontmostWindow?.bundleId,
+                  { persistPath: this.store.getPersistPath() }
+                )
+              : null;
+            const playbookPrompt = activePlaybook
+              ? formatPlaybookForPrompt(activePlaybook, this.settings.language)
+              : undefined;
+            const prunedConversationMessages =
+              conversationFrames.length > 0
+                ? pruneConversationFrames(conversationFrames, 0, {
+                    language: this.settings.language
+                  })
+                : undefined;
+
             const useForceCgEvent = forceCgEventNextTurn;
             forceCgEventNextTurn = false;
             const turnZoomCrop = activeZoomCrop;
@@ -1100,6 +1251,12 @@ export class DesktopSession extends EventEmitter {
               showThinkingLabel: !isEscalatedTurn,
               activeZoomCrop: turnZoomCrop,
               forceCgEvent: useForceCgEvent,
+              expectedFrameEpoch: turnEpoch,
+              playbookPrompt,
+              mcpToolsPrompt,
+              axDiffPrompt,
+              diffBoxPrompt: diffBoxPrompt || undefined,
+              conversationMessages: prunedConversationMessages,
               onUsage
             });
             lineIdx = outcome.nextLineIdx;
@@ -1165,6 +1322,12 @@ export class DesktopSession extends EventEmitter {
                   showThinkingLabel: false,
                   activeZoomCrop: turnZoomCrop,
                   forceCgEvent: useForceCgEvent,
+                  expectedFrameEpoch: turnEpoch,
+                  playbookPrompt,
+                  mcpToolsPrompt,
+                  axDiffPrompt,
+                  diffBoxPrompt: diffBoxPrompt || undefined,
+                  conversationMessages: prunedConversationMessages,
                   onUsage
                 });
                 lineIdx = outcome.nextLineIdx;
@@ -1199,6 +1362,28 @@ export class DesktopSession extends EventEmitter {
                 reason: r.reason
               }))
             });
+            conversationFrames.push(
+              {
+                role: "user",
+                content: [
+                  { type: "text", text: turnPrompt },
+                  ...(turnSnapshot.frameDataUrl && !turnSnapshot.privacyBlocked
+                    ? [{ type: "image_url", image_url: { url: turnSnapshot.frameDataUrl } }]
+                    : [])
+                ],
+                meta: {
+                  turn,
+                  app: turnSnapshot.frontmostWindow?.app,
+                  windowTitle: turnSnapshot.frontmostWindow?.title,
+                  action: outcome.actionLines[0]
+                }
+              },
+              {
+                role: "assistant",
+                content: outcome.streamedLines.join("\n") || this.currentLabel,
+                meta: { turn, action: outcome.actionLines[0] }
+              }
+            );
 
             if (outcome.cancelledByConfirm) {
               cancelledByConfirm = true;
@@ -1213,10 +1398,22 @@ export class DesktopSession extends EventEmitter {
             const prevFrameHash = turnSnapshot.frameHash ?? null;
             const prevStructuralHash = computeStructuralSnapshotHash(turnSnapshot);
             const prevFrontmostKey = `${turnSnapshot.frontmostWindow?.bundleId ?? turnSnapshot.frontmostWindow?.app ?? ""}|${turnSnapshot.frontmostWindow?.title ?? ""}`;
+            prevTurnElements = turnSnapshot.elements;
             const tNextObs = performance.now();
             turnSnapshot = await this.observe();
             turnObsMs = Math.round((performance.now() - tNextObs) * 10) / 10;
             const nextFrontmostKey = `${turnSnapshot.frontmostWindow?.bundleId ?? turnSnapshot.frontmostWindow?.app ?? ""}|${turnSnapshot.frontmostWindow?.title ?? ""}`;
+            const diffBoxEval = computeChangeBoundingBox(
+              prevTurnElements,
+              turnSnapshot.elements,
+              turnSnapshot.dimensions.width,
+              turnSnapshot.dimensions.height,
+              {
+                lastActionPoint: this.lastCursor,
+                language: this.settings.language
+              }
+            );
+            diffBoxPrompt = diffBoxEval.diffBox ? diffBoxEval.promptHint : "";
 
             const stallEval = this.stallTracker.recordActionOutcome({
               prevDataUrl: prevFrameDataUrl,
@@ -1546,13 +1743,16 @@ export class DesktopSession extends EventEmitter {
 
   /**
    * Replays a saved local macro by ID through the full Safety Gate & Confirm Review flow
-   * with zero LLM latency.
+   * with zero LLM latency. Accepts optional pre-rendered commands for parameterized macros.
    */
-  async runMacro(macroId: string): Promise<MacroRunResult> {
-    const macro = this.store.getMacro(macroId);
-    if (!macro) {
+  async runMacro(macroId: string, overrideCommands?: string[]): Promise<MacroRunResult> {
+    const storedMacro = this.store.getMacro(macroId);
+    if (!storedMacro) {
       throw new Error(`Macro not found: ${macroId}`);
     }
+    const macro: OpenDiveMacro = overrideCommands
+      ? { ...storedMacro, commands: overrideCommands }
+      : storedMacro;
 
     if (this.activeAbort) {
       this.activeAbort.abort(new Error("Superseded by macro execution"));
@@ -2075,6 +2275,12 @@ export class DesktopSession extends EventEmitter {
     showThinkingLabel: boolean;
     activeZoomCrop?: CropRegion & { zoomFactor?: number; screenWidth?: number; screenHeight?: number };
     forceCgEvent?: boolean;
+    expectedFrameEpoch?: number;
+    playbookPrompt?: string;
+    mcpToolsPrompt?: string;
+    axDiffPrompt?: string;
+    diffBoxPrompt?: string;
+    conversationMessages?: ConversationMessage[];
     onUsage?: (usage: PlanUsage) => void;
   }): Promise<{
     providerSpec: string;
@@ -2115,6 +2321,10 @@ export class DesktopSession extends EventEmitter {
     const streamedLines: string[] = [];
     const actionLines: string[] = [];
     const results: CommandResult[] = [];
+
+    let turnTerminal = false;
+    let currentTurnEpoch = params.expectedFrameEpoch;
+    let hasMutatedScreenInTurn = false;
 
     const runLine = async (rawLine: string, inferMs: number) => {
       const shouldProceed = await this.steerController.waitIfPaused(params.signal);
@@ -2165,10 +2375,30 @@ export class DesktopSession extends EventEmitter {
         {
           ...(canUseApprovedConfirm ? { justApprovedExplicitConfirm: true } : {}),
           ...(params.activeZoomCrop ? { activeZoomCrop: params.activeZoomCrop } : {}),
-          ...(params.forceCgEvent ? { forceCgEvent: true } : {})
+          ...(params.forceCgEvent ? { forceCgEvent: true } : {}),
+          ...(currentTurnEpoch !== undefined ? { expectedFrameEpoch: currentTurnEpoch } : {}),
+          strictFenceHashCheck: !hasMutatedScreenInTurn
         }
       );
       results.push(res);
+      if (
+        res.reason?.startsWith("stale_context:") ||
+        res.reason?.startsWith("unknown_epoch:") ||
+        (!res.ok && res.reason?.startsWith("vision_fallback:"))
+      ) {
+        requestedContinue = true;
+        turnTerminal = true;
+        if (!turnAbort.signal.aborted) {
+          turnAbort.abort(new Error(res.reason));
+        }
+        return;
+      }
+      if (res.ok && !res.skipped) {
+        if (parsedKind && !isPassiveKind) {
+          currentTurnEpoch = this.frameFence.currentEpoch || currentTurnEpoch;
+          hasMutatedScreenInTurn = parsedKind !== "open_app" && parsedKind !== "open_url";
+        }
+      }
       if (res.confirmCancelled) {
         cancelledByConfirm = true;
         reachedDone = true;
@@ -2204,7 +2434,6 @@ export class DesktopSession extends EventEmitter {
     const turnAbort = new AbortController();
     const onParentAbort = () => turnAbort.abort(params.signal.reason);
     params.signal.addEventListener("abort", onParentAbort, { once: true });
-    let turnTerminal = false;
 
     try {
       const recentTaskMemories =
@@ -2218,6 +2447,11 @@ export class DesktopSession extends EventEmitter {
         settings: turnSettings,
         history: this.store.getHistoryPage(0, 12).entries,
         recentTaskMemories,
+        ...(params.playbookPrompt ? { playbookPrompt: params.playbookPrompt } : {}),
+        ...(params.mcpToolsPrompt ? { mcpToolsPrompt: params.mcpToolsPrompt } : {}),
+        ...(params.axDiffPrompt ? { axDiffPrompt: params.axDiffPrompt } : {}),
+        ...(params.diffBoxPrompt ? { diffBoxPrompt: params.diffBoxPrompt } : {}),
+        ...(params.conversationMessages ? { conversationMessages: params.conversationMessages } : {}),
         onUsage: params.onUsage,
         signal: turnAbort.signal
       })) {
@@ -2260,7 +2494,12 @@ export class DesktopSession extends EventEmitter {
         reachedDone,
         cancelledByConfirm,
         nextLineIdx: lineIdx,
-        error: cancelledByConfirm ? undefined : err instanceof Error ? err : new Error(String(err))
+        error:
+          cancelledByConfirm || (turnTerminal && !params.signal.aborted)
+            ? undefined
+            : err instanceof Error
+              ? err
+              : new Error(String(err))
       };
     } finally {
       params.signal.removeEventListener("abort", onParentAbort);
@@ -2489,159 +2728,25 @@ export class DesktopSession extends EventEmitter {
       this.emitEvent("computer.safety.finished", { command: rawDesc, decision: "allow" });
     }
 
-    const blockedSet = new Set(guardEval.blockedBrowsers ?? []);
-    const allowedBrowsers = guardEval.allowedBrowsers;
-
-    let ok = false;
-    let summaryText = label;
-    let data: Record<string, unknown> | undefined;
-    let errorReason: string | undefined;
-
-    if (actionSpec.action === "list") {
-      if (!actionSpec.browser && blockedSet.size > 0 && allowedBrowsers && allowedBrowsers.length > 0) {
-        const tabs: BrowserTabInfo[] = [];
-        for (const b of allowedBrowsers) {
-          const r = await listBrowserTabs(b, this.browserBridgeOptions);
-          if (r.ok) tabs.push(...r.tabs);
-        }
-        const safeTabs = tabs.filter(
-          (t) =>
-            evaluateBrowserBridgeGuardrail({
-              browser: t.browser,
-              targetTitle: t.title,
-              targetUrl: t.url,
-              privacyShield: this.settings.privacyShield,
-              guardrails
-            }).allowed
-        );
-        ok = true;
-        data = { tabs: safeTabs };
-        summaryText = `Listed ${safeTabs.length} browser tab(s)`;
-      } else {
-        const r = await listBrowserTabs(actionSpec.browser, this.browserBridgeOptions);
-        ok = r.ok;
-        if (r.ok) {
-          const safeTabs = r.tabs.filter(
-            (t) =>
-              evaluateBrowserBridgeGuardrail({
-                browser: t.browser,
-                targetTitle: t.title,
-                targetUrl: t.url,
-                privacyShield: this.settings.privacyShield,
-                guardrails
-              }).allowed
-          );
-          data = { tabs: safeTabs, browser: r.browser };
-          summaryText = `Listed ${safeTabs.length} browser tab(s)`;
-        } else {
-          errorReason = r.error;
-          summaryText = r.error ?? "Failed to list browser tabs";
-        }
-      }
-    } else if (actionSpec.action === "active") {
-      const targetBrowser =
-        actionSpec.browser ??
-        (blockedSet.size > 0 && allowedBrowsers?.length ? allowedBrowsers[0] : undefined);
-      const r = await getActiveBrowserTab(targetBrowser, this.browserBridgeOptions);
-      if (r.ok && r.tab) {
-        const tabGuard = evaluateBrowserBridgeGuardrail({
-          browser: r.tab.browser,
-          targetTitle: r.tab.title,
-          targetUrl: r.tab.url,
+    const browserExec = await this.hybridExecutor.executeBrowserAction(actionSpec, {
+      cdpOptions: this.cdpOptions,
+      browserBridgeOptions: this.browserBridgeOptions,
+      allowedBrowsers: guardEval.allowedBrowsers,
+      blockedBrowsers: guardEval.blockedBrowsers,
+      isTabAllowed: (t) =>
+        evaluateBrowserBridgeGuardrail({
+          browser: t.browser,
+          targetTitle: t.title,
+          targetUrl: t.url,
           privacyShield: this.settings.privacyShield,
           guardrails
-        });
-        if (!tabGuard.allowed) {
-          ok = false;
-          errorReason = tabGuard.reason ?? "Active tab blocked by guardrail";
-          summaryText = errorReason;
-        } else {
-          ok = true;
-          data = { browser: r.browser, tab: r.tab };
-          summaryText = `${r.tab.title || r.tab.url}`;
-        }
-      } else {
-        ok = false;
-        errorReason = r.error;
-        summaryText = r.error ?? "Failed to get active browser tab";
-      }
-    } else if (actionSpec.action === "switch") {
-      let res = null;
-      if (!actionSpec.browser && blockedSet.size > 0 && allowedBrowsers?.length) {
-        for (const b of allowedBrowsers) {
-          const attempt = await switchBrowserTab(actionSpec.queryOrIndex, b, this.browserBridgeOptions);
-          if (attempt.ok) {
-            res = attempt;
-            break;
-          }
-          res = attempt;
-        }
-      } else {
-        res = await switchBrowserTab(actionSpec.queryOrIndex, actionSpec.browser, this.browserBridgeOptions);
-      }
-      ok = Boolean(res?.ok);
-      if (res?.ok) {
-        data = { browser: res.browser, tab: res.tab };
-        summaryText = `Switched to ${res.tab?.title || actionSpec.queryOrIndex}`;
-      } else {
-        errorReason = res?.error ?? "Failed to switch tab";
-        summaryText = errorReason;
-      }
-    } else if (actionSpec.action === "reload") {
-      const targetBrowser =
-        actionSpec.browser ??
-        (blockedSet.size > 0 && allowedBrowsers?.length ? allowedBrowsers[0] : undefined);
-      const res = await reloadActiveTab(targetBrowser, this.browserBridgeOptions);
-      ok = res.ok;
-      if (res.ok) {
-        data = { browser: res.browser, tab: res.tab };
-        summaryText = `Reloaded ${res.tab?.title || res.browser || "tab"}`;
-      } else {
-        errorReason = res.error ?? "Failed to reload tab";
-        summaryText = errorReason;
-      }
-    } else if (actionSpec.action === "close") {
-      let res = null;
-      if (!actionSpec.browser && blockedSet.size > 0 && allowedBrowsers?.length) {
-        for (const b of allowedBrowsers) {
-          const attempt = await closeMatchingTab(actionSpec.query, b, this.browserBridgeOptions);
-          if (attempt.ok) {
-            res = attempt;
-            break;
-          }
-          res = attempt;
-        }
-      } else {
-        res = await closeMatchingTab(actionSpec.query, actionSpec.browser, this.browserBridgeOptions);
-      }
-      ok = Boolean(res?.ok);
-      if (res?.ok) {
-        data = { browser: res.browser, closed: res.closed };
-        summaryText = `Closed ${res.closed?.title || actionSpec.query}`;
-      } else {
-        errorReason = res?.error ?? "Failed to close tab";
-        summaryText = errorReason;
-      }
-    } else if (actionSpec.action === "open") {
-      const targetBrowser =
-        actionSpec.browser ??
-        (blockedSet.size > 0 && allowedBrowsers?.length ? allowedBrowsers[0] : undefined);
-      const res = await openBrowserUrl(actionSpec.url, targetBrowser, this.browserBridgeOptions);
-      if (res.ok) {
-        ok = true;
-        data = { browser: res.browser, url: res.url, tab: res.tab };
-        summaryText = `Opened ${res.url}`;
-      } else if (res.fallbackRecommended && this.adapter.openUrl) {
-        await this.adapter.openUrl(actionSpec.url);
-        ok = true;
-        data = { url: actionSpec.url };
-        summaryText = `Opened ${actionSpec.url}`;
-      } else {
-        ok = false;
-        errorReason = res.error ?? "Failed to open URL";
-        summaryText = errorReason;
-      }
-    }
+        }),
+      onFallbackOpenUrl: this.adapter.openUrl ? (u) => this.adapter.openUrl!(u) : undefined
+    });
+    const ok = browserExec.ok;
+    const summaryText = browserExec.summaryText;
+    const data = browserExec.data;
+    const errorReason = browserExec.error;
 
     const durationMs = Math.round((performance.now() - tStart) * 10) / 10;
     if (ok) {
@@ -2664,7 +2769,7 @@ export class DesktopSession extends EventEmitter {
       mode: this.settings.mode,
       source: "instant"
     });
-    this.recordHistoryStep(rawDesc, "instant", durationMs, ok, ok ? summaryText : errorReason);
+    this.recordHistoryStep(rawDesc, "browser", durationMs, ok, ok ? summaryText : errorReason);
     return {
       result: {
         index: 0,
@@ -2727,6 +2832,51 @@ export class DesktopSession extends EventEmitter {
     }
   }
 
+  private buildSemanticDeciderCallback(
+    snapshot: DesktopSnapshot,
+    signal: AbortSignal
+  ): SemanticDeciderCallback | undefined {
+    try {
+      const provider = this.providerResolver(this.settings.provider, this.settings);
+      if (provider instanceof DemoOpenDiveProvider) {
+        return undefined;
+      }
+      return async (deciderPrompt) => {
+        let out = "";
+        const textOnlySnapshot: DesktopSnapshot = {
+          ...snapshot,
+          frameDataUrl: undefined,
+          thumbnailDataUrl: undefined
+        };
+        for await (const chunk of provider.streamPlan({
+          prompt: deciderPrompt,
+          systemPromptOverride:
+            'You are a UI target disambiguation decider. Select the single best matching candidate and reply ONLY with JSON: {"candidateIndex": <1-based integer>, "reason": "<short reason>"} or {"candidateIndex": null}.',
+          maxTokens: 120,
+          snapshot: textOnlySnapshot,
+          settings: { ...this.settings, mode: "dry-run" },
+          history: [],
+          signal
+        })) {
+          out += chunk;
+          if (out.length > 1024) break;
+        }
+        const trimmed = out.trim();
+        const jsonMatch = trimmed.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          try {
+            return JSON.parse(jsonMatch[0]);
+          } catch {
+            // Fall through to raw string
+          }
+        }
+        return trimmed;
+      };
+    } catch {
+      return undefined;
+    }
+  }
+
   private async executeRawLine(
     rawLine: string,
     index: number,
@@ -2741,6 +2891,9 @@ export class DesktopSession extends EventEmitter {
       justApprovedExplicitConfirm?: boolean;
       activeZoomCrop?: CropRegion & { zoomFactor?: number; screenWidth?: number; screenHeight?: number };
       forceCgEvent?: boolean;
+      expectedFrameEpoch?: number;
+      strictFenceHashCheck?: boolean;
+      focusByClick?: boolean;
     }
   ): Promise<CommandResult> {
     const tStart = performance.now();
@@ -2786,10 +2939,141 @@ export class DesktopSession extends EventEmitter {
         : snapshot.cropRegion && snapshot.cropRegion.zoomFactor && snapshot.cropRegion.zoomFactor > 1
           ? snapshot.cropRegion
           : undefined;
-    const cmd = activeZoom
+    let cmd = activeZoom
       ? this.mapCommandZoomCropCoords(somResolved.command, activeZoom)
       : somResolved.command;
-    const resolvedElement = somResolved.resolvedElements?.[0];
+    let resolvedElement = somResolved.resolvedElements?.[0];
+    let semanticFocusByClick = Boolean(execOptions?.focusByClick);
+
+    // Three-Tier Semantic Target Resolver (`click_target` / `type_target`: L1 AX Fuzzy -> L2 Text Decider -> L3 Vision Fallback)
+    if (cmd.kind === "click_target" || cmd.kind === "type_target") {
+      const roleHint: SemanticRoleHint | undefined =
+        cmd.kind === "type_target" ? "input" : undefined;
+      const decideWithLlm = this.buildSemanticDeciderCallback(snapshot, signal);
+      const resolved = await resolveSemanticTarget({
+        query: cmd.target,
+        elements: snapshot.elements,
+        roleHint,
+        screenWidth: snapshot.dimensions.width,
+        screenHeight: snapshot.dimensions.height,
+        windowBounds: snapshot.frontmostWindow ?? undefined,
+        decideWithLlm
+      });
+      if (resolved.tier === "vision_fallback") {
+        const durationMs = Math.round((performance.now() - tStart) * 10) / 10;
+        const reason = `vision_fallback: ${resolved.reason} (hints: ${resolved.hints.join(",")})`;
+        const thumb = await this.resolveStepThumbnail(snapshot);
+        this.recordHistoryStep(
+          cmd.raw,
+          execOptions?.channelOverride ?? "vision",
+          durationMs,
+          false,
+          reason,
+          thumb
+        );
+        return {
+          index,
+          raw: rawLine,
+          ok: false,
+          reason,
+          durationMs
+        };
+      }
+      resolvedElement = resolved.element;
+      if (cmd.kind === "click_target") {
+        cmd = {
+          kind: "click",
+          raw: cmd.raw,
+          button: "left",
+          count: 1,
+          x: resolved.x,
+          y: resolved.y,
+          somId: resolved.element.somId
+        };
+      } else {
+        cmd = {
+          kind: "text",
+          raw: cmd.raw,
+          content: cmd.text,
+          x: resolved.x,
+          y: resolved.y,
+          somId: resolved.element.somId
+        };
+        semanticFocusByClick = true;
+      }
+    }
+
+    // DisplayFrameFence pre-action guard against stale window/frame context
+    if (
+      execOptions?.expectedFrameEpoch !== undefined &&
+      !skipObserve &&
+      (cmd.kind === "click" ||
+        cmd.kind === "down" ||
+        cmd.kind === "drag" ||
+        cmd.kind === "text" ||
+        cmd.kind === "press" ||
+        cmd.kind === "scroll")
+    ) {
+      const fenceKind: FencedActionKind =
+        cmd.kind === "click"
+          ? cmd.somId !== undefined
+            ? "element_click"
+            : "coordinate_click"
+          : cmd.kind === "drag"
+            ? "drag"
+            : cmd.kind === "text"
+              ? "text_input"
+              : cmd.kind === "press"
+                ? "key_press"
+                : cmd.kind === "scroll"
+                  ? "scroll"
+                  : "other";
+      const fenceCheck = this.frameFence.validateBeforeAction(
+        execOptions.expectedFrameEpoch,
+        {
+          appName: snapshot.frontmostWindow?.app ?? "",
+          windowTitle: snapshot.frontmostWindow?.title ?? "",
+          bundleId: snapshot.frontmostWindow?.bundleId,
+          windowId: snapshot.frontmostWindow?.id,
+          frameHash: snapshot.frameHash,
+          displayId: snapshot.displayId,
+          timestamp: snapshot.timestamp
+        },
+        {
+          actionKind: fenceKind,
+          ...(execOptions.strictFenceHashCheck !== undefined
+            ? { strictHashCheck: execOptions.strictFenceHashCheck }
+            : {}),
+          hashSimilarity: compareFrameHashes
+        }
+      );
+      if (!fenceCheck.ok) {
+        const reason = `${fenceCheck.code ?? "stale_context"}: ${fenceCheck.reason}`;
+        const durationMs = Math.round((performance.now() - tStart) * 10) / 10;
+        this.setLabel(
+          this.isEnglish()
+            ? "Context changed — re-observing screen"
+            : "前台画面已变化，已熔断过期操作并重新观察"
+        );
+        const thumb = await this.resolveStepThumbnail(snapshot);
+        this.recordHistoryStep(
+          cmd.raw,
+          execOptions?.channelOverride ?? "vision",
+          durationMs,
+          false,
+          reason,
+          thumb
+        );
+        return {
+          index,
+          raw: rawLine,
+          ok: false,
+          skipped: true,
+          reason,
+          durationMs
+        };
+      }
+    }
 
     // Safety evaluation (ALWAYS enforced before any hybrid/AX/vision dispatch)
     this.emitEvent("computer.safety.started", { command: cmd.raw, mode: this.settings.mode });
@@ -2992,8 +3276,29 @@ export class DesktopSession extends EventEmitter {
     }
 
     // Dispatch execution (catch OS/adapter errors cleanly so the planner receives real failure feedback)
+    const isSendChordPre =
+      (cmd.kind === "press" || cmd.kind === "keydown") &&
+      /^(?:(?:cmd|command|ctrl)\+)?(?:enter|return)$/.test(
+        (cmd.kind === "press" ? cmd.chord : cmd.key).trim().toLowerCase()
+      );
+    const shouldVerifyPostAction =
+      !skipObserve &&
+      (cmd.kind === "text" ||
+        (isSendChordPre && isMessagingOrMailApp(snapshot.frontmostWindow)));
+    const blockedAppsForFocus = this.getAppGuardrails().blockedApps;
+    const focusedStateOpts = blockedAppsForFocus.length > 0 ? { blockedApps: blockedAppsForFocus } : undefined;
+    const preFocusedState: PostActionSnapshot | null =
+      shouldVerifyPostAction && this.adapter.getFocusedState
+        ? await this.adapter.getFocusedState(focusedStateOpts).catch(() => null)
+        : null;
+
     const tDispatchStart = performance.now();
-    let dispatchMeta: { channel: HistoryStepChannel; method: string; countForAccel: boolean };
+    let dispatchMeta: {
+      channel: HistoryStepChannel;
+      method: string;
+      countForAccel: boolean;
+      outputNote?: string;
+    };
     let pendingEnterClearCheck = false;
     const forceCgEvent =
       Boolean(execOptions?.forceCgEvent) ||
@@ -3004,7 +3309,8 @@ export class DesktopSession extends EventEmitter {
         snapshot,
         signal,
         resolvedElement,
-        forceCgEvent
+        forceCgEvent,
+        semanticFocusByClick
       );
       if (cmd.kind === "text") {
         this.hasTypedInCurrentTask = true;
@@ -3075,6 +3381,41 @@ export class DesktopSession extends EventEmitter {
     const afterSnap = skipObserve ? this.getCachedOrSyntheticSnapshot() : await this.observe();
     const feedbackMs = Math.round((performance.now() - tFeedbackStart) * 10) / 10;
 
+    let postVerifyNote: string | undefined;
+    if (shouldVerifyPostAction) {
+      const postFocusedState: PostActionSnapshot | null = this.adapter.getFocusedState
+        ? await this.adapter.getFocusedState(focusedStateOpts).catch(() => null)
+        : null;
+      const preVerify: PostActionSnapshot = preFocusedState
+        ? {
+            ...preFocusedState,
+            frameHash: preFocusedState.frameHash ?? snapshot.frameHash,
+            elements: preFocusedState.elements ?? snapshot.elements
+          }
+        : snapshot;
+      const postVerify: PostActionSnapshot = postFocusedState
+        ? {
+            ...postFocusedState,
+            frameHash: postFocusedState.frameHash ?? afterSnap.frameHash,
+            elements: postFocusedState.elements ?? afterSnap.elements
+          }
+        : afterSnap;
+      if (cmd.kind === "text") {
+        const verified = verifyTextEntered(preVerify, postVerify, cmd.content);
+        if (verified.shouldAvoidRetyping) {
+          this.textClearedSinceLastType = false;
+        }
+        postVerifyNote = `[verify:${verified.status}] ${verified.advice}`;
+      } else if (pendingEnterClearCheck && this.lastTypedText !== null) {
+        const sentVerify = verifyMessageSent(preVerify, postVerify, this.lastTypedText);
+        if (sentVerify.status === "sent") {
+          this.textClearedSinceLastType = true;
+          this.lastTypedText = null;
+        }
+        postVerifyNote = `[verify:${sentVerify.status}] ${sentVerify.advice}`;
+      }
+    }
+
     if (pendingEnterClearCheck && this.lastTypedText !== null) {
       const typedStillInInput = afterSnap.elements.some(
         (el) =>
@@ -3108,13 +3449,14 @@ export class DesktopSession extends EventEmitter {
       source
     });
 
+    const stepNote = postVerifyNote ?? dispatchMeta.outputNote;
     const stepThumb = await this.resolveStepThumbnail(afterSnap);
     this.recordHistoryStep(
       cmd.raw,
       effectiveChannel,
       sample.totalMs,
       true,
-      dispatchMeta.method,
+      stepNote ? `${dispatchMeta.method} | ${stepNote}` : dispatchMeta.method,
       stepThumb
     );
 
@@ -3122,6 +3464,7 @@ export class DesktopSession extends EventEmitter {
       index,
       raw: rawLine,
       ok: true,
+      ...(stepNote ? { reason: stepNote } : {}),
       durationMs: sample.totalMs
     };
   }
@@ -3193,8 +3536,14 @@ export class DesktopSession extends EventEmitter {
     snapshot: DesktopSnapshot,
     signal: AbortSignal,
     resolvedElement?: AxElement,
-    forceCgEvent?: boolean
-  ): Promise<{ channel: HistoryStepChannel; method: string; countForAccel: boolean }> {
+    forceCgEvent?: boolean,
+    focusByClick?: boolean
+  ): Promise<{
+    channel: HistoryStepChannel;
+    method: string;
+    countForAccel: boolean;
+    outputNote?: string;
+  }> {
     switch (cmd.kind) {
       case "move": {
         const tx = cmd.relativeX ? snapshot.cursor.x + cmd.x : cmd.x;
@@ -3281,7 +3630,10 @@ export class DesktopSession extends EventEmitter {
           snapshot,
           this.settings.textEventDelayMs,
           resolvedElement,
-          forceCgEvent ? { forceCgEvent: true } : undefined
+          {
+            ...(forceCgEvent ? { forceCgEvent: true } : {}),
+            ...(focusByClick ? { focusByClick: true } : {})
+          }
         );
         if (resolvedElement && INPUT_AX_ROLES.has(resolvedElement.role.toLowerCase())) {
           this.lastInputFocusPoint = getElementCenter(resolvedElement);
@@ -3428,6 +3780,39 @@ export class DesktopSession extends EventEmitter {
         this.store.writeNote(cmd.path, cmd.content);
         return { channel: "vision", method: "note_write", countForAccel: false };
       }
+      case "mcp": {
+        if (!this.mcpManager) {
+          throw new Error("External MCP manager is not configured");
+        }
+        const callRes = await this.mcpManager.callExternalTool(cmd.serverId, cmd.toolName, cmd.args);
+        if (!callRes.ok) {
+          throw new Error(callRes.error ?? `External MCP tool "${cmd.serverId}:${cmd.toolName}" failed`);
+        }
+        const rawText = Array.isArray(callRes.content)
+          ? (callRes.content as Array<{ text?: unknown }>)
+              .map((part) => (typeof part?.text === "string" ? part.text : JSON.stringify(part)))
+              .join(" ")
+              .trim()
+          : typeof callRes.content === "string"
+            ? callRes.content.trim()
+            : callRes.content !== undefined
+              ? JSON.stringify(callRes.content)
+              : "";
+        const truncated = rawText.slice(0, 1200);
+        this.emitEvent("tool.result.submit", {
+          kind: "mcp_external",
+          serverId: cmd.serverId,
+          toolName: cmd.toolName,
+          content: callRes.content,
+          text: truncated
+        });
+        return {
+          channel: "instant",
+          method: `mcp:${cmd.serverId}:${cmd.toolName}`,
+          countForAccel: true,
+          ...(truncated ? { outputNote: `[mcp:result] ${truncated}` } : {})
+        };
+      }
       case "continue": {
         if (cmd.reason) this.setLabel(cmd.reason);
         return { channel: "vision", method: "continue", countForAccel: false };
@@ -3439,8 +3824,72 @@ export class DesktopSession extends EventEmitter {
       case "confirm": {
         return { channel: "vision", method: "confirm", countForAccel: false };
       }
+      case "click_target":
+      case "type_target": {
+        return { channel: "vision", method: cmd.kind, countForAccel: false };
+      }
     }
   }
+}
+
+function extractInferredMacroParams(templateLines: string[]): MacroParamDefinition[] {
+  const seen = new Set<string>();
+  const out: MacroParamDefinition[] = [];
+  const regex = /{{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*}}/g;
+  for (const line of templateLines) {
+    for (const match of line.matchAll(regex)) {
+      const name = match[1];
+      if (!seen.has(name)) {
+        seen.add(name);
+        out.push({ name, label: name, defaultValue: "" });
+      }
+    }
+  }
+  return out;
+}
+
+export function compareFrameHashes(expectedHash: string, currentHash: string): number {
+  if (expectedHash === currentHash) return 1;
+  // Perceptual 16x8 4-bit grayscale grid hash (`pgrid1:<128 hex nibbles>`)
+  if (expectedHash.startsWith("pgrid1:") && currentHash.startsWith("pgrid1:")) {
+    const expGrid = expectedHash.slice("pgrid1:".length);
+    const curGrid = currentHash.slice("pgrid1:".length);
+    if (expGrid.length > 0 && expGrid.length === curGrid.length) {
+      let scoreSum = 0;
+      for (let i = 0; i < expGrid.length; i++) {
+        const a = parseInt(expGrid[i], 16);
+        const b = parseInt(curGrid[i], 16);
+        if (!Number.isFinite(a) || !Number.isFinite(b)) {
+          scoreSum += expGrid[i].toLowerCase() === curGrid[i].toLowerCase() ? 1 : 0;
+        } else {
+          const diff = Math.abs(a - b);
+          scoreSum += diff === 0 ? 1 : diff === 1 ? 0.75 : 0;
+        }
+      }
+      return scoreSum / expGrid.length;
+    }
+  }
+  // ScreenCaptureKit sequential counter (`sck:<display>:<framesCaptured>`) increments per snapshot
+  if (expectedHash.startsWith("sck:") && currentHash.startsWith("sck:")) {
+    const expParts = expectedHash.split(":");
+    const curParts = currentHash.split(":");
+    if (expParts[1] !== curParts[1]) return 0;
+    const expFrame = Number(expParts[2]);
+    const curFrame = Number(curParts[2]);
+    if (!Number.isFinite(expFrame) || !Number.isFinite(curFrame)) return 0.5;
+    const delta = Math.abs(curFrame - expFrame);
+    if (delta === 0) return 1;
+    if (delta === 1) return 0.85;
+    return Math.max(0.2, 0.85 - (delta - 1) * 0.2);
+  }
+  if (/^[0-9a-f]+$/i.test(expectedHash) && /^[0-9a-f]+$/i.test(currentHash) && expectedHash.length === currentHash.length) {
+    let matches = 0;
+    for (let i = 0; i < expectedHash.length; i++) {
+      if (expectedHash[i].toLowerCase() === currentHash[i].toLowerCase()) matches += 1;
+    }
+    return matches / expectedHash.length;
+  }
+  return 0;
 }
 
 function shouldInjectClipboardForPrompt(prompt: string): boolean {

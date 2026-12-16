@@ -12,7 +12,10 @@
 //   GET    /api/guardrails
 //   POST   /api/guardrails
 
+import fs from "node:fs";
 import type http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import {
   type AppGuardrailsConfig,
   getDefaultSensitiveAppPresets,
@@ -37,6 +40,91 @@ function parseStringList(value: unknown): string[] {
       .split(/[,，\n]/)
       .map((item) => item.trim())
       .filter(Boolean);
+  }
+  return [];
+}
+
+function loadRecentEvaluations(dbPath: string): Array<{
+  id: string;
+  suite: string;
+  passRate: number;
+  passedCases: number;
+  totalCases: number;
+  avgStepMs: number;
+  timestamp?: number;
+}> {
+  const candidates: string[] = [];
+  if (dbPath && dbPath !== ":memory:") {
+    candidates.push(path.join(path.dirname(dbPath), "eval-latest.json"));
+  }
+  const envDataDir = process.env.OPENDIVE_DATA_DIR?.trim();
+  if (envDataDir) {
+    candidates.push(path.join(path.resolve(envDataDir), "eval-latest.json"));
+  }
+  candidates.push(
+    process.platform === "darwin"
+      ? path.join(os.homedir(), "Library/Application Support/OpenDive/eval-latest.json")
+      : path.join(os.homedir(), ".opendive/eval-latest.json")
+  );
+  candidates.push(path.resolve(process.cwd(), "output/eval-latest.json"));
+  candidates.push(path.resolve(process.cwd(), "eval-latest.json"));
+
+  const seen = new Set<string>();
+  for (const filePath of candidates) {
+    if (seen.has(filePath)) continue;
+    seen.add(filePath);
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as Record<string, unknown>;
+      if (Array.isArray(raw.reports)) {
+        const suiteTs =
+          typeof raw.generatedAt === "string" ? Date.parse(raw.generatedAt) || undefined : undefined;
+        return raw.reports
+          .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === "object"))
+          .map((r, idx) => {
+            const provider = String(r.provider ?? `eval-${idx}`).trim();
+            const totalCases = Math.max(0, Math.round(Number(r.totalScenarios ?? r.totalCases ?? 0) || 0));
+            const passedCases = Math.max(0, Math.round(Number(r.passedScenarios ?? r.passedCases ?? 0) || 0));
+            const rawRate = Number(r.passRate ?? (totalCases > 0 ? passedCases / totalCases : 0));
+            const avgStepMs = Math.max(0, Number(r.avgLatencyMs ?? r.avgStepMs ?? 0) || 0);
+            const ts =
+              typeof r.timestamp === "string"
+                ? Date.parse(r.timestamp) || suiteTs
+                : typeof r.timestamp === "number"
+                  ? r.timestamp
+                  : suiteTs;
+            return {
+              id: `eval-${provider}-${idx}`,
+              suite: `Desktop Control Eval (${provider})`,
+              passRate: Number.isFinite(rawRate) ? rawRate : 0,
+              passedCases,
+              totalCases,
+              avgStepMs,
+              ...(ts ? { timestamp: ts } : {})
+            };
+          });
+      }
+      const list = Array.isArray(raw.recentEvaluations)
+        ? raw.recentEvaluations
+        : Array.isArray(raw)
+          ? raw
+          : null;
+      if (list) {
+        return list
+          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+          .map((item, idx) => ({
+            id: String(item.id ?? `eval-${idx}`),
+            suite: String(item.suite ?? item.name ?? "Desktop Control Eval"),
+            passRate: Number(item.passRate ?? 0) || 0,
+            passedCases: Math.max(0, Math.round(Number(item.passedCases ?? 0) || 0)),
+            totalCases: Math.max(0, Math.round(Number(item.totalCases ?? 0) || 0)),
+            avgStepMs: Math.max(0, Number(item.avgStepMs ?? 0) || 0),
+            ...(typeof item.timestamp === "number" ? { timestamp: item.timestamp } : {})
+          }));
+      }
+    } catch {
+      // Ignore malformed/unreadable eval-latest.json
+    }
   }
   return [];
 }
@@ -78,8 +166,10 @@ export async function handleHistoryRoute(
 
   if (pathname === "/api/history/stats" && method === "GET") {
     const benchmark = historyDb.getModelBenchmarkStats();
+    const recentEvaluations = loadRecentEvaluations(historyDb.dbPath);
     sendJson(res, 200, {
       ...benchmark,
+      recentEvaluations,
       summary: {
         totalTasks: benchmark.totalTasks,
         completedTasks: benchmark.completedTasks,
