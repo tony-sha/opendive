@@ -172,20 +172,60 @@ func focusedWindowBounds(pid: Int32) -> CGRect? {
     return CGRect(origin: pt, size: sz)
 }
 
-func targetDisplayForSnapshot(frontmost: FrontmostInfo?) -> (displayID: CGDirectDisplayID, bounds: CGRect, scaleFactor: Double) {
+func targetDisplayForSnapshot(
+    frontmost: FrontmostInfo?,
+    displayTarget: String = "active"
+) -> (displayID: CGDirectDisplayID, bounds: CGRect, scaleFactor: Double, includeSecondary: Bool, normalizedTarget: String) {
     let mainID = CGMainDisplayID()
-    var targetID = mainID
+    let mode = displayTarget.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
+    var uniqueIDs: [CGDirectDisplayID] = []
+    var seen = Set<CGDirectDisplayID>()
+    for screen in NSScreen.screens {
+        let did = cgDisplayID(for: screen)
+        if !seen.contains(did) {
+            seen.insert(did)
+            uniqueIDs.append(did)
+        }
+    }
+    if uniqueIDs.isEmpty {
+        uniqueIDs = [mainID]
+    }
+
+    var activeDisplayID = mainID
     if let fm = frontmost, !fm.privacyBlocked, let winRect = focusedWindowBounds(pid: fm.pid) {
         let center = CGPoint(x: winRect.midX, y: winRect.midY)
-        for screen in NSScreen.screens {
-            let did = cgDisplayID(for: screen)
-            let b = CGDisplayBounds(did)
-            if b.contains(center) {
-                targetID = did
+        for did in uniqueIDs {
+            if CGDisplayBounds(did).contains(center) {
+                activeDisplayID = did
                 break
             }
         }
+    }
+
+    var targetID = activeDisplayID
+    var includeSecondary = false
+    let normalizedMode: String
+    switch mode {
+    case "builtin", "built-in", "internal", "laptop":
+        normalizedMode = "builtin"
+        if let builtinID = uniqueIDs.first(where: { CGDisplayIsBuiltin($0) != 0 }) {
+            targetID = builtinID
+        }
+    case "external":
+        normalizedMode = "external"
+        if CGDisplayIsBuiltin(activeDisplayID) == 0 {
+            targetID = activeDisplayID
+        } else if CGDisplayIsBuiltin(mainID) == 0 {
+            targetID = mainID
+        } else if let extID = uniqueIDs.first(where: { CGDisplayIsBuiltin($0) == 0 }) {
+            targetID = extID
+        }
+    case "all":
+        normalizedMode = "all"
+        includeSecondary = true
+    default:
+        normalizedMode = "active"
     }
 
     let bounds = CGDisplayBounds(targetID)
@@ -193,7 +233,7 @@ func targetDisplayForSnapshot(frontmost: FrontmostInfo?) -> (displayID: CGDirect
         ?? NSScreen.screens.first { cgDisplayID(for: $0) == mainID }
         ?? NSScreen.screens.first
     let scale = Double(matchedScreen?.backingScaleFactor ?? 2.0)
-    return (targetID, bounds, scale)
+    return (targetID, bounds, scale, includeSecondary, normalizedMode)
 }
 
 func currentGlobalCursorPoint() -> CGPoint {
@@ -469,9 +509,49 @@ func scanInstalledAppBundles() -> [DiscoveredBundle] {
 }
 
 func normalizeAppToken(_ s: String) -> String {
-    s.trimmingCharacters(in: .whitespacesAndNewlines)
-        .replacingOccurrences(of: ".app", with: "", options: [.caseInsensitive, .anchored, .backwards])
-        .lowercased()
+    var result = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        .trimmingCharacters(in: CharacterSet(charactersIn: "\"'“”‘’「」『』。，,!！？?"))
+    let cnSuffixes = ["应用", "软件", "客户端", "程序", "桌面版", "窗口"]
+    let enSuffixes = [".app", "application", "client", "desktop", "app"]
+    while !result.isEmpty {
+        var stripped = false
+        let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed != result {
+            result = trimmed
+            stripped = true
+        }
+        for suf in cnSuffixes where result.count > suf.count && result.hasSuffix(suf) {
+            result = String(result.dropLast(suf.count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            stripped = true
+            break
+        }
+        if stripped { continue }
+        let lower = result.lowercased()
+        for suf in enSuffixes {
+            if suf == ".app" {
+                if lower.count > 4 && lower.hasSuffix(".app") {
+                    result = String(result.dropLast(4)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    stripped = true
+                    break
+                }
+            } else if lower.hasSuffix(" " + suf) && result.count > suf.count + 1 {
+                result = String(result.dropLast(suf.count + 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                stripped = true
+                break
+            } else if lower.hasSuffix(suf) && result.count > suf.count {
+                let prefixChar = result[result.index(result.endIndex, offsetBy: -(suf.count + 1))]
+                let isAsciiLetter = prefixChar.isASCII && prefixChar.isLetter
+                if !isAsciiLetter {
+                    result = String(result.dropLast(suf.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    stripped = true
+                    break
+                }
+            }
+        }
+        if !stripped { break }
+    }
+    return result.lowercased()
 }
 
 func candidateQuerySet(for rawQuery: String) -> (queries: [String], bundleIDs: [String]) {
@@ -1296,6 +1376,74 @@ func encodeThumbnailDataURL(
     return nil
 }
 
+func encodeAdaptiveFrameDataURL(
+    from image: CGImage,
+    initialQuality: Double,
+    maxBase64Chars: Int
+) -> String? {
+    let clampedInitQ = min(0.95, max(0.2, initialQuality))
+    let srcW = max(1, image.width)
+    let srcH = max(1, image.height)
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+
+    func encode(img: CGImage, quality: Double) -> (dataUrl: String, b64Count: Int)? {
+        let rep = NSBitmapImageRep(cgImage: img)
+        guard let jpeg = rep.representation(
+            using: .jpeg,
+            properties: [.compressionFactor: min(0.95, max(0.18, quality))]
+        ) else { return nil }
+        let b64 = jpeg.base64EncodedString()
+        return ("data:image/jpeg;base64,\(b64)", b64.utf8.count)
+    }
+
+    func resizeAndEncode(targetMaxWidth: Int, quality: Double) -> (dataUrl: String, b64Count: Int)? {
+        let targetW = min(srcW, max(160, targetMaxWidth))
+        if targetW >= srcW {
+            return encode(img: image, quality: quality)
+        }
+        let targetH = max(1, Int((CGFloat(srcH) * CGFloat(targetW) / CGFloat(srcW)).rounded()))
+        guard let ctx = CGContext(
+            data: nil,
+            width: targetW,
+            height: targetH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
+        guard let resized = ctx.makeImage() else { return nil }
+        return encode(img: resized, quality: quality)
+    }
+
+    if let first = encode(img: image, quality: clampedInitQ),
+       first.b64Count <= maxBase64Chars {
+        return first.dataUrl
+    }
+
+    let steps: [(width: Int, quality: Double)] = [
+        (min(srcW, 1024), min(clampedInitQ, 0.42)),
+        (min(srcW, 800), 0.42),
+        (min(srcW, 640), 0.35),
+        (min(srcW, 512), 0.28),
+        (min(srcW, 400), 0.22),
+        (min(srcW, 320), 0.20)
+    ]
+    var smallest: (dataUrl: String, b64Count: Int)? = nil
+    for step in steps {
+        if let candidate = resizeAndEncode(targetMaxWidth: step.width, quality: step.quality) {
+            if candidate.b64Count <= maxBase64Chars {
+                return candidate.dataUrl
+            }
+            if smallest == nil || candidate.b64Count < smallest!.b64Count {
+                smallest = candidate
+            }
+        }
+    }
+    return smallest?.dataUrl
+}
+
 struct SecondaryDisplayCapture {
     let info: DisplayBoundsInfo
     let image: CGImage?
@@ -1468,7 +1616,8 @@ func drawSecondaryDisplayStrip(
         ctx.stroke(thumbRect)
 
         let primaryTag = cap.info.isPrimary ? " [Main]" : ""
-        let labelStr = "#\(cap.info.index)\(primaryTag) \(cap.info.width)x\(cap.info.height) @(\(cap.info.x),\(cap.info.y))"
+        let hwTag = CGDisplayIsBuiltin(cap.info.displayId) != 0 ? " [Built-in]" : " [External]"
+        let labelStr = "#\(cap.info.index)\(primaryTag)\(hwTag) \(cap.info.width)x\(cap.info.height) @(\(cap.info.x),\(cap.info.y))"
         let attrStr = NSAttributedString(
             string: labelStr,
             attributes: [.font: font, .foregroundColor: labelTextColor]
@@ -1509,7 +1658,8 @@ func renderSnapshotFrame(
     drawCursor: Bool,
     somEnabled: Bool,
     includeThumbnail: Bool,
-    secondaryCaptures: [SecondaryDisplayCapture] = []
+    secondaryCaptures: [SecondaryDisplayCapture] = [],
+    maxBase64Chars: Int? = nil
 ) -> RenderedFrameResult {
     var drawSource = sourceImage
     let longEdge = max(logicalWidth, logicalHeight)
@@ -1633,11 +1783,20 @@ func renderSnapshotFrame(
             secondaryCollageHeight: nil
         )
     }
-    let rep = NSBitmapImageRep(cgImage: outImg)
     let clampedQuality = min(0.95, max(0.2, cropRegion != nil ? max(quality, 0.74) : quality))
-    let frameDataUrl: String? = rep
-        .representation(using: .jpeg, properties: [.compressionFactor: clampedQuality])
-        .map { "data:image/jpeg;base64,\($0.base64EncodedString())" }
+    let frameDataUrl: String?
+    if let maxChars = maxBase64Chars, maxChars > 0 {
+        frameDataUrl = encodeAdaptiveFrameDataURL(
+            from: outImg,
+            initialQuality: clampedQuality,
+            maxBase64Chars: maxChars
+        )
+    } else {
+        let rep = NSBitmapImageRep(cgImage: outImg)
+        frameDataUrl = rep
+            .representation(using: .jpeg, properties: [.compressionFactor: clampedQuality])
+            .map { "data:image/jpeg;base64,\($0.base64EncodedString())" }
+    }
     let thumbnailDataUrl = includeThumbnail
         ? encodeThumbnailDataURL(from: outImg, targetWidth: 320, initialQuality: 0.55)
         : nil
@@ -1665,6 +1824,52 @@ func fallbackScreencaptureCGImage(displayBounds: CGRect) -> CGImage? {
     return img.cgImage(forProposedRect: &rect, context: nil, hints: nil)
 }
 
+func captureSingleDisplayCGImage(displayID: CGDirectDisplayID, displayBounds: CGRect) -> CGImage? {
+    if #available(macOS 14.0, *) {
+        final class ImageBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: CGImage?
+            func set(_ img: CGImage?) {
+                lock.lock()
+                value = img
+                lock.unlock()
+            }
+            func get() -> CGImage? {
+                lock.lock()
+                defer { lock.unlock() }
+                return value
+            }
+        }
+        let box = ImageBox()
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            defer { sem.signal() }
+            guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+                  let scDisplay = content.displays.first(where: { $0.displayID == displayID }) else {
+                return
+            }
+            let excluded = content.windows.filter {
+                $0.owningApplication?.bundleIdentifier == overlayBundleID
+            }
+            let filter = SCContentFilter(display: scDisplay, excludingWindows: excluded)
+            let cfg = SCStreamConfiguration()
+            let scale = max(1.0, NSScreen.screens.first(where: { cgDisplayID(for: $0) == displayID })?.backingScaleFactor ?? 2.0)
+            cfg.width = max(64, Int((CGFloat(scDisplay.width) * min(scale, 2.0)).rounded()))
+            cfg.height = max(64, Int((CGFloat(scDisplay.height) * min(scale, 2.0)).rounded()))
+            cfg.showsCursor = false
+            cfg.pixelFormat = kCVPixelFormatType_32BGRA
+            if let img = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) {
+                box.set(img)
+            }
+        }
+        _ = sem.wait(timeout: .now() + 0.65)
+        if let scImg = box.get() {
+            return scImg
+        }
+    }
+    return fallbackScreencaptureCGImage(displayBounds: displayBounds)
+}
+
 func buildSnapshot(
     drawCursor: Bool,
     maxEdge: Int = 1280,
@@ -1675,10 +1880,15 @@ func buildSnapshot(
     blockedApps: [String] = [],
     includeThumbnail: Bool = true,
     includeSecondaryDisplays: Bool = false,
+    includeAxElements: Bool = true,
+    maxBase64Chars: Int? = nil,
+    displayTarget: String = "active",
     streamCache: AnyObject?
 ) -> SnapshotPayload {
     let fm = frontmostAppInfo(blockedApps: blockedApps)
-    let target = targetDisplayForSnapshot(frontmost: fm)
+    let target = targetDisplayForSnapshot(frontmost: fm, displayTarget: displayTarget)
+    let effectiveIncludeSecondary = includeSecondaryDisplays || target.includeSecondary
+    let effectiveFocusCrop = focusWindowCrop && (target.normalizedTarget == "active")
     let logicalW = Int(target.bounds.width.rounded())
     let logicalH = Int(target.bounds.height.rounded())
     let originX = Int(target.bounds.origin.x.rounded())
@@ -1686,7 +1896,7 @@ func buildSnapshot(
 
     let globalCur = currentGlobalCursorPoint()
     let relCursor = CGPoint(x: globalCur.x - target.bounds.origin.x, y: globalCur.y - target.bounds.origin.y)
-    let displayInfos: [DisplayBoundsInfo]? = includeSecondaryDisplays
+    let displayInfos: [DisplayBoundsInfo]? = effectiveIncludeSecondary
         ? collectSortedDisplayInfos(targetDisplayID: target.displayID)
         : nil
 
@@ -1728,14 +1938,14 @@ func buildSnapshot(
         displayOrigin: target.bounds.origin,
         logicalW: logicalW,
         logicalH: logicalH,
-        focusWindowCrop: focusWindowCrop,
+        focusWindowCrop: effectiveFocusCrop,
         blocked: false
     )
     let viewportRect = cropRegion.map {
         CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height)
     } ?? screenRect
 
-    let elements = (fm != nil)
+    let elements = (includeAxElements && fm != nil)
         ? collectAxElements(
             pid: fm!.pid,
             displayOrigin: target.bounds.origin,
@@ -1752,7 +1962,9 @@ func buildSnapshot(
     var skipped = 0
 
     if #available(macOS 14.0, *), let cache = streamCache as? ScreenStreamCache {
-        cache.ensureDisplay(target.displayID)
+        if target.normalizedTarget == "active" || target.normalizedTarget == "all" {
+            cache.ensureDisplay(target.displayID)
+        }
         let info = cache.latestFrame(for: target.displayID)
         if let cachedImg = info.image {
             frameImg = cachedImg
@@ -1764,10 +1976,13 @@ func buildSnapshot(
     }
 
     if frameImg == nil {
-        frameImg = fallbackScreencaptureCGImage(displayBounds: target.bounds)
+        frameImg = captureSingleDisplayCGImage(displayID: target.displayID, displayBounds: target.bounds)
+        if frameImg != nil {
+            captureSource = "ScreenCaptureKit-Single"
+        }
     }
 
-    let secondaryCaptures: [SecondaryDisplayCapture] = (includeSecondaryDisplays && (displayInfos?.count ?? 0) > 1)
+    let secondaryCaptures: [SecondaryDisplayCapture] = (effectiveIncludeSecondary && (displayInfos?.count ?? 0) > 1)
         ? captureSecondaryDisplays(excludingDisplayID: target.displayID, displayInfos: displayInfos ?? [])
         : []
 
@@ -1784,7 +1999,8 @@ func buildSnapshot(
             drawCursor: drawCursor,
             somEnabled: somEnabled,
             includeThumbnail: includeThumbnail,
-            secondaryCaptures: secondaryCaptures
+            secondaryCaptures: secondaryCaptures,
+            maxBase64Chars: maxBase64Chars
         )
     } ?? RenderedFrameResult(
         frameDataUrl: nil,
@@ -2118,7 +2334,7 @@ func axParent(_ el: AXUIElement) -> AXUIElement? {
 
 func axElementInsideWebArea(_ el: AXUIElement) -> Bool {
     var cur: AXUIElement? = el
-    for _ in 0..<10 {
+    for _ in 0..<24 {
         guard let node = cur else { break }
         let role = axRoleName(node)
         if role == "AXWebArea" { return true }
@@ -2126,6 +2342,20 @@ func axElementInsideWebArea(_ el: AXUIElement) -> Bool {
         cur = axParent(node)
     }
     return false
+}
+
+func isElectronOrBrowserAppPid(_ pid: pid_t) -> Bool {
+    guard pid > 0, let app = NSRunningApplication(processIdentifier: pid) else {
+        return false
+    }
+    let combined = "\(app.bundleIdentifier ?? "") \(app.localizedName ?? "")".lowercased()
+    let needles = [
+        "electron", "chromium", "chrome", "arc", "edge", "brave", "firefox", "webkit", "safari",
+        "lark", "feishu", "飞书", "slack", "discord", "vscode", "visual studio code", "cursor",
+        "wechat", "weixin", "xinwechat", "微信", "wework", "wecom", "企业微信",
+        "dingtalk", "钉钉", "obsidian", "notion", "figma", "spotify", "whatsapp", "telegram"
+    ]
+    return needles.contains { combined.contains($0) }
 }
 
 func axTitlesCompatible(_ candidateLabel: String, expectedTitle: String?) -> Bool {
@@ -2433,9 +2663,14 @@ func performAxSetValue(
     let elRole = rawRole.replacingOccurrences(of: "AX", with: "").lowercased()
     let elTitle = axShortLabel(el)
 
-    // Web/Electron DOM inputs inside AXWebArea frequently ignore kAXValueAttribute synthetic JS events
-    if axElementInsideWebArea(el) {
-        return AxActionOutcome(ok: false, fallbackNeeded: true, role: elRole, title: elTitle, error: "Web/Electron input requires paste fallback")
+    var elPid: pid_t = 0
+    _ = AXUIElementGetPid(el, &elPid)
+
+    // Web/Electron DOM inputs (Feishu/ProseMirror, Chrome contenteditable, Slack, etc.)
+    // must bypass kAXValueAttribute writes cleanly so partial AX insertion + fallback paste
+    // never duplicates emojis or text (`😊😊`).
+    if axElementInsideWebArea(el) || isElectronOrBrowserAppPid(elPid) {
+        return AxActionOutcome(ok: false, fallbackNeeded: true, role: elRole, title: elTitle, error: "Web/Electron input requires single paste")
     }
 
     var isSettable = DarwinBoolean(false)
@@ -2448,22 +2683,23 @@ func performAxSetValue(
         _ = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     }
 
+    let beforeValue = axRawValueString(el)
     let setErr = AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, text as CFTypeRef)
     guard setErr == .success else {
         return AxActionOutcome(ok: false, fallbackNeeded: true, role: elRole, title: elTitle, error: "AXSetValue failed (code \(setErr.rawValue))")
     }
 
-    // Read-back verification to ensure custom-drawn controls did not silently no-op
-    var verifyRef: CFTypeRef?
-    if AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &verifyRef) != .success ||
-       (verifyRef as? String) != text {
-        return AxActionOutcome(ok: false, fallbackNeeded: true, role: elRole, title: elTitle, error: "AXValue verification mismatch; fallback needed")
+    // Read-back verification: ONLY allow fallback paste when value remained unchanged (true no-op).
+    // If value already mutated (even with formatting/newline difference), never paste a duplicate!
+    let afterValue = axRawValueString(el)
+    if afterValue == text || (afterValue != nil && afterValue != beforeValue) {
+        if submit {
+            postChord("enter")
+        }
+        return AxActionOutcome(ok: true, fallbackNeeded: false, role: elRole, title: elTitle, error: nil)
     }
 
-    if submit {
-        postChord("enter")
-    }
-    return AxActionOutcome(ok: true, fallbackNeeded: false, role: elRole, title: elTitle, error: nil)
+    return AxActionOutcome(ok: false, fallbackNeeded: true, role: elRole, title: elTitle, error: "AXValue verification unchanged; fallback needed")
 }
 
 func axRawValueString(_ el: AXUIElement) -> String? {
@@ -2729,6 +2965,9 @@ func runDaemon(fps: Int) {
             let focusWindowCrop = (req["focusWindowCrop"] as? Bool) ?? true
             let includeThumbnail = (req["includeThumbnail"] as? Bool) ?? true
             let includeSecondaryDisplays = (req["includeSecondaryDisplays"] as? Bool) ?? false
+            let skipAxElements = (req["skipAxElements"] as? Bool) ?? false
+            let maxBase64Chars = (req["maxBase64Chars"] as? Int) ?? (req["maxBase64Chars"] as? Double).map { Int($0) }
+            let displayTarget = (req["displayTarget"] as? String) ?? "active"
             let blockedApps: [String] = (req["blockedApps"] as? [String])
                 ?? (req["blockedApps"] as? [Any])?.compactMap { $0 as? String }
                 ?? []
@@ -2758,6 +2997,43 @@ func runDaemon(fps: Int) {
                 blockedApps: blockedApps,
                 includeThumbnail: includeThumbnail,
                 includeSecondaryDisplays: includeSecondaryDisplays,
+                includeAxElements: !skipAxElements,
+                maxBase64Chars: maxBase64Chars,
+                displayTarget: displayTarget,
+                streamCache: streamCache
+            )
+            if let encoded = try? JSONEncoder().encode(snap),
+               let dict = try? JSONSerialization.jsonObject(with: encoded) {
+                responseObj["data"] = dict
+            }
+        case "live-frame":
+            let drawCursor = (req["cursor"] as? Bool) ?? false
+            let maxWidth = (req["maxWidth"] as? Int)
+                ?? (req["maxWidth"] as? Double).map { Int($0) }
+                ?? (req["maxEdge"] as? Int)
+                ?? (req["maxEdge"] as? Double).map { Int($0) }
+                ?? 1024
+            let quality = (req["quality"] as? Double) ?? (req["quality"] as? Int).map { Double($0) } ?? 0.58
+            let maxBase64Chars = (req["maxBase64Chars"] as? Int)
+                ?? (req["maxBase64Chars"] as? Double).map { Int($0) }
+                ?? 180_000
+            let focusWindowCrop = (req["focusWindowCrop"] as? Bool) ?? true
+            let includeThumbnail = (req["includeThumbnail"] as? Bool) ?? true
+            let blockedApps: [String] = (req["blockedApps"] as? [String])
+                ?? (req["blockedApps"] as? [Any])?.compactMap { $0 as? String }
+                ?? []
+            let snap = buildSnapshot(
+                drawCursor: drawCursor,
+                maxEdge: max(320, maxWidth),
+                quality: quality,
+                somEnabled: false,
+                focusWindowCrop: focusWindowCrop,
+                requestedCropRegion: nil,
+                blockedApps: blockedApps,
+                includeThumbnail: includeThumbnail,
+                includeSecondaryDisplays: false,
+                includeAxElements: false,
+                maxBase64Chars: max(24_000, maxBase64Chars),
                 streamCache: streamCache
             )
             if let encoded = try? JSONEncoder().encode(snap),
@@ -2905,11 +3181,18 @@ struct OpenDiveBridge {
             let fps = args.count >= 3 ? (Int(args[2]) ?? 20) : 20
             runDaemon(fps: fps)
         case "snapshot":
+            var cliDisplayTarget = "active"
+            if let eqArg = args.first(where: { $0.hasPrefix("--display-target=") }) {
+                cliDisplayTarget = String(eqArg.dropFirst("--display-target=".count))
+            } else if let idx = args.firstIndex(of: "--display-target"), idx + 1 < args.count {
+                cliDisplayTarget = args[idx + 1]
+            }
             let snap = buildSnapshot(
                 drawCursor: args.contains("--cursor"),
                 somEnabled: !args.contains("--no-som"),
                 focusWindowCrop: !args.contains("--no-crop"),
-                includeSecondaryDisplays: args.contains("--all-displays") || args.contains("--secondary-displays"),
+                includeSecondaryDisplays: args.contains("--all-displays") || args.contains("--secondary-displays") || cliDisplayTarget.lowercased() == "all",
+                displayTarget: cliDisplayTarget,
                 streamCache: nil
             )
             if let data = try? JSONEncoder().encode(snap), let str = String(data: data, encoding: .utf8) {

@@ -3,13 +3,14 @@
 // Esc (clear annotations) & Esc×2 (emergency stop), physical mouse override,
 // TTS spoken replies, macOS Control Console (without nested desktop preview), and Sandbox DesktopStage.
 
-import { PanelRight, RotateCcw, Settings, Shield, Sparkles } from "lucide-react";
+import { Monitor, Moon, PanelRight, RotateCcw, Settings, Shield, Sparkles, Sun } from "lucide-react";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { SandboxState } from "../adapters/sandbox";
 import type { OverlayStateSnapshot } from "../core/session";
 import type { TelemetrySummary } from "../core/telemetry";
 import {
   DEFAULT_OPENDIVE_SETTINGS,
+  normalizeTheme,
   type DesktopSnapshot,
   type ExecutionMode,
   type HistoryEntry,
@@ -17,6 +18,7 @@ import {
   type OpenDiveMacro,
   type OpenDiveSettings,
   type OpenDiveTask,
+  type OpenDiveTheme,
   type PlatformName,
   type VfsNote
 } from "../core/types";
@@ -27,14 +29,24 @@ import { CommandInspector } from "./components/CommandInspector";
 import { DesktopStage } from "./components/DesktopStage";
 import { GlassComposer } from "./components/GlassComposer";
 import { InkwashOverlay } from "./components/InkwashOverlay";
-import { MacControlConsole } from "./components/MacControlConsole";
+import { MacControlConsole, formatCleanDisplayModelName } from "./components/MacControlConsole";
 import { SettingsModal } from "./components/SettingsModal";
 import { getInitialLanguage, getUiCopy, saveLanguage, type UILanguage } from "./i18n";
+import {
+  applyThemeToDocument,
+  getInitialTheme,
+  nextCycleTheme,
+  saveThemePreference,
+  subscribeSystemTheme
+} from "./theme";
 
 export const App: React.FC = () => {
   const [connected, setConnected] = useState(false);
   const [platform, setPlatform] = useState<PlatformName | null>(null);
-  const [settings, setSettings] = useState<OpenDiveSettings>(DEFAULT_OPENDIVE_SETTINGS);
+  const [settings, setSettings] = useState<OpenDiveSettings>(() => ({
+    ...DEFAULT_OPENDIVE_SETTINGS,
+    theme: getInitialTheme()
+  }));
   const [providers, setProviders] = useState<ProviderDescriptor[]>([]);
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalog | null>(null);
   const [refreshingProviders, setRefreshingProviders] = useState(false);
@@ -67,12 +79,30 @@ export const App: React.FC = () => {
   const [scale, setScale] = useState(1);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const liveEventSubscribersRef = useRef<Set<(env: OpenDiveEnvelope) => void>>(new Set());
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
+  const subscribeLiveEvents = useCallback((listener: (env: OpenDiveEnvelope) => void) => {
+    liveEventSubscribersRef.current.add(listener);
+    return () => {
+      liveEventSubscribersRef.current.delete(listener);
+    };
+  }, []);
+
   const lang: UILanguage = settings.language ?? "zh-CN";
   const copy = getUiCopy(lang);
+  const themePref: OpenDiveTheme = normalizeTheme(settings.theme, "light");
+
+  useEffect(() => {
+    applyThemeToDocument(themePref);
+    saveThemePreference(themePref);
+    if (themePref === "system") {
+      return subscribeSystemTheme(() => applyThemeToDocument("system"));
+    }
+    return undefined;
+  }, [themePref]);
 
   const sendWs = useCallback((type: string, data: Record<string, unknown> = {}) => {
     const ws = wsRef.current;
@@ -236,6 +266,15 @@ export const App: React.FC = () => {
         try {
           const env = JSON.parse(ev.data as string) as OpenDiveEnvelope;
           setEvents((prev) => [...prev.slice(-120), env]);
+          if (env.type.startsWith("live.") || env.type === "output.audio.delta") {
+            for (const sub of liveEventSubscribersRef.current) {
+              try {
+                sub(env);
+              } catch {
+                // Isolate live subscriber errors
+              }
+            }
+          }
 
           if (env.type === "session.created") {
             const d = env.data as Record<string, unknown>;
@@ -366,6 +405,11 @@ export const App: React.FC = () => {
     if (patch.language) {
       saveLanguage(patch.language);
     }
+    if (patch.theme) {
+      const normalized = normalizeTheme(patch.theme, themePref);
+      saveThemePreference(normalized);
+      applyThemeToDocument(normalized);
+    }
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       sendWs("settings.update", patch as Record<string, unknown>);
@@ -452,7 +496,7 @@ export const App: React.FC = () => {
   const isMacPlatform = platform === "macos";
   const isWorking = overlay.launcherState === "working";
   const isPrivacyBlocked = Boolean(snapshot?.privacyBlocked);
-  const shortProviderLabel = settings.provider.replace(/^(?:magpie|openai|custom):/, "");
+  const shortProviderLabel = formatCleanDisplayModelName(settings.provider);
 
   return (
     <div className="opendive-studio">
@@ -463,7 +507,7 @@ export const App: React.FC = () => {
             <img src="/favicon.png" alt="OpenDive" width={20} height={20} className="brand-icon" />
             OpenDive
           </span>
-          <span style={{ fontSize: 11, color: connected ? "#6ee7b7" : "#fca5a5" }}>
+          <span style={{ fontSize: 11, fontWeight: 600, color: connected ? "var(--od-success-text)" : "var(--od-danger-text)" }}>
             {connected ? (lang === "en-US" ? "Live" : "在线") : copy.reconnecting}
           </span>
           <button
@@ -478,7 +522,7 @@ export const App: React.FC = () => {
               whiteSpace: "nowrap"
             }}
           >
-            <Sparkles size={11} color="#38bdf8" />
+            <Sparkles size={11} color="var(--od-accent)" />
             <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{shortProviderLabel}</span>
           </button>
           {isPrivacyBlocked && (
@@ -490,6 +534,28 @@ export const App: React.FC = () => {
         </div>
 
         <div className="menubar-right">
+          <button
+            type="button"
+            className="menubar-btn theme-cycle-btn"
+            onClick={() => handleUpdateSettings({ theme: nextCycleTheme(themePref) })}
+            title={copy.themeCycleTooltip}
+            aria-label={copy.themeCycleTooltip}
+          >
+            {themePref === "light" ? (
+              <Sun size={12} />
+            ) : themePref === "dark" ? (
+              <Moon size={12} />
+            ) : (
+              <Monitor size={12} />
+            )}
+            <span>
+              {themePref === "light"
+                ? copy.themeLight
+                : themePref === "dark"
+                  ? copy.themeDark
+                  : copy.themeSystem}
+            </span>
+          </button>
           <button
             type="button"
             className="menubar-btn"
@@ -545,6 +611,8 @@ export const App: React.FC = () => {
               onOpenSettings={() => setSettingsOpen(true)}
               onApproveConfirm={() => sendWs("confirm.approve")}
               onCancelConfirm={() => sendWs("confirm.cancel")}
+              onSubscribeLiveEvents={subscribeLiveEvents}
+              onSendWs={sendWs}
             />
 
             <GlassComposer

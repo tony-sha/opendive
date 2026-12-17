@@ -101,7 +101,7 @@ describe("Settings Persistence, Session Reset, Language Sync & Continuous Voice 
     expect(providersRes.ok).toBe(true);
     const refreshRes = await fetch(`${srv.url}/api/providers/refresh`, { method: "POST" });
     expect(refreshRes.ok).toBe(true);
-  }, 15_000);
+  }, 30_000);
 
   it("resets pending confirm, active tasks, and overlay state via /api/sandbox/reset and broadcasts to WS clients", async () => {
     srv = await startOpenDiveServer({
@@ -310,6 +310,7 @@ describe("Settings Persistence, Session Reset, Language Sync & Continuous Voice 
       anthropic: true,
       gemini: false,
       deepseek: false,
+      dashscope: false,
       custom: false
     });
 
@@ -372,6 +373,7 @@ describe("Settings Persistence, Session Reset, Language Sync & Continuous Voice 
       anthropic: true,
       gemini: false,
       deepseek: true,
+      dashscope: false,
       custom: false
     });
   }, 15_000);

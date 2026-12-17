@@ -20,6 +20,7 @@ import { checkPrivacyShield } from "./safety.js";
 import {
   DEFAULT_OPENDIVE_SETTINGS,
   type DesktopSnapshot,
+  type DisplayTargetMode,
   type HistoryEntry,
   type OpenDiveLanguage,
   type OpenDiveSettings
@@ -227,8 +228,58 @@ export interface RunAskScreenOptions {
   conversationStore?: AskConversationStore;
   /** Optional explicit prior turns override */
   priorTurns?: AskTurn[];
+  /** Optional targeted display (`active` | `builtin` | `external` | `all`) */
+  displayTarget?: DisplayTargetMode;
   onChunk?: (chunk: string, accumulated: string) => void;
   signal?: AbortSignal;
+}
+
+const VALID_DISPLAY_TARGETS = new Set<DisplayTargetMode>([
+  "active",
+  "builtin",
+  "external",
+  "all"
+]);
+
+export function normalizeDisplayTarget(raw: unknown): DisplayTargetMode | undefined {
+  if (typeof raw !== "string") return undefined;
+  const lower = raw.trim().toLowerCase();
+  if (lower === "built-in" || lower === "internal" || lower === "laptop") {
+    return "builtin";
+  }
+  return VALID_DISPLAY_TARGETS.has(lower as DisplayTargetMode)
+    ? (lower as DisplayTargetMode)
+    : undefined;
+}
+
+/**
+ * Infers which physical display a user is asking about from natural language.
+ */
+export function inferDisplayTargetFromQuestion(question: string): DisplayTargetMode | undefined {
+  const q = question.trim();
+  if (!q) return undefined;
+  if (
+    /笔记本(?:电脑)?(?:屏幕|屏)|内置(?:屏幕|屏)|自带(?:屏幕|屏)|电脑自带|macbook\s*(?:screen|display)|laptop\s*(?:screen|display)|built[- ]?in\s*(?:screen|display)/i.test(
+      q
+    )
+  ) {
+    return "builtin";
+  }
+  if (
+    /外接(?:副)?(?:屏幕|屏|显示屏|显示器)|主显示器|大屏|external\s*(?:monitor|screen|display)/i.test(
+      q
+    )
+  ) {
+    return "external";
+  }
+  if (
+    /副屏|另一(?:块|个)(?:屏幕|屏)|其余(?:屏幕|屏)|所有屏幕|全部屏幕|两(?:块|个)屏|多屏|other\s*screen|secondary\s*(?:screen|display)|all\s*(?:screens|displays)/i.test(
+      q
+    )
+  ) {
+    return "all";
+  }
+  return undefined;
 }
 
 export interface AskScreenResult {
@@ -666,6 +717,9 @@ export async function runAskScreen(opts: RunAskScreenOptions): Promise<AskScreen
     };
   }
 
+  const effectiveDisplayTarget =
+    normalizeDisplayTarget(opts.displayTarget) ?? inferDisplayTargetFromQuestion(cleanQuestion);
+
   let snapshot: DesktopSnapshot;
   if (opts.snapshot) {
     snapshot = {
@@ -678,7 +732,12 @@ export async function runAskScreen(opts: RunAskScreenOptions): Promise<AskScreen
       maxImageEdge: 1440,
       jpegQuality: 0.72,
       somEnabled: false,
-      focusWindowCrop: mergedSettings.focusWindowCrop ?? true
+      focusWindowCrop:
+        effectiveDisplayTarget && effectiveDisplayTarget !== "active"
+          ? false
+          : mergedSettings.focusWindowCrop ?? true,
+      ...(effectiveDisplayTarget ? { displayTarget: effectiveDisplayTarget } : {}),
+      ...(effectiveDisplayTarget === "all" ? { includeSecondaryDisplays: true } : {})
     });
   } else {
     throw new Error("runAskScreen requires either `snapshot` or `adapter`");

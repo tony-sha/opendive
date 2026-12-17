@@ -5,5 +5,12 @@ native/macos/build/
 output/
 .opendive-state.json
 .skydive-state.json
+state.json
+.env*
+*.sqlite3
+*.dmg
+router-config.json
+eval-latest.json
+eval-leaderboard.json
 *.log
 .DS_Store

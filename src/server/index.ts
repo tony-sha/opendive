@@ -4,18 +4,44 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
+import {
+  getActiveBrowserTab,
+  listBrowserTabs,
+  openBrowserUrl,
+  reloadActiveTab,
+  switchBrowserTab,
+  validateHttpUrl
+} from "../adapters/browser-bridge.js";
+import {
+  cdpClickSelector,
+  cdpNavigate,
+  cdpTypeSelector,
+  extractPageInteractiveElements,
+  listCdpPages,
+  probeCdpStatus
+} from "../adapters/cdp-bridge.js";
 import { LinuxDesktopAdapter } from "../adapters/linux.js";
 import { MacOSDesktopAdapter } from "../adapters/macos.js";
 import { SandboxDesktopAdapter } from "../adapters/sandbox.js";
 import type { DesktopAdapter } from "../adapters/types.js";
 import { WindowsDesktopAdapter } from "../adapters/windows.js";
+import { AdaptiveModelRouter } from "../core/adaptive-router.js";
+import { inferDisplayTargetFromQuestion, runAskScreen } from "../core/ask-screen.js";
+import { DesktopMemoryStore } from "../core/desktop-memory.js";
+import { evaluateBrowserBridgeGuardrail } from "../core/hybrid-executor.js";
 import { DesktopSession } from "../core/session.js";
-import { MacroRecorder } from "../core/macro-recorder.js";
+import {
+  MacroRecorder,
+  renderParameterizedMacro,
+  type MacroParamDefinition
+} from "../core/macro-recorder.js";
+import { sendMacOSNotification } from "../core/macro-scheduler.js";
 import { normalizeSlashAlias } from "../core/macros.js";
 import { suggestPrompts } from "../core/prompt-suggest.js";
 import { HistoryDatabase } from "../core/history-db.js";
 import { OpenDiveMemoryStore } from "../core/store.js";
 import type { PlatformName, OpenDiveEnvelope, OpenDiveSettings } from "../core/types.js";
+import { WorkflowEngine, type WorkflowStepExecutors } from "../core/workflow-engine.js";
 import { McpClientManager } from "../mcp/client.js";
 import {
   clearProviderCatalogCache,
@@ -26,6 +52,7 @@ import {
   sanitizeStatusText,
   type ProviderCatalog
 } from "../providers/index.js";
+import { LiveCompanionAgent } from "../providers/live/live-agent.js";
 import { OpenAIRealtimeVoiceBridge } from "../providers/openai-realtime-voice.js";
 import { handleGuardrailsRequest, handleHistoryRoute } from "./history-routes.js";
 import {
@@ -34,6 +61,7 @@ import {
   PayloadTooLargeError,
   readLimitedJsonBody
 } from "./interaction-routes.js";
+import { handleLiveRoutesRequest } from "./live-routes.js";
 import {
   handleBrowserBridgeRequest,
   handleMacrosRoute,
@@ -42,6 +70,9 @@ import {
   syncSessionScheduler,
   upsertMacroMetadata
 } from "./macros-routes.js";
+import { handleMemoryWorkflowRoutesRequest } from "./memory-workflow-routes.js";
+import { handlePacksRoutesRequest } from "./packs-routes.js";
+import { handleRouterRoutesRequest } from "./router-routes.js";
 import { buildSettingsSections, OpenDiveSettingsSocketServer } from "./settings-sock.js";
 import { PermissionsManager } from "./permissions.js";
 import { handleV03RoutesRequest } from "./v03-routes.js";
@@ -137,6 +168,294 @@ const MIME_TYPES: Record<string, string> = {
   ".ico": "image/x-icon"
 };
 
+export function createWorkflowExecutors(params: {
+  session: DesktopSession;
+  store: OpenDiveMemoryStore;
+  mcpManager: McpClientManager;
+}): WorkflowStepExecutors {
+  const { session, store, mcpManager } = params;
+
+  return {
+    browserCdp: async (step) => {
+      const settings = session.getSettings();
+      const guardrails = session.getAppGuardrails();
+      const frontmostWindow = session.getLastSnapshot()?.frontmostWindow ?? null;
+      const guardEval = evaluateBrowserBridgeGuardrail({
+        browser: step.browser,
+        targetUrl: step.url,
+        targetTitle: step.target,
+        frontmostWindow,
+        privacyShield: settings.privacyShield,
+        guardrails
+      });
+      if (!guardEval.allowed) {
+        return {
+          ok: false,
+          error: guardEval.reason ?? "Blocked by Privacy Shield / App Guardrail"
+        };
+      }
+
+      const action = step.action ?? "read";
+      const portOpt = step.port ? { port: step.port } : undefined;
+      const resolveActiveCdpPageId = async (): Promise<string | null> => {
+        const cdpProbe = await probeCdpStatus(portOpt).catch(() => null);
+        if (!cdpProbe?.available) return null;
+        const pagesRes = await listCdpPages(portOpt).catch(() => null);
+        if (!pagesRes?.available || pagesRes.pages.length === 0) return null;
+        const page = pagesRes.pages.find((p) => p.type === "page") ?? pagesRes.pages[0];
+        return page?.id ?? null;
+      };
+
+      switch (action) {
+        case "list": {
+          const pagesRes = await listCdpPages(portOpt).catch(() => null);
+          if (pagesRes?.available) {
+            return {
+              ok: true,
+              output: pagesRes.pages.map((p) => `${p.title} (${p.url})`).join("\n") || "No CDP pages",
+              data: pagesRes.pages
+            };
+          }
+          const tabsRes = await listBrowserTabs(step.browser);
+          return {
+            ok: tabsRes.ok,
+            output: tabsRes.tabs.map((t) => `${t.title} (${t.url})`).join("\n") || "No browser tabs",
+            data: tabsRes.tabs,
+            ...(tabsRes.error ? { error: tabsRes.error } : {})
+          };
+        }
+        case "open": {
+          const rawUrl = step.url?.trim() || "";
+          const check = validateHttpUrl(rawUrl);
+          if (!check.ok) {
+            return { ok: false, error: check.error };
+          }
+          const pageId = await resolveActiveCdpPageId();
+          if (pageId) {
+            const nav = await cdpNavigate(pageId, check.url, portOpt);
+            return { ok: nav.ok, output: nav.url ?? check.url, data: nav, error: nav.error };
+          }
+          const res = await openBrowserUrl(check.url, step.browser);
+          return {
+            ok: res.ok,
+            output: res.url ?? check.url,
+            data: res,
+            ...(res.error ? { error: res.error } : {})
+          };
+        }
+        case "switch": {
+          const target = step.target?.trim() || "";
+          if (!target) return { ok: false, error: "browser_cdp switch requires 'target'" };
+          const switched = await switchBrowserTab(target, step.browser);
+          return {
+            ok: switched.ok,
+            output: switched.tab ? `${switched.tab.title} (${switched.tab.url})` : target,
+            data: switched,
+            ...(switched.ok ? {} : { error: switched.error ?? `No matching browser tab for "${target}"` })
+          };
+        }
+        case "reload": {
+          const res = await reloadActiveTab(step.browser);
+          return {
+            ok: res.ok,
+            output: res.tab?.url ?? "Reloaded",
+            data: res,
+            ...(res.error ? { error: res.error } : {})
+          };
+        }
+        case "click": {
+          const selector = step.selector?.trim() || step.target?.trim() || "";
+          if (!selector) return { ok: false, error: "browser_cdp click requires 'selector'" };
+          const pageId = await resolveActiveCdpPageId();
+          if (!pageId) return { ok: false, error: "No active CDP page available for click" };
+          const res = await cdpClickSelector(pageId, selector, portOpt);
+          return { ok: res.ok, output: res.selector ?? selector, data: res, error: res.error };
+        }
+        case "type": {
+          const selector = step.selector?.trim() || step.target?.trim() || "";
+          if (!selector) return { ok: false, error: "browser_cdp type requires 'selector'" };
+          const pageId = await resolveActiveCdpPageId();
+          if (!pageId) return { ok: false, error: "No active CDP page available for type" };
+          const res = await cdpTypeSelector(pageId, selector, step.text ?? "", portOpt);
+          return { ok: res.ok, output: step.text ?? res.selector ?? "", data: res, error: res.error };
+        }
+        case "read":
+        default: {
+          const pageId = await resolveActiveCdpPageId();
+          if (pageId) {
+            const extracted = await extractPageInteractiveElements(pageId, portOpt);
+            const summary =
+              extracted.elements
+                .slice(0, 12)
+                .map((el) => `[${el.index}] ${el.tag}: ${el.text || el.selector}`)
+                .join("; ") ||
+              extracted.title ||
+              extracted.url ||
+              "CDP page ready";
+            return {
+              ok: extracted.ok,
+              output: summary,
+              data: extracted,
+              ...(extracted.error ? { error: extracted.error } : {})
+            };
+          }
+          const tabRes = await getActiveBrowserTab(step.browser);
+          const tab = tabRes.tab;
+          return {
+            ok: tabRes.ok && Boolean(tab),
+            output: tab ? `${tab.title} (${tab.url})` : "No active browser tab",
+            data: tabRes,
+            ...(tab ? {} : { error: tabRes.error ?? "No active browser tab found" })
+          };
+        }
+      }
+    },
+
+    askScreen: async (step, ctx) => {
+      const snapshot = await session.observe();
+      const settings = session.getSettings();
+      const provider = resolveProvider(settings.provider, process.env, settings);
+      const res = await runAskScreen({
+        question: step.question,
+        snapshot,
+        provider,
+        settings,
+        guardrails: session.getAppGuardrails(),
+        history: session.getHistory(12),
+        signal: ctx.signal
+      });
+      if (res.privacyBlocked) {
+        return {
+          ok: false,
+          output: "",
+          error: res.answer || "Blocked by Privacy Shield",
+          data: res
+        };
+      }
+      return {
+        ok: !res.aborted,
+        output: res.answer,
+        data: res,
+        ...(res.aborted ? { error: "Ask screen aborted" } : {})
+      };
+    },
+
+    mcpTool: async (step) => {
+      const callRes = await mcpManager.callExternalTool(
+        step.serverId,
+        step.toolName,
+        step.arguments ?? {}
+      );
+      const outputText = Array.isArray(callRes.content)
+        ? (callRes.content as Array<{ text?: unknown }>)
+            .map((p) => (typeof p?.text === "string" ? p.text : JSON.stringify(p)))
+            .join(" ")
+            .trim()
+        : typeof callRes.content === "string"
+          ? callRes.content.trim()
+          : callRes.content !== undefined
+            ? JSON.stringify(callRes.content)
+            : "";
+      return {
+        ok: callRes.ok && !callRes.isError,
+        output: outputText,
+        data: callRes,
+        ...(callRes.error ? { error: callRes.error } : {})
+      };
+    },
+
+    macro: async (step) => {
+      const macro = store.getMacro(step.macroId);
+      if (!macro) {
+        return { ok: false, output: "", error: `Macro not found: ${step.macroId}` };
+      }
+      let overrideCommands: string[] | undefined;
+      const tpl =
+        macro.templateCommands && macro.templateCommands.length > 0
+          ? macro.templateCommands
+          : macro.commands.some((c) => /{{\s*[a-zA-Z_][a-zA-Z0-9_]*\s*}}/.test(c))
+            ? macro.commands
+            : null;
+      if (tpl && step.params) {
+        const paramDefs: MacroParamDefinition[] = Array.isArray(macro.params)
+          ? macro.params
+              .filter((p): p is Exclude<typeof p, string> => typeof p !== "string")
+              .map((p) => ({
+                name: String(p.name ?? p.key ?? "").trim(),
+                label: String(p.label ?? p.name ?? p.key ?? "").trim(),
+                defaultValue: String(p.defaultValue ?? p.default ?? ""),
+                kind: p.kind
+              }))
+              .filter((p) => p.name.length > 0)
+          : [];
+        overrideCommands = renderParameterizedMacro(tpl, step.params, paramDefs);
+      }
+      const runRes = await session.runMacro(step.macroId, overrideCommands);
+      return {
+        ok: runRes.okCount === runRes.results.length,
+        output: `Macro "${macro.name}": ${runRes.okCount}/${runRes.results.length} succeeded`,
+        data: runRes
+      };
+    },
+
+    dslBatch: async (step) => {
+      const results = await session.executeDslBatch(step.commands, "instant");
+      const okCount = results.filter((r) => r.ok !== false).length;
+      const failed = results.find((r) => r.ok === false);
+      return {
+        ok: results.every((r) => r.ok !== false),
+        output:
+          results
+            .map((r) => r.reason || r.raw)
+            .filter(Boolean)
+            .join("; ") || `Executed ${okCount}/${results.length} DSL command(s)`,
+        data: results,
+        ...(failed ? { error: failed.reason ?? `DSL command failed: ${failed.raw}` } : {})
+      };
+    },
+
+    desktopPrompt: async (step) => {
+      const res = await session.submitPrompt(step.prompt, "text");
+      const okCount = res.results.filter((r) => r.ok !== false).length;
+      return {
+        ok: res.results.every((r) => r.ok !== false),
+        output:
+          res.results
+            .map((r) => r.reason || r.raw)
+            .filter(Boolean)
+            .join("; ") || `Executed ${okCount}/${res.results.length} command(s)`,
+        data: res
+      };
+    },
+
+    confirmGate: async (step, ctx) => {
+      const approved = await session.requestConfirmation({
+        reason: step.message,
+        title: step.title,
+        commandRaw: `workflow:${ctx.workflow.id}:${step.id}`,
+        timeoutMs: step.timeoutMs ?? 15000,
+        signal: ctx.signal
+      });
+      return {
+        approved,
+        reason: approved ? "Confirmed by user" : "Rejected or cancelled during workflow gate"
+      };
+    },
+
+    notify: async (step, ctx) => {
+      const res = await sendMacOSNotification(
+        step.title ?? `OpenDive · ${ctx.workflow.name}`,
+        step.message
+      );
+      return {
+        ok: res.ok,
+        output: step.message,
+        ...(res.error ? { error: res.error } : {})
+      };
+    }
+  };
+}
+
 export async function startOpenDiveServer(options: ServerOptions): Promise<RunningOpenDiveServer> {
   const host = options.host ?? "127.0.0.1";
   const adapter = createAdapterForPlatform(options.platform ?? "sandbox");
@@ -148,13 +467,164 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
   const mcpManager = new McpClientManager({
     persistPath: options.persistPath ?? null
   });
-  const session = new DesktopSession({
+  const memoryStore = new DesktopMemoryStore({
+    persistPath: options.persistPath ?? null
+  });
+  const adaptiveRouter = new AdaptiveModelRouter({
+    historyDb,
+    configPathOptions: { persistPath: options.persistPath ?? null },
+    leaderboardPathOptions: { persistPath: options.persistPath ?? null }
+  });
+  const session: DesktopSession = new DesktopSession({
     adapter,
     providerResolver: (spec, settings) => resolveProvider(spec, process.env, settings),
     store,
     historyDb,
     mcpManager,
+    memoryStore,
+    adaptiveRouter,
+    availableProvidersResolver: () =>
+      getCachedProviderCatalog()?.models ?? listProviderDescriptors(process.env, session.getSettings()),
     settings: options.provider ? { provider: options.provider } : undefined
+  });
+  const workflowExecutors = createWorkflowExecutors({ session, store, mcpManager });
+  const workflowEngine = new WorkflowEngine({
+    persistPath: options.persistPath ?? null,
+    executors: workflowExecutors
+  });
+  session.setWorkflowEngine(workflowEngine);
+
+  const liveAgent = new LiveCompanionAgent({
+    captureFrame: async () => {
+      return await session.observe({
+        maxImageEdge: 1024,
+        jpegQuality: 0.58,
+        maxBase64Chars: 180_000,
+        somEnabled: false,
+        skipAxElements: true,
+        liveFrame: true
+      });
+    },
+    onDelegateTask: async (instruction) => {
+      const res = await session.submitPrompt(instruction, "voice");
+      const okCount = res.results.filter((r) => r.ok).length;
+      const failedReasons = res.results
+        .filter((r) => !r.ok)
+        .map((r) => r.reason || r.raw)
+        .filter(Boolean);
+      const taskRecord = store.listTasks().find((t) => t.id === res.taskId);
+      const taskReason = taskRecord?.reason?.trim() ?? "";
+      const emptyFailed =
+        res.results.length === 0 &&
+        (taskRecord?.state === "aborted" ||
+          /^(?:Failed:|失败[:：])/i.test(taskReason) ||
+          /\bFailed:|Unable to find application/i.test(taskReason));
+      const ok =
+        res.results.length > 0
+          ? okCount === res.results.length && failedReasons.length === 0
+          : !emptyFailed;
+      return {
+        ok,
+        summary: ok
+          ? `Executed ${okCount}/${res.results.length} desktop command(s).`
+          : failedReasons[0] ||
+            taskReason ||
+            `Desktop task failed (${okCount}/${res.results.length} command(s) succeeded).`,
+        taskId: res.taskId,
+        okCount,
+        total: res.results.length
+      };
+    },
+    onInspectScreenHd: async (question, { signal, display }) => {
+      const effectiveDisplay = display ?? inferDisplayTargetFromQuestion(question);
+      const snapshot = await session.observe(
+        effectiveDisplay
+          ? {
+              displayTarget: effectiveDisplay,
+              ...(effectiveDisplay === "all" ? { includeSecondaryDisplays: true } : {}),
+              ...(effectiveDisplay !== "active" ? { focusWindowCrop: false } : {})
+            }
+          : undefined
+      );
+      if (snapshot.privacyBlocked) {
+        return {
+          ok: false,
+          privacyBlocked: true,
+          answer: `Blocked by Privacy Shield (${snapshot.privacyBlocked.app}: ${snapshot.privacyBlocked.reason}).`
+        };
+      }
+      const settings = session.getSettings();
+      const provider = resolveProvider(settings.provider, process.env, settings);
+      const res = await runAskScreen({
+        question,
+        snapshot,
+        provider,
+        settings,
+        guardrails: session.getAppGuardrails(),
+        displayTarget: effectiveDisplay,
+        history: session.getHistory(12),
+        signal
+      });
+      if (res.privacyBlocked) {
+        return {
+          ok: false,
+          privacyBlocked: true,
+          answer: res.answer || "Blocked by Privacy Shield"
+        };
+      }
+      return {
+        ok: !res.aborted,
+        answer: res.answer
+      };
+    },
+    getAppGuardrails: () => session.getAppGuardrails(),
+    privacyShieldEnabled: () => session.getSettings().privacyShield !== false
+  });
+  session.setLiveAgent(liveAgent);
+  const unsubscribeLiveEvents = liveAgent.onEvent((evt) => {
+    const status = liveAgent.getStatus();
+    if (evt.type === "closed") {
+      session.emitEvent("live.stopped", { ...status, active: false });
+      session.emitEvent("live.state", { ...status, eventType: evt.type });
+      return;
+    }
+    if (evt.type === "audio_out") {
+      session.emitEvent("output.audio.delta", {
+        audio: evt.audioBase64,
+        sampleRateHz: evt.sampleRateHz,
+        ...(evt.mimeType ? { mimeType: evt.mimeType } : {}),
+        live: true
+      });
+      return;
+    }
+    if (evt.type === "assistant_text") {
+      session.emitEvent("live.assistant_text", {
+        text: evt.text,
+        final: evt.final,
+        ...status
+      });
+      return;
+    }
+    if (evt.type === "transcript") {
+      session.emitEvent("live.transcript", { text: evt.text, final: evt.final, ...status });
+    } else if (evt.type === "tool_call") {
+      session.emitEvent("live.delegated", {
+        callId: evt.callId,
+        name: evt.name,
+        args: evt.args
+      });
+    } else if (evt.type === "tool_result") {
+      session.emitEvent("live.tool_completed", {
+        callId: evt.callId,
+        name: evt.name,
+        ok: evt.ok,
+        summary: evt.summary,
+        ...status
+      });
+    }
+    if (evt.type === "connected" || evt.type === "error" || evt.type === "barge_in") {
+      session.emitEvent("live.state", { ...status, eventType: evt.type });
+    }
   });
   const permissionsManager = new PermissionsManager({ platform: adapter.platform });
   const macroRecorder = new MacroRecorder();
@@ -553,6 +1023,62 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
         return;
       }
 
+      if (
+        await handleLiveRoutesRequest(req, res, {
+          urlObj,
+          session,
+          agent: liveAgent,
+          readJsonBody,
+          sendJson
+        })
+      ) {
+        return;
+      }
+
+      if (
+        await handleMemoryWorkflowRoutesRequest(req, res, {
+          urlObj,
+          session,
+          memoryStore,
+          workflowEngine,
+          workflowExecutors,
+          persistPath: options.persistPath,
+          readJsonBody,
+          sendJson
+        })
+      ) {
+        return;
+      }
+
+      if (
+        await handleRouterRoutesRequest(req, res, {
+          urlObj,
+          session,
+          router: adaptiveRouter,
+          historyDb,
+          persistPath: options.persistPath,
+          getAvailableProviders: async () => (await getCatalog(false)).models,
+          readJsonBody,
+          sendJson
+        })
+      ) {
+        return;
+      }
+
+      if (
+        await handlePacksRoutesRequest(req, res, {
+          urlObj,
+          session,
+          store,
+          workflowEngine,
+          persistPath: options.persistPath,
+          readJsonBody,
+          sendJson
+        })
+      ) {
+        return;
+      }
+
       // Static frontend serving when `--static dist` is provided
       if (options.staticDir) {
         const root = path.resolve(options.staticDir);
@@ -804,17 +1330,41 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
             break;
           }
           case "input.audio.start": {
-            voiceBridge.start(String(data.language ?? "zh"));
+            if (liveAgent.getStatus().active) {
+              const st = liveAgent.setMicEnabled(true);
+              session.emitEvent("live.state", { ...st, eventType: "mic_started" });
+            } else {
+              voiceBridge.start(String(data.language ?? "zh"));
+            }
             break;
           }
           case "input.audio.append": {
             if (typeof data.audio === "string") {
-              voiceBridge.appendAudio(data.audio);
+              if (liveAgent.getStatus().active) {
+                const sampleRateHz =
+                  typeof data.sampleRateHz === "number" &&
+                  Number.isFinite(data.sampleRateHz) &&
+                  data.sampleRateHz >= 8000 &&
+                  data.sampleRateHz <= 48000
+                    ? Math.round(data.sampleRateHz)
+                    : 24000;
+                liveAgent.pushAudioChunk(
+                  { pcm16Base64: data.audio, sampleRateHz },
+                  sampleRateHz
+                );
+              } else {
+                voiceBridge.appendAudio(data.audio);
+              }
             }
             break;
           }
           case "input.audio.stop": {
-            voiceBridge.stop();
+            if (liveAgent.getStatus().active) {
+              const st = liveAgent.setMicEnabled(false);
+              session.emitEvent("live.state", { ...st, eventType: "mic_stopped" });
+            } else {
+              voiceBridge.stop();
+            }
             break;
           }
           case "input.frame.push": {
@@ -864,12 +1414,16 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
     settingsAuthToken,
     async close() {
       stopSessionMacroScheduler(session);
+      unsubscribeLiveEvents();
+      workflowEngine.cancelActiveRuns("Server closed");
+      await liveAgent.stop("server_closed").catch(() => {});
       session.off("protocol", broadcast);
       for (const ws of clients) ws.close();
       clients.clear();
       await new Promise<void>((r) => wss.close(() => r()));
       await new Promise<void>((r) => server.close(() => r()));
       if (settingsSock) await settingsSock.close();
+      memoryStore.close();
       historyDb.close();
     }
   };

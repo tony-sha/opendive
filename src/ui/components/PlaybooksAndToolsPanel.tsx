@@ -684,7 +684,7 @@ export const PlaybooksAndToolsPanel: React.FC<PlaybooksAndToolsPanelProps> = ({
       <div className={`tools-cdp-card ${cdp.ready ? "ready" : "inactive"}`}>
         <div className="tools-cdp-left">
           <div className="tools-cdp-title-row">
-            <Chrome size={15} color={cdp.ready ? "#6ee7b7" : "#94a3b8"} />
+            <Chrome size={15} color={cdp.ready ? "var(--od-success-text)" : "var(--od-text-muted)"} />
             <span className="tools-cdp-title">{t.cdpTitle}</span>
             <span className={`console-pill ${cdp.ready ? "success" : "muted"}`}>
               {cdp.ready ? t.cdpReadyBadge : t.cdpInactiveBadge}
@@ -884,7 +884,7 @@ export const PlaybooksAndToolsPanel: React.FC<PlaybooksAndToolsPanelProps> = ({
                 >
                   <div className="tools-item-main">
                     <div className="tools-item-title-row">
-                      <Plug size={13} color={client.status === "connected" ? "#6ee7b7" : "#94a3b8"} />
+                      <Plug size={13} color={client.status === "connected" ? "var(--od-success-text)" : "var(--od-text-muted)"} />
                       <span className="tools-item-name">{client.name}</span>
                       <span
                         className={`console-pill ${

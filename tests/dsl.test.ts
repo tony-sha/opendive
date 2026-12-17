@@ -161,4 +161,17 @@ describe("Skydive Line-Oriented Command DSL", () => {
     expect(parseOpenDiveLine("move #abc").error).toContain("Invalid SoM element reference");
     expect(parseOpenDiveLine("drag #0 #9").error).toContain("Invalid SoM element reference");
   });
+
+  it("strips leaked DeepSeek DSML and full-width model protocol tags cleanly", () => {
+    expect(normalizeStreamedDslLine("continue</｜｜DSML｜｜ parameter>")).toEqual(["continue"]);
+    expect(normalizeStreamedDslLine("continue</｜DSML｜invoke>")).toEqual(["continue"]);
+    expect(normalizeStreamedDslLine("</｜DSML｜function_calls>")).toEqual([]);
+    expect(normalizeStreamedDslLine('click #5<｜DSML｜parameter name="x">')).toEqual(["click #5"]);
+    expect(parseOpenDiveLine("continue</｜｜DSML｜｜ parameter>").command).toMatchObject({ kind: "continue" });
+    expect(parseOpenDiveLine("done All set</｜DSML｜output>").command).toMatchObject({
+      kind: "done",
+      summary: "All set"
+    });
+    expect(parseOpenDiveLine("</｜DSML｜function_calls>").ignored).toBe(true);
+  });
 });

@@ -69,6 +69,19 @@ export function buildSettingsSections(settings: OpenDiveSettings): SettingsSecti
           ]
         },
         {
+          id: "theme",
+          label: "Appearance / 外观主题",
+          kind: "choice",
+          value: settings.theme ?? "light",
+          enabled: true,
+          hint: "Apple Porcelain Light (default), Obsidian Dark, or follow macOS system appearance.",
+          choices: [
+            { value: "light", label: "浅色 (Light)" },
+            { value: "dark", label: "深色 (Dark)" },
+            { value: "system", label: "跟随系统 (System)" }
+          ]
+        },
+        {
           id: "language",
           label: "Language / 语言",
           kind: "choice",
@@ -281,12 +294,14 @@ export class OpenDiveSettingsSocketServer {
     else if (id === "autoRefineVoice") patch.autoRefineVoice = value === "true";
     else if (id === "incognitoMode") patch.incognitoMode = value === "true";
     else if (id === "language" && (value === "zh-CN" || value === "en-US")) patch.language = value;
+    else if (id === "theme" && (value === "light" || value === "dark" || value === "system")) patch.theme = value;
     else if (id === "customBaseUrl") patch.customBaseUrl = value.trim() || undefined;
     else if (
       id === "providerKeys.openai" ||
       id === "providerKeys.anthropic" ||
       id === "providerKeys.gemini" ||
       id === "providerKeys.deepseek" ||
+      id === "providerKeys.dashscope" ||
       id === "providerKeys.custom"
     ) {
       const vendor = id.slice("providerKeys.".length) as

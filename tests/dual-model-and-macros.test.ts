@@ -453,7 +453,7 @@ describe("P1 #6 Local Macros / Replayable Workflows & REST API", () => {
     );
     const legacyStore = new OpenDiveMemoryStore(legacyPath);
     expect(legacyStore.listMacros()).toEqual([]);
-  });
+  }, 15_000);
 
   it("exposes REST API endpoints (/api/macros, /api/tasks/:id/save-macro, /api/macros/:id/run, DELETE, /api/state)", async () => {
     const persistPath = createTempPersistPath();

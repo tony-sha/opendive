@@ -20,6 +20,7 @@ import CoreGraphics
 import ApplicationServices
 import Carbon.HIToolbox
 import Security
+import CryptoKit
 
 // MARK: - 本地直连 URLSession（显式绕过 HTTP_PROXY/HTTPS_PROXY 与系统代理）
 
@@ -99,6 +100,179 @@ enum AppLanguage: String {
 
 func L(_ zh: String, _ en: String) -> String {
     return AppLanguage.current == .zhCN ? zh : en
+}
+
+// MARK: - 多主题配色体系（默认 Apple 瓷白浅色 / 深邃黑曜石 / 跟随系统）
+
+enum AppTheme: String {
+    case light
+    case dark
+    case system
+
+    static var current: AppTheme {
+        get {
+            if let saved = UserDefaults.standard.string(forKey: "opendive.theme"),
+               let t = AppTheme(rawValue: saved) {
+                return t
+            }
+            return .light
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: "opendive.theme")
+        }
+    }
+
+    static func systemPrefersDark() -> Bool {
+        if let app = NSApp {
+            let match = app.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+            return match == .darkAqua
+        }
+        if let style = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") {
+            return style.caseInsensitiveCompare("Dark") == .orderedSame
+        }
+        return false
+    }
+
+    var resolvedDark: Bool {
+        switch self {
+        case .light:
+            return false
+        case .dark:
+            return true
+        case .system:
+            return AppTheme.systemPrefersDark()
+        }
+    }
+
+    var palette: NativeThemePalette {
+        NativeThemePalette(isDark: resolvedDark)
+    }
+}
+
+struct NativeThemePalette {
+    let isDark: Bool
+
+    var appearance: NSAppearance? {
+        NSAppearance(named: isDark ? .darkAqua : .aqua)
+    }
+
+    var glassMaterial: NSVisualEffectView.Material {
+        isDark ? .hudWindow : .popover
+    }
+
+    var composerTintCG: CGColor {
+        isDark
+            ? NSColor(srgbRed: 0.08, green: 0.09, blue: 0.12, alpha: 0.62).cgColor
+            : NSColor(white: 1.0, alpha: 0.72).cgColor
+    }
+
+    var panelTintCG: CGColor {
+        isDark
+            ? NSColor(srgbRed: 0.07, green: 0.09, blue: 0.14, alpha: 0.80).cgColor
+            : NSColor(srgbRed: 0.985, green: 0.99, blue: 1.0, alpha: 0.84).cgColor
+    }
+
+    var glassBorderCG: CGColor {
+        isDark
+            ? NSColor(white: 1.0, alpha: 0.18).cgColor
+            : NSColor(srgbRed: 0.06, green: 0.09, blue: 0.16, alpha: 0.10).cgColor
+    }
+
+    var dividerCG: CGColor {
+        isDark
+            ? NSColor(white: 1.0, alpha: 0.09).cgColor
+            : NSColor(srgbRed: 0.06, green: 0.09, blue: 0.16, alpha: 0.09).cgColor
+    }
+
+    var shadowOpacity: Float {
+        isDark ? 0.36 : 0.14
+    }
+
+    var primaryText: NSColor {
+        isDark ? .white : NSColor(srgbRed: 0.06, green: 0.09, blue: 0.16, alpha: 0.96)
+    }
+
+    var secondaryText: NSColor {
+        isDark
+            ? NSColor(white: 1.0, alpha: 0.82)
+            : NSColor(srgbRed: 0.24, green: 0.30, blue: 0.39, alpha: 0.92)
+    }
+
+    var mutedText: NSColor {
+        isDark
+            ? NSColor(white: 1.0, alpha: 0.56)
+            : NSColor(srgbRed: 0.39, green: 0.45, blue: 0.55, alpha: 0.88)
+    }
+
+    var placeholderText: NSColor {
+        isDark
+            ? NSColor(white: 1.0, alpha: 0.45)
+            : NSColor(srgbRed: 0.39, green: 0.45, blue: 0.55, alpha: 0.65)
+    }
+
+    var subtleBG: NSColor {
+        isDark
+            ? NSColor(white: 1.0, alpha: 0.08)
+            : NSColor(srgbRed: 0.06, green: 0.09, blue: 0.16, alpha: 0.06)
+    }
+
+    var subtleHoverBG: NSColor {
+        isDark
+            ? NSColor(white: 1.0, alpha: 0.17)
+            : NSColor(srgbRed: 0.06, green: 0.09, blue: 0.16, alpha: 0.12)
+    }
+
+    var subtleBorder: NSColor {
+        isDark
+            ? NSColor(white: 1.0, alpha: 0.16)
+            : NSColor(srgbRed: 0.06, green: 0.09, blue: 0.16, alpha: 0.12)
+    }
+
+    var accentColor: NSColor {
+        isDark
+            ? NSColor(srgbRed: 0.35, green: 0.82, blue: 1.0, alpha: 1.0)
+            : NSColor(srgbRed: 0.15, green: 0.39, blue: 0.92, alpha: 1.0)
+    }
+
+    var accentSoftBG: NSColor {
+        isDark
+            ? NSColor(srgbRed: 0.22, green: 0.74, blue: 0.97, alpha: 0.22)
+            : NSColor(srgbRed: 0.15, green: 0.39, blue: 0.92, alpha: 0.12)
+    }
+
+    var accentSoftHoverBG: NSColor {
+        isDark
+            ? NSColor(srgbRed: 0.22, green: 0.74, blue: 0.97, alpha: 0.38)
+            : NSColor(srgbRed: 0.15, green: 0.39, blue: 0.92, alpha: 0.22)
+    }
+
+    var accentStrongBG: NSColor {
+        isDark
+            ? NSColor(srgbRed: 0.22, green: 0.74, blue: 0.97, alpha: 0.94)
+            : NSColor(srgbRed: 0.15, green: 0.39, blue: 0.92, alpha: 0.96)
+    }
+
+    var accentButtonLabel: NSColor {
+        isDark ? NSColor(srgbRed: 0.04, green: 0.07, blue: 0.12, alpha: 1.0) : .white
+    }
+
+    var warnText: NSColor {
+        isDark
+            ? NSColor(srgbRed: 0.99, green: 0.83, blue: 0.38, alpha: 1.0)
+            : NSColor(srgbRed: 0.71, green: 0.33, blue: 0.04, alpha: 1.0)
+    }
+
+    var dangerText: NSColor {
+        isDark
+            ? NSColor(srgbRed: 0.99, green: 0.65, blue: 0.70, alpha: 1.0)
+            : NSColor(srgbRed: 0.75, green: 0.07, blue: 0.24, alpha: 1.0)
+    }
+
+    var successText: NSColor {
+        isDark
+            ? NSColor(srgbRed: 0.43, green: 0.96, blue: 0.75, alpha: 1.0)
+            : NSColor(srgbRed: 0.02, green: 0.47, blue: 0.34, alpha: 1.0)
+    }
 }
 
 // MARK: - 4 项 macOS 隐私权限检测与系统设置直达
@@ -1007,11 +1181,19 @@ struct SemanticVersion: Comparable {
     }
 }
 
+struct GitHubReleaseAsset: Decodable {
+    let name: String
+    let browser_download_url: String
+    let size: Int64?
+    let content_type: String?
+}
+
 struct GitHubReleaseInfo: Decodable {
     let tag_name: String
     let name: String?
     let html_url: String?
     let body: String?
+    let assets: [GitHubReleaseAsset]?
 }
 
 struct ProviderModelItem: Decodable, Equatable {
@@ -1183,6 +1365,7 @@ final class BlossomOrbView: NSView {
         case idle
         case listening
         case working
+        case live
         case disconnected
     }
 
@@ -1299,6 +1482,27 @@ final class BlossomOrbView: NSView {
             breathe.autoreverses = true
             breathe.repeatCount = .infinity
             glowLayer.add(breathe, forKey: "breathe")
+        case .live:
+            glowLayer.backgroundColor = NSColor(srgbRed: 0.18, green: 0.62, blue: 1.0, alpha: 0.34).cgColor
+            ringLayer.strokeColor = NSColor(srgbRed: 0.96, green: 0.28, blue: 0.38, alpha: 0.86).cgColor
+            setPetalColors(NSColor(srgbRed: 0.38, green: 0.82, blue: 1.0, alpha: 1.0))
+
+            let pulse = CABasicAnimation(keyPath: "transform.scale")
+            pulse.fromValue = 0.92
+            pulse.toValue = 1.24
+            pulse.duration = 0.90
+            pulse.autoreverses = true
+            pulse.repeatCount = .infinity
+            pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            ringLayer.add(pulse, forKey: "livePulse")
+
+            let breathe = CABasicAnimation(keyPath: "opacity")
+            breathe.fromValue = 0.45
+            breathe.toValue = 1.0
+            breathe.duration = 0.90
+            breathe.autoreverses = true
+            breathe.repeatCount = .infinity
+            glowLayer.add(breathe, forKey: "liveBreathe")
         case .disconnected:
             glowLayer.backgroundColor = NSColor(white: 1.0, alpha: 0.08).cgColor
             ringLayer.strokeColor = NSColor(white: 1.0, alpha: 0.22).cgColor
@@ -1313,6 +1517,122 @@ final class BlossomOrbView: NSView {
     }
 }
 
+// MARK: - 原生渐变呼吸光球（LiveGradientOrbView）
+
+final class LiveGradientOrbView: NSView {
+    enum Mood {
+        case watching
+        case listening
+        case speaking
+        case executing
+    }
+
+    private let glowLayer = CALayer()
+    private let gradientLayer = CAGradientLayer()
+    private let specularLayer = CALayer()
+    private var currentMood: Mood = .watching
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        setupLayers()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setupLayers() {
+        guard let root = layer else { return }
+        root.masksToBounds = false
+
+        glowLayer.masksToBounds = false
+        root.addSublayer(glowLayer)
+
+        gradientLayer.startPoint = CGPoint(x: 0.15, y: 0.9)
+        gradientLayer.endPoint = CGPoint(x: 0.85, y: 0.1)
+        gradientLayer.borderWidth = 0.65
+        gradientLayer.borderColor = NSColor(white: 1.0, alpha: 0.38).cgColor
+        gradientLayer.masksToBounds = true
+        root.addSublayer(gradientLayer)
+
+        specularLayer.backgroundColor = NSColor(white: 1.0, alpha: 0.48).cgColor
+        gradientLayer.addSublayer(specularLayer)
+
+        update(mood: .watching, pulsePhase: 0)
+    }
+
+    override func layout() {
+        super.layout()
+        let side = max(4, min(bounds.width, bounds.height))
+        let orbFrame = CGRect(
+            x: (bounds.width - side) * 0.5,
+            y: (bounds.height - side) * 0.5,
+            width: side,
+            height: side
+        )
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glowLayer.frame = orbFrame
+        glowLayer.cornerRadius = side * 0.5
+        gradientLayer.frame = orbFrame
+        gradientLayer.cornerRadius = side * 0.5
+        let specSize = max(2.5, side * 0.30)
+        specularLayer.frame = CGRect(
+            x: side * 0.20,
+            y: side * 0.54,
+            width: specSize,
+            height: specSize
+        )
+        specularLayer.cornerRadius = specSize * 0.5
+        CATransaction.commit()
+    }
+
+    func update(mood: Mood, pulsePhase: Int) {
+        currentMood = mood
+        let wave = 0.5 - 0.5 * cos(Double(pulsePhase) * (.pi / 6.0))
+        let colors: [CGColor]
+        let glowColor: NSColor
+        switch mood {
+        case .listening:
+            colors = [
+                NSColor(srgbRed: 0.10, green: 0.85, blue: 0.60, alpha: 1.0).cgColor,
+                NSColor(srgbRed: 0.04, green: 0.68, blue: 0.72, alpha: 1.0).cgColor
+            ]
+            glowColor = NSColor(srgbRed: 0.08, green: 0.80, blue: 0.58, alpha: 1.0)
+        case .speaking:
+            colors = [
+                NSColor(srgbRed: 0.68, green: 0.40, blue: 0.99, alpha: 1.0).cgColor,
+                NSColor(srgbRed: 0.24, green: 0.76, blue: 0.98, alpha: 1.0).cgColor
+            ]
+            glowColor = NSColor(srgbRed: 0.66, green: 0.38, blue: 0.98, alpha: 1.0)
+        case .executing:
+            colors = [
+                NSColor(srgbRed: 0.98, green: 0.68, blue: 0.16, alpha: 1.0).cgColor,
+                NSColor(srgbRed: 0.95, green: 0.42, blue: 0.12, alpha: 1.0).cgColor
+            ]
+            glowColor = NSColor(srgbRed: 0.98, green: 0.62, blue: 0.10, alpha: 1.0)
+        case .watching:
+            colors = [
+                NSColor(srgbRed: 0.26, green: 0.82, blue: 0.99, alpha: 1.0).cgColor,
+                NSColor(srgbRed: 0.28, green: 0.48, blue: 0.98, alpha: 1.0).cgColor
+            ]
+            glowColor = NSColor(srgbRed: 0.24, green: 0.74, blue: 0.98, alpha: 1.0)
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gradientLayer.colors = colors
+        glowLayer.backgroundColor = glowColor.withAlphaComponent(0.32 + 0.18 * wave).cgColor
+        glowLayer.shadowColor = glowColor.cgColor
+        glowLayer.shadowOpacity = Float(0.50 + 0.36 * wave)
+        glowLayer.shadowRadius = CGFloat(3.5 + 3.0 * wave)
+        glowLayer.shadowOffset = .zero
+        let scale = CGFloat(0.96 + 0.08 * wave)
+        gradientLayer.transform = CATransform3DMakeScale(scale, scale, 1.0)
+        CATransaction.commit()
+    }
+}
+
 // MARK: - 极简悬停圆形图标按钮
 
 final class GlassIconButton: NSButton {
@@ -1320,6 +1640,15 @@ final class GlassIconButton: NSButton {
         didSet { updateAppearance() }
     }
     var hoverBackgroundColor: NSColor = NSColor(white: 1.0, alpha: 0.13) {
+        didSet { updateAppearance() }
+    }
+    var borderWidthValue: CGFloat = 0 {
+        didSet { layer?.borderWidth = borderWidthValue }
+    }
+    var restBorderColor: NSColor = .clear {
+        didSet { updateAppearance() }
+    }
+    var hoverBorderColor: NSColor = .clear {
         didSet { updateAppearance() }
     }
     var cornerRadiusValue: CGFloat = 14 {
@@ -1369,15 +1698,115 @@ final class GlassIconButton: NSButton {
     func updateAppearance() {
         let bg = isHovered ? hoverBackgroundColor : restBackgroundColor
         layer?.backgroundColor = bg.cgColor
+        if borderWidthValue > 0 {
+            let border = (isHovered && hoverBorderColor != .clear) ? hoverBorderColor : restBorderColor
+            layer?.borderColor = border.cgColor
+        } else {
+            layer?.borderColor = nil
+        }
     }
 
     func setSymbol(_ name: String, pointSize: CGFloat, weight: NSFont.Weight = .medium, tint: NSColor) {
+        self.title = ""
+        self.imagePosition = .imageOnly
         let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
         if let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(cfg) {
             img.isTemplate = true
             self.image = img
             self.contentTintColor = tint
         }
+    }
+
+    func setSymbolAndTitle(
+        _ name: String,
+        title text: String,
+        pointSize: CGFloat,
+        weight: NSFont.Weight = .medium,
+        tint: NSColor
+    ) {
+        self.imagePosition = .imageLeading
+        self.imageHugsTitle = true
+        let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+        if let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(cfg) {
+            img.isTemplate = true
+            self.image = img
+            self.contentTintColor = tint
+        }
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11.0, weight: .medium),
+            .foregroundColor: tint
+        ]
+        self.attributedTitle = NSAttributedString(string: text, attributes: attrs)
+    }
+}
+
+/// 极简胶囊操作按钮（用于 Live 打断/停止与浮窗快捷控制）
+final class LiveCapsuleActionButton: NSButton {
+    var restBackgroundColor: NSColor = NSColor(white: 1.0, alpha: 0.12) {
+        didSet { updateAppearance() }
+    }
+    var hoverBackgroundColor: NSColor = NSColor(white: 1.0, alpha: 0.22) {
+        didSet { updateAppearance() }
+    }
+    var cornerRadiusValue: CGFloat = 11 {
+        didSet { layer?.cornerRadius = cornerRadiusValue }
+    }
+    private var isHovered = false
+    private var tracking: NSTrackingArea?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        isBordered = false
+        bezelStyle = .regularSquare
+        imagePosition = .noImage
+        wantsLayer = true
+        layer?.cornerRadius = cornerRadiusValue
+        layer?.masksToBounds = true
+        setButtonType(.momentaryChange)
+        font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        updateAppearance()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let t = tracking { removeTrackingArea(t) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateAppearance()
+    }
+
+    func setStyledTitle(_ text: String, textColor: NSColor = .white) {
+        attributedTitle = NSAttributedString(
+            string: text,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
+                .foregroundColor: textColor
+            ]
+        )
+    }
+
+    func updateAppearance() {
+        let bg = isHovered ? hoverBackgroundColor : restBackgroundColor
+        layer?.backgroundColor = bg.cgColor
     }
 }
 
@@ -1995,6 +2424,7 @@ final class ConfirmRingPanel: NSPanel {
     private var onSelectPolicyAction: ((String) -> Void)?
     private var currentApprovalPolicy = "smart_risk"
     private var voiceListening = false
+    private var palette = AppTheme.current.palette
 
     private var timer: Timer?
     private var startTimestamp: TimeInterval = 0
@@ -2014,7 +2444,7 @@ final class ConfirmRingPanel: NSPanel {
             defer: false
         )
         isReleasedWhenClosed = false
-        appearance = NSAppearance(named: .darkAqua)
+        appearance = palette.appearance
         level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 2)
         isOpaque = false
         backgroundColor = .clear
@@ -2145,6 +2575,39 @@ final class ConfirmRingPanel: NSPanel {
         platterGlassView.addSubview(voiceHintLabel)
 
         contentView = rootView
+        applyTheme(palette)
+    }
+
+    func applyTheme(_ p: NativeThemePalette) {
+        palette = p
+        appearance = p.appearance
+        ringShadowView.layer?.shadowOpacity = p.shadowOpacity
+        ringGlassView.appearance = p.appearance
+        ringGlassView.material = p.glassMaterial
+        ringTintView.layer?.backgroundColor = p.panelTintCG
+
+        platterShadowView.layer?.shadowOpacity = p.shadowOpacity
+        platterGlassView.appearance = p.appearance
+        platterGlassView.material = p.glassMaterial
+        platterTintView.layer?.backgroundColor = p.panelTintCG
+        platterTintView.layer?.borderColor = NSColor(srgbRed: 0.96, green: 0.64, blue: 0.14, alpha: p.isDark ? 0.42 : 0.36).cgColor
+
+        badgeLabel.textColor = p.warnText
+        countdownLabel.textColor = p.warnText
+        reasonLabel.textColor = p.primaryText
+        voiceHintLabel.textColor = p.accentColor
+
+        cancelButton.normalBG = p.subtleBG
+        cancelButton.hoverBG = p.subtleHoverBG
+        cancelButton.borderColor = p.subtleBorder
+        cancelButton.labelColor = p.primaryText
+        cancelButton.needsDisplay = true
+
+        policyButton.normalBG = p.subtleBG
+        policyButton.hoverBG = p.subtleHoverBG
+        policyButton.borderColor = p.subtleBorder
+        policyButton.labelColor = p.primaryText
+        policyButton.needsDisplay = true
     }
 
     func updateLanguage(isEnglish: Bool) {
@@ -3198,6 +3661,8 @@ final class LiveStepPillPanel: NSPanel, NSTextFieldDelegate {
     var onSteerSubmit: ((String) -> Void)?
     var onSteerCollapse: (() -> Void)?
     var onStop: (() -> Void)?
+    var onBargeIn: (() -> Void)?
+    var onLiveStop: (() -> Void)?
 
     private let shadowPad: CGFloat = 14
     private let pillWidth: CGFloat = 436
@@ -3215,6 +3680,8 @@ final class LiveStepPillPanel: NSPanel, NSTextFieldDelegate {
     private let pauseResumeButton = GlassIconButton(frame: .zero)
     private let steerButton = GlassIconButton(frame: .zero)
     private let stopButton = GlassIconButton(frame: .zero)
+    private let bargeInButton = LiveCapsuleActionButton(frame: .zero)
+    private let liveStopButton = LiveCapsuleActionButton(frame: .zero)
 
     private let steerDivider = NSView(frame: .zero)
     private let steerField = ComposerTextField(frame: .zero)
@@ -3223,10 +3690,13 @@ final class LiveStepPillPanel: NSPanel, NSTextFieldDelegate {
 
     private(set) var isSteerExpanded = false
     private(set) var isPausedState = false
+    private(set) var isLiveCompanionState = false
+    private var isTaskWorkingState = false
     private var isEnglish = false
     private var lastAnchorScreen: NSScreen?
     private var presentationGeneration: UInt64 = 0
     private var shouldBeVisible = false
+    private var palette = AppTheme.current.palette
 
     init() {
         super.init(
@@ -3317,6 +3787,22 @@ final class LiveStepPillPanel: NSPanel, NSTextFieldDelegate {
         stopButton.action = #selector(handleStopTap)
         glassView.addSubview(stopButton)
 
+        bargeInButton.cornerRadiusValue = 12
+        bargeInButton.restBackgroundColor = NSColor(srgbRed: 0.22, green: 0.65, blue: 0.98, alpha: 0.30)
+        bargeInButton.hoverBackgroundColor = NSColor(srgbRed: 0.22, green: 0.72, blue: 1.0, alpha: 0.48)
+        bargeInButton.target = self
+        bargeInButton.action = #selector(handleBargeInTap)
+        bargeInButton.isHidden = true
+        glassView.addSubview(bargeInButton)
+
+        liveStopButton.cornerRadiusValue = 12
+        liveStopButton.restBackgroundColor = NSColor(srgbRed: 0.94, green: 0.27, blue: 0.27, alpha: 0.82)
+        liveStopButton.hoverBackgroundColor = NSColor(srgbRed: 0.97, green: 0.35, blue: 0.35, alpha: 0.98)
+        liveStopButton.target = self
+        liveStopButton.action = #selector(handleLiveStopTap)
+        liveStopButton.isHidden = true
+        glassView.addSubview(liveStopButton)
+
         steerDivider.wantsLayer = true
         steerDivider.layer?.backgroundColor = NSColor(white: 1.0, alpha: 0.10).cgColor
         steerDivider.isHidden = true
@@ -3354,15 +3840,54 @@ final class LiveStepPillPanel: NSPanel, NSTextFieldDelegate {
         glassView.addSubview(steerCloseButton)
 
         contentView = rootCanvas
+        applyTheme(palette)
         refreshControls()
         layoutContent(animated: false, repositionOn: nil)
     }
 
-    func update(stepText: String, paused: Bool, isEnglish: Bool, on screen: NSScreen) {
+    func applyTheme(_ p: NativeThemePalette) {
+        palette = p
+        appearance = p.appearance
+        shadowWrapper.layer?.shadowOpacity = p.shadowOpacity
+        glassView.appearance = p.appearance
+        glassView.material = p.glassMaterial
+        tintOverlay.layer?.backgroundColor = p.panelTintCG
+        tintOverlay.layer?.borderColor = p.glassBorderCG
+        stepLabel.textColor = p.primaryText
+        steerDivider.layer?.backgroundColor = p.dividerCG
+        steerField.textColor = p.primaryText
+        steerSendButton.restBackgroundColor = p.accentStrongBG
+        steerSendButton.hoverBackgroundColor = p.accentColor
+        steerSendButton.setSymbol("arrow.up", pointSize: 11.5, weight: .bold, tint: p.accentButtonLabel)
+        steerSendButton.updateAppearance()
+        steerCloseButton.restBackgroundColor = p.subtleBG
+        steerCloseButton.hoverBackgroundColor = p.subtleHoverBG
+        steerCloseButton.setSymbol("xmark", pointSize: 10.5, weight: .semibold, tint: p.secondaryText)
+        steerCloseButton.updateAppearance()
+        bargeInButton.restBackgroundColor = p.accentSoftBG
+        bargeInButton.hoverBackgroundColor = p.accentSoftHoverBG
+        refreshControls()
+    }
+
+    func update(
+        stepText: String,
+        paused: Bool,
+        isLive: Bool = false,
+        isWorkingTask: Bool = true,
+        isEnglish: Bool,
+        on screen: NSScreen
+    ) {
         self.isEnglish = isEnglish
         self.isPausedState = paused
+        self.isLiveCompanionState = isLive
+        self.isTaskWorkingState = isWorkingTask
+        if !isWorkingTask && isSteerExpanded {
+            isSteerExpanded = false
+            steerField.stringValue = ""
+            makeFirstResponder(nil)
+        }
         stepLabel.stringValue = stepText
-        orbView.state = paused ? .idle : .working
+        orbView.state = isLive ? .live : (paused ? .idle : .working)
         refreshControls()
 
         let shouldReposition = !isVisible || lastAnchorScreen !== screen
@@ -3439,27 +3964,38 @@ final class LiveStepPillPanel: NSPanel, NSTextFieldDelegate {
             pauseResumeButton.setSymbol("play.fill", pointSize: 10.5, weight: .bold, tint: .white)
             pauseResumeButton.toolTip = isEnglish ? "Resume task" : "继续执行"
         } else {
-            pauseResumeButton.restBackgroundColor = NSColor(white: 1.0, alpha: 0.10)
-            pauseResumeButton.hoverBackgroundColor = NSColor(white: 1.0, alpha: 0.20)
-            pauseResumeButton.setSymbol("pause.fill", pointSize: 10.5, weight: .bold, tint: NSColor(white: 1.0, alpha: 0.92))
+            pauseResumeButton.restBackgroundColor = palette.subtleBG
+            pauseResumeButton.hoverBackgroundColor = palette.subtleHoverBG
+            pauseResumeButton.setSymbol("pause.fill", pointSize: 10.5, weight: .bold, tint: palette.primaryText)
             pauseResumeButton.toolTip = isEnglish ? "Pause task" : "暂停执行"
         }
         pauseResumeButton.updateAppearance()
 
         steerButton.restBackgroundColor = isSteerExpanded
-            ? NSColor(srgbRed: 0.22, green: 0.74, blue: 0.97, alpha: 0.30)
-            : NSColor(white: 1.0, alpha: 0.10)
-        steerButton.hoverBackgroundColor = NSColor(white: 1.0, alpha: 0.20)
+            ? palette.accentSoftBG
+            : palette.subtleBG
+        steerButton.hoverBackgroundColor = palette.subtleHoverBG
         steerButton.setSymbol(
             "square.and.pencil",
             pointSize: 11.5,
             weight: .medium,
-            tint: isSteerExpanded ? NSColor(srgbRed: 0.48, green: 0.85, blue: 1.0, alpha: 1.0) : NSColor(white: 1.0, alpha: 0.88)
+            tint: isSteerExpanded ? palette.accentColor : palette.secondaryText
         )
         steerButton.toolTip = isEnglish ? "Steer / change instruction" : "改指令（实时纠偏）"
         steerButton.updateAppearance()
 
         stopButton.toolTip = isEnglish ? "Stop task" : "停止任务"
+        bargeInButton.setStyledTitle(
+            isEnglish ? "Barge-in" : "打断",
+            textColor: NSColor(srgbRed: 0.78, green: 0.93, blue: 1.0, alpha: 1.0)
+        )
+        bargeInButton.toolTip = isEnglish ? "Interrupt Live speech (Barge-in)" : "打断当前 Live 回复"
+        bargeInButton.updateAppearance()
+
+        liveStopButton.setStyledTitle(isEnglish ? "Stop" : "停止", textColor: .white)
+        liveStopButton.toolTip = isEnglish ? "Stop Live Companion" : "停止 Live 陪伴"
+        liveStopButton.updateAppearance()
+
         steerSendButton.toolTip = isEnglish ? "Send steer instruction (Enter)" : "发送纠偏指令 (Enter)"
         steerCloseButton.toolTip = isEnglish ? "Close (Esc)" : "收起 (Esc)"
 
@@ -3473,9 +4009,17 @@ final class LiveStepPillPanel: NSPanel, NSTextFieldDelegate {
         )
     }
 
+    private func effectivePillWidth() -> CGFloat {
+        if isLiveCompanionState {
+            return isTaskWorkingState ? 548 : 458
+        }
+        return pillWidth
+    }
+
     private func layoutContent(animated: Bool, repositionOn screen: NSScreen?) {
+        let activePillWidth = effectivePillWidth()
         let pillH = mainRowHeight + (isSteerExpanded ? steerRowHeight : 0)
-        let winW = pillWidth + shadowPad * 2
+        let winW = activePillWidth + shadowPad * 2
         let winH = pillH + shadowPad * 2
 
         var targetFrame = frame
@@ -3498,7 +4042,7 @@ final class LiveStepPillPanel: NSPanel, NSTextFieldDelegate {
         let apply = {
             self.setFrame(targetFrame, display: true)
             self.rootCanvas.frame = NSRect(x: 0, y: 0, width: winW, height: winH)
-            self.shadowWrapper.frame = NSRect(x: self.shadowPad, y: self.shadowPad, width: self.pillWidth, height: pillH)
+            self.shadowWrapper.frame = NSRect(x: self.shadowPad, y: self.shadowPad, width: activePillWidth, height: pillH)
             self.shadowWrapper.layer?.shadowPath = CGPath(
                 roundedRect: CGRect(origin: .zero, size: self.shadowWrapper.bounds.size),
                 cornerWidth: self.cornerRadius,
@@ -3510,27 +4054,56 @@ final class LiveStepPillPanel: NSPanel, NSTextFieldDelegate {
             let topY = pillH - self.mainRowHeight
             self.orbView.frame = NSRect(x: 12, y: topY + 10, width: 22, height: 22)
 
-            var rx = self.pillWidth - 10
-            rx -= 26
-            self.stopButton.frame = NSRect(x: rx, y: topY + 8, width: 26, height: 26)
-            rx -= 5 + 26
-            self.steerButton.frame = NSRect(x: rx, y: topY + 8, width: 26, height: 26)
-            rx -= 5 + 26
-            self.pauseResumeButton.frame = NSRect(x: rx, y: topY + 8, width: 26, height: 26)
+            var rx = activePillWidth - 10
+            if self.isLiveCompanionState {
+                let stopW: CGFloat = self.isEnglish ? 50 : 48
+                rx -= stopW
+                self.liveStopButton.frame = NSRect(x: rx, y: topY + 9, width: stopW, height: 24)
+                self.liveStopButton.isHidden = false
+
+                let bargeW: CGFloat = self.isEnglish ? 68 : 50
+                rx -= 5 + bargeW
+                self.bargeInButton.frame = NSRect(x: rx, y: topY + 9, width: bargeW, height: 24)
+                self.bargeInButton.isHidden = false
+            } else {
+                self.liveStopButton.isHidden = true
+                self.bargeInButton.isHidden = true
+            }
+
+            if self.isTaskWorkingState {
+                if self.isLiveCompanionState {
+                    rx -= 6
+                    self.stopButton.isHidden = true
+                } else {
+                    rx -= 26
+                    self.stopButton.frame = NSRect(x: rx, y: topY + 8, width: 26, height: 26)
+                    self.stopButton.isHidden = false
+                }
+                rx -= 5 + 26
+                self.steerButton.frame = NSRect(x: rx, y: topY + 8, width: 26, height: 26)
+                self.steerButton.isHidden = false
+                rx -= 5 + 26
+                self.pauseResumeButton.frame = NSRect(x: rx, y: topY + 8, width: 26, height: 26)
+                self.pauseResumeButton.isHidden = false
+            } else {
+                self.stopButton.isHidden = true
+                self.steerButton.isHidden = true
+                self.pauseResumeButton.isHidden = true
+            }
 
             let labelX: CGFloat = 40
             self.stepLabel.frame = NSRect(x: labelX, y: topY + 12, width: max(80, rx - labelX - 8), height: 18)
 
-            if self.isSteerExpanded {
+            if self.isSteerExpanded && self.isTaskWorkingState {
                 self.steerDivider.isHidden = false
                 self.steerField.isHidden = false
                 self.steerSendButton.isHidden = false
                 self.steerCloseButton.isHidden = false
 
-                self.steerDivider.frame = NSRect(x: 12, y: topY, width: self.pillWidth - 24, height: 1)
-                self.steerCloseButton.frame = NSRect(x: self.pillWidth - 10 - 24, y: 8, width: 24, height: 24)
-                self.steerSendButton.frame = NSRect(x: self.pillWidth - 10 - 24 - 5 - 24, y: 8, width: 24, height: 24)
-                self.steerField.frame = NSRect(x: 14, y: 10, width: self.pillWidth - 88, height: 20)
+                self.steerDivider.frame = NSRect(x: 12, y: topY, width: activePillWidth - 24, height: 1)
+                self.steerCloseButton.frame = NSRect(x: activePillWidth - 10 - 24, y: 8, width: 24, height: 24)
+                self.steerSendButton.frame = NSRect(x: activePillWidth - 10 - 24 - 5 - 24, y: 8, width: 24, height: 24)
+                self.steerField.frame = NSRect(x: 14, y: 10, width: activePillWidth - 88, height: 20)
             } else {
                 self.steerDivider.isHidden = true
                 self.steerField.isHidden = true
@@ -3569,6 +4142,14 @@ final class LiveStepPillPanel: NSPanel, NSTextFieldDelegate {
         onStop?()
     }
 
+    @objc private func handleBargeInTap() {
+        onBargeIn?()
+    }
+
+    @objc private func handleLiveStopTap() {
+        onLiveStop?()
+    }
+
     @objc private func handleSteerSendTap() {
         submitSteerIfReady()
     }
@@ -3597,6 +4178,280 @@ final class LiveStepPillPanel: NSPanel, NSTextFieldDelegate {
             return true
         }
         return false
+    }
+}
+
+// MARK: - 顶部灵动岛 Live 陪伴胶囊面板（LiveCompanionIslandPanel）
+
+final class LiveCompanionIslandPanel: NSPanel {
+    enum IslandMood {
+        case watching
+        case listening
+        case speaking
+        case executing
+    }
+
+    var onToggleMic: (() -> Void)?
+    var onBargeIn: (() -> Void)?
+    var onStop: (() -> Void)?
+
+    private let islandHeight: CGFloat = 46
+    private let cornerRadius: CGFloat = 23
+    private let shadowPad: CGFloat = 14
+
+    private let rootCanvas = NSView()
+    private let shadowWrapper = NSView()
+    private let glassView = NSVisualEffectView()
+    private let orbView = LiveGradientOrbView(frame: .zero)
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let micButton = GlassIconButton(frame: .zero)
+    private let bargeInButton = GlassIconButton(frame: .zero)
+    private let stopButton = GlassIconButton(frame: .zero)
+
+    private var shouldBeVisible = false
+    private var presentationGeneration: UInt64 = 0
+    private var lastAnchorScreen: NSScreen?
+    private var currentMood: IslandMood = .watching
+    private var isMicOn = false
+    private var isEnglish = false
+    private var palette = AppTheme.current.palette
+
+    init() {
+        super.init(
+            contentRect: NSRect(x: 0, y: 0, width: 428, height: 74),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        isFloatingPanel = true
+        level = .floating
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        hidesOnDeactivate = false
+        isMovableByWindowBackground = true
+        becomesKeyOnlyIfNeeded = true
+        ignoresMouseEvents = true
+
+        rootCanvas.wantsLayer = true
+        shadowWrapper.wantsLayer = true
+        shadowWrapper.layer?.masksToBounds = false
+        shadowWrapper.layer?.shadowColor = NSColor.black.cgColor
+        shadowWrapper.layer?.shadowOpacity = 0.42
+        shadowWrapper.layer?.shadowRadius = 12
+        shadowWrapper.layer?.shadowOffset = NSSize(width: 0, height: -4)
+        rootCanvas.addSubview(shadowWrapper)
+
+        glassView.material = .hudWindow
+        glassView.blendingMode = .withinWindow
+        glassView.state = .active
+        glassView.wantsLayer = true
+        glassView.layer?.cornerRadius = cornerRadius
+        glassView.layer?.masksToBounds = true
+        glassView.layer?.borderWidth = 0.75
+        glassView.layer?.borderColor = NSColor(white: 1.0, alpha: 0.22).cgColor
+        glassView.layer?.backgroundColor = NSColor(srgbRed: 0.06, green: 0.09, blue: 0.16, alpha: 0.78).cgColor
+        shadowWrapper.addSubview(glassView)
+
+        glassView.addSubview(orbView)
+
+        statusLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        statusLabel.textColor = NSColor(white: 0.96, alpha: 1.0)
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.maximumNumberOfLines = 1
+        glassView.addSubview(statusLabel)
+
+        micButton.cornerRadiusValue = 14
+        micButton.target = self
+        micButton.action = #selector(handleMicTap)
+        glassView.addSubview(micButton)
+
+        bargeInButton.cornerRadiusValue = 14
+        bargeInButton.restBackgroundColor = NSColor(srgbRed: 0.96, green: 0.62, blue: 0.04, alpha: 0.20)
+        bargeInButton.hoverBackgroundColor = NSColor(srgbRed: 0.96, green: 0.62, blue: 0.04, alpha: 0.36)
+        bargeInButton.setSymbol("hand.raised.fill", pointSize: 11, weight: .semibold, tint: NSColor(srgbRed: 0.99, green: 0.83, blue: 0.38, alpha: 1.0))
+        bargeInButton.target = self
+        bargeInButton.action = #selector(handleBargeInTap)
+        glassView.addSubview(bargeInButton)
+
+        stopButton.cornerRadiusValue = 14
+        stopButton.restBackgroundColor = NSColor(srgbRed: 0.94, green: 0.27, blue: 0.36, alpha: 0.22)
+        stopButton.hoverBackgroundColor = NSColor(srgbRed: 0.94, green: 0.27, blue: 0.36, alpha: 0.42)
+        stopButton.setSymbol("xmark", pointSize: 11, weight: .bold, tint: NSColor(srgbRed: 0.99, green: 0.65, blue: 0.70, alpha: 1.0))
+        stopButton.target = self
+        stopButton.action = #selector(handleStopTap)
+        glassView.addSubview(stopButton)
+
+        contentView = rootCanvas
+        applyTheme(palette)
+        refreshAppearance(pulsePhase: 0)
+        layoutPill(on: nil)
+    }
+
+    func applyTheme(_ p: NativeThemePalette) {
+        palette = p
+        appearance = p.appearance
+        shadowWrapper.layer?.shadowOpacity = p.shadowOpacity
+        glassView.appearance = p.appearance
+        glassView.material = p.glassMaterial
+        glassView.layer?.borderColor = p.glassBorderCG
+        glassView.layer?.backgroundColor = p.panelTintCG
+        statusLabel.textColor = p.primaryText
+
+        bargeInButton.restBackgroundColor = NSColor(srgbRed: 0.96, green: 0.62, blue: 0.04, alpha: p.isDark ? 0.20 : 0.14)
+        bargeInButton.hoverBackgroundColor = NSColor(srgbRed: 0.96, green: 0.62, blue: 0.04, alpha: p.isDark ? 0.36 : 0.24)
+        bargeInButton.setSymbol("hand.raised.fill", pointSize: 11, weight: .semibold, tint: p.warnText)
+        bargeInButton.updateAppearance()
+
+        stopButton.restBackgroundColor = NSColor(srgbRed: 0.94, green: 0.27, blue: 0.36, alpha: p.isDark ? 0.22 : 0.14)
+        stopButton.hoverBackgroundColor = NSColor(srgbRed: 0.94, green: 0.27, blue: 0.36, alpha: p.isDark ? 0.42 : 0.24)
+        stopButton.setSymbol("xmark", pointSize: 11, weight: .bold, tint: p.dangerText)
+        stopButton.updateAppearance()
+        refreshAppearance(pulsePhase: 0)
+    }
+
+    func update(
+        text: String,
+        mood: IslandMood,
+        micOn: Bool,
+        isEnglish: Bool,
+        pulsePhase: Int,
+        on screen: NSScreen
+    ) {
+        self.currentMood = mood
+        self.isMicOn = micOn
+        self.isEnglish = isEnglish
+        statusLabel.stringValue = text
+        refreshAppearance(pulsePhase: pulsePhase)
+
+        let shouldReposition = !isVisible || lastAnchorScreen !== screen
+        lastAnchorScreen = screen
+        layoutPill(on: shouldReposition ? screen : nil)
+    }
+
+    func refreshAppearance(pulsePhase: Int) {
+        let wave = 0.5 - 0.5 * cos(Double(pulsePhase) * (.pi / 6.0))
+        let orbMood: LiveGradientOrbView.Mood
+        switch currentMood {
+        case .listening:
+            orbMood = .listening
+        case .speaking:
+            orbMood = .speaking
+        case .executing:
+            orbMood = .executing
+        case .watching:
+            orbMood = .watching
+        }
+        orbView.update(mood: orbMood, pulsePhase: pulsePhase)
+
+        if isMicOn {
+            micButton.restBackgroundColor = NSColor(srgbRed: 0.06, green: 0.73, blue: 0.51, alpha: (palette.isDark ? 0.32 : 0.18) + 0.14 * wave)
+            micButton.hoverBackgroundColor = NSColor(srgbRed: 0.06, green: 0.73, blue: 0.51, alpha: palette.isDark ? 0.52 : 0.30)
+            micButton.setSymbol("mic.fill", pointSize: 11.5, weight: .semibold, tint: palette.successText)
+            micButton.toolTip = isEnglish ? "Mute microphone" : "点击闭麦"
+        } else {
+            micButton.restBackgroundColor = palette.subtleBG
+            micButton.hoverBackgroundColor = palette.subtleHoverBG
+            micButton.setSymbol("mic.slash.fill", pointSize: 11, weight: .medium, tint: palette.secondaryText)
+            micButton.toolTip = isEnglish ? "Turn on microphone" : "手动开启麦克风"
+        }
+        micButton.updateAppearance()
+        bargeInButton.toolTip = isEnglish ? "Interrupt Live reply" : "打断当前播报"
+        bargeInButton.updateAppearance()
+        stopButton.toolTip = isEnglish ? "End Live Companion (Esc × 2)" : "结束实时陪伴 (Esc × 2)"
+        stopButton.updateAppearance()
+    }
+
+    private func layoutPill(on screen: NSScreen?) {
+        let textW = ceil(statusLabel.attributedStringValue.size().width)
+        let desiredPillW = min(440, max(360, textW + 148))
+        let winW = desiredPillW + shadowPad * 2
+        let winH = islandHeight + shadowPad * 2
+
+        var targetFrame = frame
+        targetFrame.size = NSSize(width: winW, height: winH)
+        if let screen = screen {
+            let vis = screen.visibleFrame
+            let desired = NSPoint(
+                x: round(vis.midX - winW / 2),
+                y: round(vis.maxY - islandHeight - shadowPad - 14)
+            )
+            targetFrame.origin = HUDGeometry.clampedOrigin(desired, size: targetFrame.size, inside: vis, padding: 6)
+        }
+
+        setFrame(targetFrame, display: true)
+        rootCanvas.frame = NSRect(x: 0, y: 0, width: winW, height: winH)
+        shadowWrapper.frame = NSRect(x: shadowPad, y: shadowPad, width: desiredPillW, height: islandHeight)
+        shadowWrapper.layer?.shadowPath = CGPath(
+            roundedRect: CGRect(origin: .zero, size: shadowWrapper.bounds.size),
+            cornerWidth: cornerRadius,
+            cornerHeight: cornerRadius,
+            transform: nil
+        )
+        glassView.frame = shadowWrapper.bounds
+
+        orbView.frame = NSRect(x: 15, y: (islandHeight - 13) / 2, width: 13, height: 13)
+        let btnSize: CGFloat = 28
+        let btnY = (islandHeight - btnSize) / 2
+        stopButton.frame = NSRect(x: desiredPillW - 10 - btnSize, y: btnY, width: btnSize, height: btnSize)
+        bargeInButton.frame = NSRect(x: stopButton.frame.minX - 6 - btnSize, y: btnY, width: btnSize, height: btnSize)
+        micButton.frame = NSRect(x: bargeInButton.frame.minX - 6 - btnSize, y: btnY, width: btnSize, height: btnSize)
+        statusLabel.frame = NSRect(x: 35, y: (islandHeight - 17) / 2, width: max(120, micButton.frame.minX - 43), height: 17)
+    }
+
+    func presentIfNeeded(on screen: NSScreen) {
+        shouldBeVisible = true
+        presentationGeneration &+= 1
+        ignoresMouseEvents = false
+        if !isVisible {
+            lastAnchorScreen = screen
+            layoutPill(on: screen)
+            alphaValue = 0.0
+            orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                self.animator().alphaValue = 1.0
+            }
+        } else if alphaValue < 0.99 {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.12
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                self.animator().alphaValue = 1.0
+            }
+        }
+    }
+
+    func dismissAnimated() {
+        shouldBeVisible = false
+        presentationGeneration &+= 1
+        let dismissGen = presentationGeneration
+        ignoresMouseEvents = true
+        guard isVisible else { return }
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.14
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            self.animator().alphaValue = 0.0
+        }, completionHandler: { [weak self] in
+            guard let self = self,
+                  !self.shouldBeVisible,
+                  self.presentationGeneration == dismissGen else { return }
+            self.orderOut(nil)
+            self.alphaValue = 1.0
+        })
+    }
+
+    @objc private func handleMicTap() {
+        onToggleMic?()
+    }
+
+    @objc private func handleBargeInTap() {
+        onBargeIn?()
+    }
+
+    @objc private func handleStopTap() {
+        onStop?()
     }
 }
 
@@ -3649,6 +4504,7 @@ final class AskResultPanel: NSPanel, NSTextFieldDelegate {
     private var copyResetWork: DispatchWorkItem?
     private var presentationGeneration: UInt64 = 0
     private var shouldBeVisible = false
+    private var palette = AppTheme.current.palette
 
     init() {
         super.init(
@@ -3819,6 +4675,54 @@ final class AskResultPanel: NSPanel, NSTextFieldDelegate {
         glassView.addSubview(runAsActionButton)
 
         contentView = rootCanvas
+        applyTheme(palette)
+    }
+
+    func applyTheme(_ p: NativeThemePalette) {
+        palette = p
+        appearance = p.appearance
+        shadowWrapper.layer?.shadowOpacity = p.shadowOpacity
+        glassView.appearance = p.appearance
+        glassView.material = p.glassMaterial
+        tintOverlay.layer?.backgroundColor = p.panelTintCG
+        tintOverlay.layer?.borderColor = (turns.last?.isError == true)
+            ? NSColor(srgbRed: 0.96, green: 0.36, blue: 0.36, alpha: 0.50).cgColor
+            : p.accentColor.withAlphaComponent(p.isDark ? 0.34 : 0.24).cgColor
+
+        badgeIcon.contentTintColor = p.accentColor
+        questionLabel.textColor = p.primaryText
+
+        copyButton.normalBG = p.accentSoftBG
+        copyButton.hoverBG = p.accentSoftHoverBG
+        copyButton.borderColor = p.accentColor.withAlphaComponent(0.38)
+        copyButton.labelColor = p.primaryText
+        copyButton.needsDisplay = true
+
+        closeButton.restBackgroundColor = p.subtleBG
+        closeButton.hoverBackgroundColor = p.subtleHoverBG
+        closeButton.setSymbol("xmark", pointSize: 11, weight: .semibold, tint: p.secondaryText)
+        closeButton.updateAppearance()
+
+        divider.layer?.backgroundColor = p.dividerCG
+        footerDivider.layer?.backgroundColor = p.dividerCG
+
+        followUpContainer.layer?.backgroundColor = p.subtleBG.cgColor
+        followUpContainer.layer?.borderColor = p.subtleBorder.cgColor
+        followUpField.textColor = p.primaryText
+        followUpSendButton.restBackgroundColor = p.accentStrongBG
+        followUpSendButton.hoverBackgroundColor = p.accentColor
+        followUpSendButton.setSymbol("arrow.up", pointSize: 11, weight: .bold, tint: p.accentButtonLabel)
+        followUpSendButton.updateAppearance()
+
+        runAsActionButton.normalBG = NSColor(srgbRed: 0.08, green: 0.72, blue: 0.48, alpha: p.isDark ? 0.28 : 0.14)
+        runAsActionButton.hoverBG = NSColor(srgbRed: 0.10, green: 0.82, blue: 0.56, alpha: p.isDark ? 0.44 : 0.24)
+        runAsActionButton.borderColor = NSColor(srgbRed: 0.22, green: 0.90, blue: 0.65, alpha: p.isDark ? 0.55 : 0.40)
+        runAsActionButton.labelColor = p.successText
+        runAsActionButton.needsDisplay = true
+
+        if !turns.isEmpty {
+            textView.textStorage?.setAttributedString(buildConversationAttributedString())
+        }
     }
 
     func focusFollowUpField() {
@@ -3901,7 +4805,7 @@ final class AskResultPanel: NSPanel, NSTextFieldDelegate {
     private func buildConversationAttributedString() -> NSAttributedString {
         let out = NSMutableAttributedString()
         let qFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
-        let qColor = NSColor(srgbRed: 0.45, green: 0.85, blue: 1.0, alpha: 0.96)
+        let qColor = palette.accentColor
         let bodyFont = NSFont.systemFont(ofSize: 13.5, weight: .regular)
 
         let qPara = NSMutableParagraphStyle()
@@ -3933,8 +4837,8 @@ final class AskResultPanel: NSPanel, NSTextFieldDelegate {
                 ))
             }
             let bodyColor: NSColor = turn.isError
-                ? NSColor(srgbRed: 1.0, green: 0.74, blue: 0.74, alpha: 0.96)
-                : (turn.isLoading ? NSColor(white: 1.0, alpha: 0.62) : NSColor(white: 1.0, alpha: 0.94))
+                ? palette.dangerText
+                : (turn.isLoading ? palette.mutedText : palette.primaryText)
             out.append(NSAttributedString(
                 string: turn.answer,
                 attributes: [
@@ -3977,7 +4881,7 @@ final class AskResultPanel: NSPanel, NSTextFieldDelegate {
         followUpField.placeholderAttributedString = NSAttributedString(
             string: placeholder,
             attributes: [
-                .foregroundColor: NSColor(white: 1.0, alpha: 0.42),
+                .foregroundColor: palette.placeholderText,
                 .font: NSFont.systemFont(ofSize: 12.5, weight: .regular)
             ]
         )
@@ -4217,6 +5121,7 @@ final class OnboardingPanel: NSPanel {
     private var activeModelName = ""
     private var presentationGeneration: UInt64 = 0
     private var shouldBeVisible = false
+    private var palette = AppTheme.current.palette
 
     init() {
         super.init(
@@ -4408,6 +5313,62 @@ final class OnboardingPanel: NSPanel {
         glassView.addSubview(backButton)
 
         contentView = rootCanvas
+        applyTheme(palette)
+        refreshUI()
+    }
+
+    func applyTheme(_ p: NativeThemePalette) {
+        palette = p
+        appearance = p.appearance
+        shadowWrapper.layer?.shadowOpacity = p.shadowOpacity
+        glassView.appearance = p.appearance
+        glassView.material = p.glassMaterial
+        tintOverlay.layer?.backgroundColor = p.panelTintCG
+        tintOverlay.layer?.borderColor = p.glassBorderCG
+        headerTitle.textColor = p.primaryText
+        stepCounterLabel.textColor = p.mutedText
+        closeButton.restBackgroundColor = p.subtleBG
+        closeButton.hoverBackgroundColor = p.subtleHoverBG
+        closeButton.setSymbol("xmark", pointSize: 11, weight: .semibold, tint: p.secondaryText)
+        closeButton.updateAppearance()
+        topDivider.layer?.backgroundColor = p.dividerCG
+        bottomDivider.layer?.backgroundColor = p.dividerCG
+        stepHeadingLabel.textColor = p.primaryText
+        stepDetailLabel.textColor = p.secondaryText
+        statusBox.layer?.backgroundColor = p.subtleBG.cgColor
+        statusBox.layer?.borderColor = p.subtleBorder.cgColor
+        statusBoxLabel.textColor = p.primaryText
+
+        primaryActionButton.normalBG = p.accentSoftBG
+        primaryActionButton.hoverBG = p.accentSoftHoverBG
+        primaryActionButton.borderColor = p.accentColor.withAlphaComponent(0.42)
+        primaryActionButton.labelColor = p.primaryText
+        primaryActionButton.needsDisplay = true
+
+        secondaryActionButton.normalBG = p.subtleBG
+        secondaryActionButton.hoverBG = p.subtleHoverBG
+        secondaryActionButton.borderColor = p.subtleBorder
+        secondaryActionButton.labelColor = p.primaryText
+        secondaryActionButton.needsDisplay = true
+
+        skipButton.normalBG = p.subtleBG
+        skipButton.hoverBG = p.subtleHoverBG
+        skipButton.borderColor = p.subtleBorder
+        skipButton.labelColor = p.mutedText
+        skipButton.needsDisplay = true
+
+        backButton.normalBG = p.subtleBG
+        backButton.hoverBG = p.subtleHoverBG
+        backButton.borderColor = p.subtleBorder
+        backButton.labelColor = p.primaryText
+        backButton.needsDisplay = true
+
+        nextButton.normalBG = p.accentStrongBG
+        nextButton.hoverBG = p.accentColor
+        nextButton.borderColor = p.accentColor
+        nextButton.labelColor = p.accentButtonLabel
+        nextButton.needsDisplay = true
+
         refreshUI()
     }
 
@@ -4495,17 +5456,17 @@ final class OnboardingPanel: NSPanel {
             let isCurrent = idx == currentStep
             let isDone = idx < currentStep
             if isCurrent {
-                lbl.textColor = NSColor(srgbRed: 0.48, green: 0.85, blue: 1.0, alpha: 1.0)
-                lbl.layer?.backgroundColor = NSColor(srgbRed: 0.22, green: 0.74, blue: 0.97, alpha: 0.22).cgColor
+                lbl.textColor = palette.accentColor
+                lbl.layer?.backgroundColor = palette.accentSoftBG.cgColor
                 lbl.layer?.borderWidth = 1
-                lbl.layer?.borderColor = NSColor(srgbRed: 0.38, green: 0.82, blue: 1.0, alpha: 0.45).cgColor
+                lbl.layer?.borderColor = palette.accentColor.withAlphaComponent(0.42).cgColor
             } else if isDone {
-                lbl.textColor = NSColor(srgbRed: 0.43, green: 0.96, blue: 0.75, alpha: 0.92)
+                lbl.textColor = palette.successText
                 lbl.layer?.backgroundColor = NSColor(srgbRed: 0.06, green: 0.73, blue: 0.51, alpha: 0.14).cgColor
                 lbl.layer?.borderWidth = 0
             } else {
-                lbl.textColor = NSColor(white: 1.0, alpha: 0.50)
-                lbl.layer?.backgroundColor = NSColor(white: 1.0, alpha: 0.05).cgColor
+                lbl.textColor = palette.mutedText
+                lbl.layer?.backgroundColor = palette.subtleBG.cgColor
                 lbl.layer?.borderWidth = 0
             }
         }
@@ -4680,16 +5641,31 @@ final class NativeVoiceStreamer {
         }
     }
 
-    func playPcm16Base64(_ b64: String) {
+    func playPcm16Base64(_ b64: String, sampleRateHz: Int = 24000) {
         guard playbackReady, let data = Data(base64Encoded: b64), data.count >= 2 else { return }
-        let sampleCount = data.count / 2
-        guard let buf = AVAudioPCMBuffer(pcmFormat: playbackFormat, frameCapacity: AVAudioFrameCount(sampleCount)) else { return }
-        buf.frameLength = AVAudioFrameCount(sampleCount)
+        let inCount = data.count / 2
+        let srcRate = max(8000, min(48000, sampleRateHz))
+        let outCount = srcRate == 24000 ? inCount : max(1, Int((Double(inCount) * 24000.0 / Double(srcRate)).rounded()))
+        guard let buf = AVAudioPCMBuffer(pcmFormat: playbackFormat, frameCapacity: AVAudioFrameCount(outCount)) else { return }
+        buf.frameLength = AVAudioFrameCount(outCount)
         if let floatCh = buf.floatChannelData?[0] {
             data.withUnsafeBytes { raw in
                 let i16 = raw.bindMemory(to: Int16.self)
-                for i in 0..<sampleCount {
-                    floatCh[i] = Float(i16[i]) / 32768.0
+                if srcRate == 24000 || inCount < 2 || outCount < 2 {
+                    for i in 0..<outCount {
+                        let idx = min(inCount - 1, i)
+                        floatCh[i] = Float(i16[idx]) / 32768.0
+                    }
+                } else {
+                    let ratio = Double(inCount - 1) / Double(outCount - 1)
+                    for i in 0..<outCount {
+                        let pos = Double(i) * ratio
+                        let idx = Int(pos)
+                        let frac = Float(pos - Double(idx))
+                        let s0 = Float(i16[idx]) / 32768.0
+                        let s1 = idx + 1 < inCount ? Float(i16[idx + 1]) / 32768.0 : s0
+                        floatCh[i] = s0 + (s1 - s0) * frac
+                    }
                 }
             }
             playerNode.scheduleBuffer(buf, completionHandler: nil)
@@ -5180,6 +6156,589 @@ final class NativeVoiceStreamer {
     }
 }
 
+// MARK: - 应用内下载与 CryptoKit SHA-256 校验更新 (InAppUpdater)
+
+final class InAppUpdater: NSObject, URLSessionTaskDelegate {
+    private(set) var isCheckingUpdates = false
+    private(set) var isDownloadingUpdate = false
+    var isBusy: Bool { isCheckingUpdates || isDownloadingUpdate }
+
+    private lazy var trustedDownloadSession: URLSession = {
+        let cfg = systemNetworkURLSession.configuration
+        return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+    }()
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let nextURL = request.url, Self.isAllowedAssetDownloadURL(nextURL) else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+
+    static func resolvedReleaseRepository() -> String {
+        if let envRepo = ProcessInfo.processInfo.environment["OPENDIVE_RELEASE_REPO"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !envRepo.isEmpty,
+           envRepo.contains("/") {
+            return envRepo
+        }
+        if let plistRepo = (Bundle.main.infoDictionary?["OpenDiveReleaseRepo"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !plistRepo.isEmpty,
+           plistRepo.contains("/") {
+            return plistRepo
+        }
+        return "tony-sha/opendive"
+    }
+
+    static func isAllowedGitHubReleaseURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              !host.isEmpty else {
+            return false
+        }
+        return host == "github.com" || host.hasSuffix(".github.com")
+    }
+
+    /// 严格校验 .dmg 与 SHA256SUMS.txt 下载资产 URL（含 302 逐跳）仅来自 GitHub Releases 官方下载域名
+    static func isAllowedAssetDownloadURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              !host.isEmpty else {
+            return false
+        }
+        if host == "github.com" {
+            let repo = resolvedReleaseRepository().lowercased()
+            return url.path.lowercased().hasPrefix("/\(repo)/releases/download/")
+        }
+        if host == "objects.githubusercontent.com" || host == "release-assets.githubusercontent.com" {
+            return !url.path.isEmpty && url.path != "/"
+        }
+        return false
+    }
+
+    static func selectDMGAsset(from release: GitHubReleaseInfo) -> (asset: GitHubReleaseAsset, url: URL)? {
+        let dmgAssets = (release.assets ?? []).filter {
+            $0.name.lowercased().hasSuffix(".dmg")
+        }
+        let ordered = dmgAssets.sorted { a, b in
+            let aArm = a.name.lowercased().contains("arm64")
+            let bArm = b.name.lowercased().contains("arm64")
+            if aArm != bArm { return aArm && !bArm }
+            return a.name < b.name
+        }
+        for asset in ordered {
+            let trimmed = asset.browser_download_url.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let url = URL(string: trimmed), isAllowedAssetDownloadURL(url) {
+                return (asset, url)
+            }
+        }
+        return nil
+    }
+
+    static func selectChecksumAsset(from release: GitHubReleaseInfo) -> URL? {
+        let checksumAssets = (release.assets ?? []).filter { asset in
+            let lower = asset.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return lower == "sha256sums.txt" || lower == "sha256sums"
+        }
+        for asset in checksumAssets {
+            let trimmed = asset.browser_download_url.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let url = URL(string: trimmed), isAllowedAssetDownloadURL(url) {
+                return url
+            }
+        }
+        return nil
+    }
+
+    static func extractSHA256(from body: String?, assetName: String?) -> String? {
+        guard let body = body, !body.isEmpty else { return nil }
+        let nsRange = NSRange(body.startIndex..<body.endIndex, in: body)
+
+        func firstHexMatch(pattern: String, options: NSRegularExpression.Options = [.caseInsensitive]) -> String? {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: options),
+                  let match = regex.firstMatch(in: body, range: nsRange),
+                  match.numberOfRanges >= 2,
+                  let range = Range(match.range(at: 1), in: body) else {
+                return nil
+            }
+            return String(body[range]).lowercased()
+        }
+
+        if let name = assetName, !name.isEmpty {
+            let escaped = NSRegularExpression.escapedPattern(for: name)
+            if let matched = firstHexMatch(pattern: "(?<![a-f0-9])([a-f0-9]{64})\\s+\\*?\(escaped)\\b") {
+                return matched
+            }
+            if let matched = firstHexMatch(pattern: "\(escaped)[^a-f0-9\\n\\r]{0,36}([a-f0-9]{64})(?![a-f0-9])") {
+                return matched
+            }
+        }
+
+        if let matched = firstHexMatch(pattern: "(?:sha-?256|checksum)[^a-f0-9\\n\\r]{0,24}([a-f0-9]{64})(?![a-f0-9])") {
+            return matched
+        }
+        if let matched = firstHexMatch(pattern: "(?<![a-f0-9])([a-f0-9]{64})\\s+[^\\s]*\\.dmg\\b") {
+            return matched
+        }
+        return nil
+    }
+
+    private func resolveExpectedSHA256(
+        release: GitHubReleaseInfo,
+        assetName: String?,
+        completion: @escaping (String?) -> Void
+    ) {
+        if let fromBody = Self.extractSHA256(from: release.body, assetName: assetName) {
+            completion(fromBody)
+            return
+        }
+        guard let checksumURL = Self.selectChecksumAsset(from: release) else {
+            completion(nil)
+            return
+        }
+        var req = URLRequest(url: checksumURL)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 8.0
+        req.setValue("OpenDive-macOS-Updater", forHTTPHeaderField: "User-Agent")
+
+        trustedDownloadSession.dataTask(with: req) { data, resp, _ in
+            if let finalURL = resp?.url, !Self.isAllowedAssetDownloadURL(finalURL) {
+                completion(nil)
+                return
+            }
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200..<300).contains(code),
+                  let data = data,
+                  let text = String(data: data, encoding: .utf8) else {
+                completion(nil)
+                return
+            }
+            completion(Self.extractSHA256(from: text, assetName: assetName))
+        }.resume()
+    }
+
+    static func sanitizedDownloadFilename(tag: String) -> String {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+        let filteredScalars = tag.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.filter {
+            allowed.contains($0)
+        }
+        var cleanTag = String(String.UnicodeScalarView(filteredScalars))
+        while cleanTag.contains("..") {
+            cleanTag = cleanTag.replacingOccurrences(of: "..", with: ".")
+        }
+        cleanTag = cleanTag.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        if cleanTag.isEmpty {
+            cleanTag = "latest"
+        }
+        return "OpenDive-\(cleanTag)-arm64.dmg"
+    }
+
+    static func computeStreamingSHA256(fileURL: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        var hasher = CryptoKit.SHA256()
+        let chunkSize = 65536
+        while true {
+            let chunk: Data? = try autoreleasepool {
+                if #available(macOS 10.15.4, *) {
+                    return try handle.read(upToCount: chunkSize)
+                } else {
+                    let data = handle.readData(ofLength: chunkSize)
+                    return data.isEmpty ? nil : data
+                }
+            }
+            guard let data = chunk, !data.isEmpty else { break }
+            hasher.update(data: data)
+        }
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    func checkForUpdates(
+        isEnglish: Bool,
+        onStateChanged: @escaping () -> Void,
+        onStatus: @escaping (String?) -> Void
+    ) {
+        guard !isBusy else { return }
+        isCheckingUpdates = true
+        onStateChanged()
+
+        let currentRaw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0.1.1"
+        let currentVer = SemanticVersion(currentRaw) ?? SemanticVersion("0.1.1")!
+        let releaseRepo = Self.resolvedReleaseRepository()
+        guard let url = URL(string: "https://api.github.com/repos/\(releaseRepo)/releases/latest") else {
+            isCheckingUpdates = false
+            onStateChanged()
+            return
+        }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 8.0
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("OpenDive-macOS/\(currentVer.displayString)", forHTTPHeaderField: "User-Agent")
+
+        systemNetworkURLSession.dataTask(with: req) { [weak self] data, resp, err in
+            guard let self = self else { return }
+            DispatchQueue.main.async {
+                self.isCheckingUpdates = false
+                onStateChanged()
+
+                NSApp.activate(ignoringOtherApps: true)
+                let alert = NSAlert()
+                alert.alertStyle = .informational
+
+                if let err = err {
+                    alert.messageText = isEnglish ? "Update Check Failed" : "检查更新失败"
+                    alert.informativeText = isEnglish
+                        ? "Unable to reach GitHub Releases (\(err.localizedDescription)).\nCurrent version: v\(currentVer.displayString)"
+                        : "无法连接到 GitHub Releases（\(err.localizedDescription)）。\n当前版本：v\(currentVer.displayString)"
+                    alert.addButton(withTitle: isEnglish ? "OK" : "好")
+                    alert.runModal()
+                    return
+                }
+
+                let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if statusCode == 404 {
+                    alert.messageText = isEnglish ? "You're Up to Date" : "暂未发现新版本"
+                    alert.informativeText = isEnglish
+                        ? "No published GitHub releases were found yet.\nCurrent version: v\(currentVer.displayString)"
+                        : "当前版本 v\(currentVer.displayString)（仓库暂未发布正式 Release）。"
+                    alert.addButton(withTitle: isEnglish ? "OK" : "好")
+                    alert.runModal()
+                    return
+                }
+
+                guard (200..<300).contains(statusCode),
+                      let data = data,
+                      let release = try? JSONDecoder().decode(GitHubReleaseInfo.self, from: data),
+                      let latestVer = SemanticVersion(release.tag_name) else {
+                    alert.messageText = isEnglish ? "Update Check Unavailable" : "检查更新暂不可用"
+                    alert.informativeText = isEnglish
+                        ? "Unexpected response from GitHub (HTTP \(statusCode)).\nCurrent version: v\(currentVer.displayString)"
+                        : "GitHub 返回了异常状态（HTTP \(statusCode)）。\n当前版本：v\(currentVer.displayString)"
+                    alert.addButton(withTitle: isEnglish ? "OK" : "好")
+                    alert.runModal()
+                    return
+                }
+
+                if latestVer > currentVer {
+                    let fallbackURL = URL(string: "https://github.com/\(releaseRepo)/releases/latest")
+                    let parsedReleaseURL = release.html_url.flatMap {
+                        URL(string: $0.trimmingCharacters(in: .whitespacesAndNewlines))
+                    }
+                    let safeReleasePageURL = (parsedReleaseURL.map { Self.isAllowedGitHubReleaseURL($0) } == true)
+                        ? parsedReleaseURL
+                        : fallbackURL
+                    let dmgSelection = Self.selectDMGAsset(from: release)
+
+                    self.resolveExpectedSHA256(release: release, assetName: dmgSelection?.asset.name) { resolvedSha256 in
+                        DispatchQueue.main.async {
+                            NSApp.activate(ignoringOtherApps: true)
+                            let updateAlert = NSAlert()
+                            updateAlert.alertStyle = .informational
+                            let expectedSha256 = resolvedSha256
+
+                            let notes = (release.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                            let trimmedNotes = notes.count > 220 ? String(notes.prefix(217)) + "…" : notes
+
+                            var infoLines: [String] = []
+                            infoLines.append(
+                                isEnglish
+                                    ? "Current: v\(currentVer.displayString) → Latest: v\(latestVer.displayString)"
+                                    : "当前版本：v\(currentVer.displayString) → 最新版本：v\(latestVer.displayString)"
+                            )
+                            if let sel = dmgSelection {
+                                infoLines.append(isEnglish ? "Package: \(sel.asset.name)" : "安装包：\(sel.asset.name)")
+                            } else {
+                                infoLines.append(
+                                    isEnglish
+                                        ? "Note: No verified .dmg asset found for automatic download."
+                                        : "提示：未检测到可自动校验下载的官方 .dmg 资产，可前往 GitHub 页面查看。"
+                                )
+                            }
+                            if let sha = expectedSha256 {
+                                infoLines.append("SHA-256: \(sha)")
+                            } else if dmgSelection != nil {
+                                infoLines.append(
+                                    isEnglish
+                                        ? "Security note: Official SHA-256 checksum was not found; automatic DMG mounting is disabled."
+                                        : "安全提示：未找到官方 SHA-256 校验值，已禁用自动挂载，请前往发布页手动核验。"
+                                )
+                            }
+                            if !trimmedNotes.isEmpty {
+                                infoLines.append("")
+                                infoLines.append(trimmedNotes)
+                            }
+
+                            updateAlert.messageText = isEnglish
+                                ? "New Version Available: v\(latestVer.displayString)"
+                                : "发现新版本：v\(latestVer.displayString)"
+                            updateAlert.informativeText = infoLines.joined(separator: "\n")
+
+                            updateAlert.addButton(withTitle: isEnglish ? "Download & Verify" : "下载并校验更新")
+                            updateAlert.addButton(withTitle: isEnglish ? "Open GitHub Page" : "前往 GitHub 页面")
+                            updateAlert.addButton(withTitle: isEnglish ? "Later" : "稍后")
+
+                            let choice = updateAlert.runModal()
+                            if choice == .alertFirstButtonReturn {
+                                if let sel = dmgSelection {
+                                    self.downloadAndVerifyDMG(
+                                        assetURL: sel.url,
+                                        tag: release.tag_name,
+                                        expectedSha256: expectedSha256,
+                                        releasePageURL: safeReleasePageURL,
+                                        isEnglish: isEnglish,
+                                        onStateChanged: onStateChanged,
+                                        onStatus: onStatus
+                                    )
+                                } else {
+                                    let warn = NSAlert()
+                                    warn.alertStyle = .warning
+                                    warn.messageText = isEnglish ? "No Verified .dmg Asset Found" : "未找到可校验的官方 .dmg 安装包"
+                                    warn.informativeText = isEnglish
+                                        ? "This release does not expose a .dmg download link from github.com/\(releaseRepo)/releases/download/ or trusted GitHub asset hosts."
+                                        : "该 Release 未提供来自官方下载源的 .dmg 资产，请前往 GitHub 页面确认。"
+                                    warn.addButton(withTitle: isEnglish ? "Open GitHub Page" : "前往 GitHub 页面")
+                                    warn.addButton(withTitle: isEnglish ? "Cancel" : "取消")
+                                    if warn.runModal() == .alertFirstButtonReturn,
+                                       let pageURL = safeReleasePageURL,
+                                       Self.isAllowedGitHubReleaseURL(pageURL) {
+                                        NSWorkspace.shared.open(pageURL)
+                                    }
+                                }
+                            } else if choice == .alertSecondButtonReturn {
+                                if let pageURL = safeReleasePageURL, Self.isAllowedGitHubReleaseURL(pageURL) {
+                                    NSWorkspace.shared.open(pageURL)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    alert.messageText = isEnglish ? "OpenDive is Up to Date" : "当前已是最新版本"
+                    alert.informativeText = isEnglish
+                        ? "OpenDive v\(currentVer.displayString) is the latest version (latest release: v\(latestVer.displayString))."
+                        : "当前版本 v\(currentVer.displayString) 已是最新版（远端最新：v\(latestVer.displayString)）。"
+                    alert.addButton(withTitle: isEnglish ? "OK" : "好")
+                    alert.runModal()
+                }
+            }
+        }.resume()
+    }
+
+    private func downloadAndVerifyDMG(
+        assetURL: URL,
+        tag: String,
+        expectedSha256: String?,
+        releasePageURL: URL?,
+        isEnglish: Bool,
+        onStateChanged: @escaping () -> Void,
+        onStatus: @escaping (String?) -> Void
+    ) {
+        guard Self.isAllowedAssetDownloadURL(assetURL) else {
+            let warn = NSAlert()
+            warn.alertStyle = .critical
+            warn.messageText = isEnglish ? "Blocked Untrusted Download URL" : "已拦截不可信的下载链接"
+            warn.informativeText = isEnglish
+                ? "Download URL failed origin verification: \(assetURL.absoluteString)"
+                : "下载链接未通过官方域名校验，已拒绝下载：\(assetURL.absoluteString)"
+            warn.addButton(withTitle: isEnglish ? "OK" : "好")
+            warn.runModal()
+            return
+        }
+
+        guard let expected = expectedSha256 else {
+            let warn = NSAlert()
+            warn.alertStyle = .critical
+            warn.messageText = isEnglish ? "Missing Official SHA-256 Checksum" : "缺少官方 SHA-256 校验值"
+            warn.informativeText = isEnglish
+                ? "For security, OpenDive refuses to auto-download or mount an update without an official SHA-256 checksum from the Release notes or SHA256SUMS.txt."
+                : "出于安全保护，未在 Release 说明或校验文件中找到官方 SHA-256 值时，系统拒绝自动下载或挂载安装包，请前往 GitHub 页面手动核验。"
+            warn.addButton(withTitle: isEnglish ? "Open GitHub Page" : "前往 GitHub 页面")
+            warn.addButton(withTitle: isEnglish ? "Cancel" : "取消")
+            if warn.runModal() == .alertFirstButtonReturn,
+               let pageURL = releasePageURL,
+               Self.isAllowedGitHubReleaseURL(pageURL) {
+                NSWorkspace.shared.open(pageURL)
+            }
+            return
+        }
+
+        isDownloadingUpdate = true
+        onStateChanged()
+        onStatus(
+            isEnglish
+                ? "Downloading \(Self.sanitizedDownloadFilename(tag: tag)) in background…"
+                : "正在后台下载 \(Self.sanitizedDownloadFilename(tag: tag))…"
+        )
+
+        var req = URLRequest(url: assetURL)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 300.0
+        req.setValue("OpenDive-macOS-Updater", forHTTPHeaderField: "User-Agent")
+
+        trustedDownloadSession.downloadTask(with: req) { [weak self] tempLocation, resp, err in
+            guard let self = self else { return }
+
+            func finishOnMain(_ block: @escaping () -> Void) {
+                DispatchQueue.main.async {
+                    self.isDownloadingUpdate = false
+                    onStateChanged()
+                    onStatus(nil)
+                    NSApp.activate(ignoringOtherApps: true)
+                    block()
+                }
+            }
+
+            if let err = err {
+                finishOnMain {
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = isEnglish ? "Update Download Failed" : "更新下载失败"
+                    alert.informativeText = isEnglish
+                        ? "Failed to download the update (\(err.localizedDescription))."
+                        : "下载更新包失败（\(err.localizedDescription)）。"
+                    alert.addButton(withTitle: isEnglish ? "Open GitHub Page" : "前往 GitHub 页面")
+                    alert.addButton(withTitle: isEnglish ? "Close" : "关闭")
+                    if alert.runModal() == .alertFirstButtonReturn,
+                       let pageURL = releasePageURL,
+                       Self.isAllowedGitHubReleaseURL(pageURL) {
+                        NSWorkspace.shared.open(pageURL)
+                    }
+                }
+                return
+            }
+
+            let httpCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if let finalURL = resp?.url, !Self.isAllowedAssetDownloadURL(finalURL) {
+                if let temp = tempLocation { try? FileManager.default.removeItem(at: temp) }
+                finishOnMain {
+                    let alert = NSAlert()
+                    alert.alertStyle = .critical
+                    alert.messageText = isEnglish ? "Security Alert: Untrusted Redirect" : "安全告警：检测到非信任域重定向"
+                    alert.informativeText = isEnglish
+                        ? "Download was redirected to an untrusted URL (\(finalURL.absoluteString)) and aborted."
+                        : "更新下载被重定向至非官方信任地址，已立即中止并清理。"
+                    alert.addButton(withTitle: isEnglish ? "OK" : "好")
+                    alert.runModal()
+                }
+                return
+            }
+
+            guard (200..<300).contains(httpCode), let tempLocation = tempLocation else {
+                if let temp = tempLocation { try? FileManager.default.removeItem(at: temp) }
+                finishOnMain {
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = isEnglish ? "Update Download Failed" : "更新下载失败"
+                    alert.informativeText = isEnglish
+                        ? "Server returned HTTP \(httpCode) while downloading the .dmg."
+                        : "下载 .dmg 安装包时服务器返回异常状态（HTTP \(httpCode)）。"
+                    alert.addButton(withTitle: isEnglish ? "OK" : "好")
+                    alert.runModal()
+                }
+                return
+            }
+
+            let fm = FileManager.default
+            let downloadsDir = fm.urls(for: .downloadsDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Downloads", isDirectory: true)
+            try? fm.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
+            let fileName = Self.sanitizedDownloadFilename(tag: tag)
+            let destURL = downloadsDir.appendingPathComponent(fileName, isDirectory: false)
+
+            do {
+                if fm.fileExists(atPath: destURL.path) {
+                    try fm.removeItem(at: destURL)
+                }
+                try fm.moveItem(at: tempLocation, to: destURL)
+            } catch {
+                try? fm.removeItem(at: tempLocation)
+                finishOnMain {
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = isEnglish ? "Unable to Save Update" : "无法保存更新包"
+                    alert.informativeText = isEnglish
+                        ? "Could not save to \(destURL.path): \(error.localizedDescription)"
+                        : "无法写入 \(destURL.path)：\(error.localizedDescription)"
+                    alert.addButton(withTitle: isEnglish ? "OK" : "好")
+                    alert.runModal()
+                }
+                return
+            }
+
+            let actualSha256: String
+            do {
+                actualSha256 = try Self.computeStreamingSHA256(fileURL: destURL)
+            } catch {
+                try? fm.removeItem(at: destURL)
+                finishOnMain {
+                    let alert = NSAlert()
+                    alert.alertStyle = .critical
+                    alert.messageText = isEnglish ? "SHA-256 Verification Error" : "SHA-256 校验失败"
+                    alert.informativeText = isEnglish
+                        ? "Could not read downloaded file for SHA-256 verification. The file was removed."
+                        : "无法读取下载文件完成 SHA-256 校验，已自动删除该文件（\(error.localizedDescription)）。"
+                    alert.addButton(withTitle: isEnglish ? "OK" : "好")
+                    alert.runModal()
+                }
+                return
+            }
+
+            if actualSha256 != expected {
+                try? fm.removeItem(at: destURL)
+                finishOnMain {
+                    let alert = NSAlert()
+                    alert.alertStyle = .critical
+                    alert.messageText = isEnglish
+                        ? "Security Alert: SHA-256 Mismatch"
+                        : "安全告警：SHA-256 校验不匹配"
+                    alert.informativeText = isEnglish
+                        ? "The downloaded file does NOT match the Release SHA-256 checksum!\n\nExpected: \(expected)\nActual:   \(actualSha256)\n\nFor your safety, the downloaded file has been deleted immediately and will NOT be opened."
+                        : "下载文件的真实 SHA-256 与 Release 声明不一致！\n\n期望 SHA-256：\(expected)\n实际 SHA-256：\(actualSha256)\n\n为保障系统安全，已立即删除该下载文件，绝不会打开。"
+                    alert.addButton(withTitle: isEnglish ? "OK" : "好")
+                    alert.runModal()
+                }
+                return
+            }
+
+            finishOnMain {
+                let alert = NSAlert()
+                alert.alertStyle = .informational
+                alert.messageText = isEnglish ? "Update Verified (SHA-256 Passed)" : "更新包校验通过（SHA-256 一致）"
+
+                let shaNote = isEnglish
+                    ? "Verified SHA-256: \(actualSha256)"
+                    : "SHA-256 校验通过：\(actualSha256)"
+
+                let guide = isEnglish
+                    ? "Upgrade guide:\n1. Click \"Open & Mount DMG\" to mount and open it in Finder;\n2. Quit OpenDive, then drag OpenDive.app into Applications to replace the old version;\n3. Relaunch OpenDive from Applications."
+                    : "升级指引：\n1. 点击「打开并挂载 DMG」将在 Finder 中自动挂载并打开镜像窗口；\n2. 请先退出当前 OpenDive，再将 OpenDive.app 拖入 Applications（应用程序）覆盖旧版本；\n3. 重新打开 OpenDive 即可完成更新。"
+
+                alert.informativeText = "\(isEnglish ? "Saved to" : "已保存至")：\(destURL.path)\n\(shaNote)\n\n\(guide)"
+                alert.addButton(withTitle: isEnglish ? "Open & Mount DMG" : "打开并挂载 DMG")
+                alert.addButton(withTitle: isEnglish ? "Reveal in Finder" : "在 Finder 中显示")
+                alert.addButton(withTitle: isEnglish ? "Later" : "稍后")
+
+                let result = alert.runModal()
+                if result == .alertFirstButtonReturn {
+                    NSWorkspace.shared.open(destURL)
+                } else if result == .alertSecondButtonReturn {
+                    NSWorkspace.shared.activateFileViewerSelecting([destURL])
+                }
+            }
+        }.resume()
+    }
+}
+
 // MARK: - 主应用控制（托管本地服务 + 菜单栏 + Liquid Glass 极简悬浮条 + 全屏叠加层 + WebSocket 实时通道）
 
 final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSMenuDelegate {
@@ -5197,6 +6756,9 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     private var confirmRingPanel: ConfirmRingPanel!
     private var agentCursorPanel: AgentCursorPanel!
     private var liveStepPillPanel: LiveStepPillPanel!
+    private var liveCompanionIslandPanel: LiveCompanionIslandPanel!
+    private var liveIslandPreviewText: String = ""
+    private var liveIslandSpeaking: Bool = false
     private var askResultPanel: AskResultPanel!
     private var onboardingPanel: OnboardingPanel!
     private var annotationCards: [String: PlatterGlassCardPanel] = [:]
@@ -5219,6 +6781,12 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
 
     private var dividerLine: NSView!
     private var statusLabel: NSTextField!
+    private var liveBanner: NSView!
+    private var liveOrbView: LiveGradientOrbView!
+    private var liveStatusLabel: NSTextField!
+    private var liveMicButton: GlassIconButton!
+    private var liveBargeInButton: GlassIconButton!
+    private var liveStopButton: GlassIconButton!
     private var confirmBanner: NSView!
     private var confirmLabel: NSTextField!
     private var confirmAllowButton: NSButton!
@@ -5233,10 +6801,15 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     private let wsURL: URL
     private let supervisor: LocalServerSupervisor
     private let voice = NativeVoiceStreamer()
+    private let updater = InAppUpdater()
     private var isConnected = false
     private var isWorking = false
     private var isPaused = false
     private var isListening = false
+    private var isLiveCompanionActive = false
+    private var isLiveTransitioning = false
+    private var livePulseTimer: Timer?
+    private var livePulsePhase: Int = 0
     private var isAskMode = false
     private var hasAnnotations = false
     private var hasConfirm = false
@@ -5247,7 +6820,7 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     private var currentStepIndex: Int?
     private var currentMaxSteps: Int?
     private var currentStepAction: String = ""
-    private var isCheckingUpdates = false
+    private var isCheckingUpdates: Bool { updater.isBusy }
     private var latestSomCenters: [Int: CGPoint] = [:]
     private var lastSyntheticCursorPoint: CGPoint?
     private var lastSyntheticCursorAt: Date = .distantPast
@@ -5257,6 +6830,9 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     private var currentMode = "drive"
     private var currentApprovalPolicy = "smart_risk"
     private var currentLanguage = AppLanguage.current.rawValue
+    private var currentTheme = AppTheme.current
+    private var themePalette: NativeThemePalette { currentTheme.palette }
+    private var systemThemeObserver: NSObjectProtocol?
     private var promptHistory: [String] = []
     private var historyBrowseIndex: Int = -1
     private var historyDraftText: String = ""
@@ -5273,6 +6849,8 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     private var voiceTriggeredInCurrentDraft: Bool = false
     private var isRecordingMacro: Bool = false
     private var isRecorderBusy: Bool = false
+    private var recordedMacroStepCount: Int = 0
+    private var liveActiveModelLabel: String = ""
     private var macroEventMonitor: Any?
     private var macroTextBuffer: String = ""
     private var macroTextFlushWork: DispatchWorkItem?
@@ -5327,6 +6905,7 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     private let pillCornerRadius: CGFloat = 19
     private let basePillHeight: CGFloat = 54
     private let statusRowHeight: CGFloat = 30
+    private let liveRowHeight: CGFloat = 38
     private let permRowHeight: CGFloat = 34
     private let confirmRowHeight: CGFloat = 34
 
@@ -5346,6 +6925,7 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         capturePreviousFrontmostApp()
         observeWorkspaceActivation()
         observeScreenParameterChanges()
+        observeSystemThemeChanges()
         setupMainMenu()
         setupMenuBar()
         setupOverlayWindow()
@@ -5375,6 +6955,17 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
             queue: .main
         ) { [weak self] _ in
             self?.updateOverlayScreenIfNeeded()
+        }
+    }
+
+    private func observeSystemThemeChanges() {
+        systemThemeObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self = self, self.currentTheme == .system else { return }
+            self.refreshThemeAppearance()
         }
     }
 
@@ -5409,10 +7000,16 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
 
     func applicationWillTerminate(_ notification: Notification) {
         stopMacroEventMonitor(flushPending: false)
+        livePulseTimer?.invalidate()
+        livePulseTimer = nil
+        if isLiveCompanionActive {
+            stopLiveCompanion(sendStopRequest: true)
+        }
         permTimer?.invalidate()
         confirmRingPanel?.dismiss(animated: false)
         agentCursorPanel?.hide(animated: false)
         liveStepPillPanel?.orderOut(nil)
+        liveCompanionIslandPanel?.orderOut(nil)
         askResultPanel?.orderOut(nil)
         onboardingPanel?.orderOut(nil)
         clearAllAnnotationCards(animated: false)
@@ -5441,6 +7038,7 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                 )
             case .stopped:
                 self.stopMacroEventMonitor(flushPending: false)
+                self.stopLiveCompanion(sendStopRequest: false)
                 self.isConnected = false
                 self.isWorking = false
                 self.isPaused = false
@@ -5482,20 +7080,25 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
 
     // MARK: - 原生菜单栏 (NSStatusItem)
 
-    private func makeBlossomStatusBarImage(listening: Bool, recordingMacro: Bool = false) -> NSImage {
-        let showRedDot = listening || recordingMacro
+    private func makeBlossomStatusBarImage(
+        listening: Bool,
+        recordingMacro: Bool = false,
+        liveActive: Bool = false,
+        livePulsePhase: Int = 0
+    ) -> NSImage {
+        let showIndicatorDot = listening || recordingMacro || liveActive
         let size = NSSize(width: 18, height: 18)
         let useLightInk: Bool = {
-            guard showRedDot else { return false }
+            guard showIndicatorDot else { return false }
             let appearance = statusItem?.button?.effectiveAppearance ?? NSApp.effectiveAppearance
             return appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         }()
-        let petalInk: NSColor = showRedDot ? (useLightInk ? .white : .black) : .black
+        let petalInk: NSColor = showIndicatorDot ? (useLightInk ? .white : .black) : .black
 
         let img = NSImage(size: size, flipped: false) { _ in
             let center = NSPoint(x: 9, y: 9)
 
-            // 纯净 4 瓣花朵 Blossom 矢量轮廓（无鼠标箭头），平时为系统模板图标；仅用户手动开麦或录制宏时绘制右上角红点并切彩色渲染
+            // 纯净 4 瓣花朵 Blossom 矢量轮廓（无鼠标箭头），平时为系统模板图标；仅用户手动开麦、录制宏或 Live 陪伴中时绘制右上角指示点并切彩色渲染
             for i in 0..<4 {
                 let angle = CGFloat(i) * (.pi / 2.0)
                 let dx = cos(angle) * 3.7
@@ -5520,29 +7123,62 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
             petalInk.setFill()
             core.fill()
 
-            if showRedDot {
+            if showIndicatorDot {
                 let dotRect = NSRect(x: 11.4, y: 11.4, width: 5.4, height: 5.4)
-                let haloRect = dotRect.insetBy(dx: -0.7, dy: -0.7)
-                (useLightInk ? NSColor.black.withAlphaComponent(0.48) : NSColor.white.withAlphaComponent(0.88)).setFill()
-                NSBezierPath(ovalIn: haloRect).fill()
+                if liveActive && !recordingMacro {
+                    let wave = 0.5 - 0.5 * cos(Double(livePulsePhase) * (.pi / 6.0))
+                    let t = CGFloat(wave)
+                    let haloExpand = 0.55 + 0.55 * t
+                    let haloRect = dotRect.insetBy(dx: -haloExpand, dy: -haloExpand)
+                    let haloColor = NSColor(
+                        srgbRed: 0.16 + 0.78 * t,
+                        green: 0.58 - 0.34 * t,
+                        blue: 1.0 - 0.66 * t,
+                        alpha: 0.35 + 0.25 * t
+                    )
+                    haloColor.setFill()
+                    NSBezierPath(ovalIn: haloRect).fill()
 
-                NSColor(srgbRed: 0.96, green: 0.22, blue: 0.24, alpha: 1.0).setFill()
-                NSBezierPath(ovalIn: dotRect).fill()
+                    let innerColor = NSColor(
+                        srgbRed: 0.18 + 0.78 * t,
+                        green: 0.62 - 0.38 * t,
+                        blue: 1.0 - 0.66 * t,
+                        alpha: 1.0
+                    )
+                    innerColor.setFill()
+                    NSBezierPath(ovalIn: dotRect).fill()
+                } else {
+                    let haloRect = dotRect.insetBy(dx: -0.7, dy: -0.7)
+                    (useLightInk ? NSColor.black.withAlphaComponent(0.48) : NSColor.white.withAlphaComponent(0.88)).setFill()
+                    NSBezierPath(ovalIn: haloRect).fill()
+
+                    NSColor(srgbRed: 0.96, green: 0.22, blue: 0.24, alpha: 1.0).setFill()
+                    NSBezierPath(ovalIn: dotRect).fill()
+                }
             }
 
             return true
         }
-        img.isTemplate = !showRedDot
+        img.isTemplate = !showIndicatorDot
         return img
     }
 
     private func refreshStatusBarIcon() {
         guard let button = statusItem?.button else { return }
-        button.image = makeBlossomStatusBarImage(listening: isListening, recordingMacro: isRecordingMacro)
+        button.image = makeBlossomStatusBarImage(
+            listening: isListening,
+            recordingMacro: isRecordingMacro,
+            liveActive: isLiveCompanionActive,
+            livePulsePhase: livePulsePhase
+        )
         button.title = ""
         button.imagePosition = .imageOnly
         if isRecordingMacro {
             button.toolTip = isEnglish ? "OpenDive — 🔴 Recording Macro…" : "OpenDive — 🔴 录制宏中…"
+        } else if isLiveCompanionActive {
+            button.toolTip = isEnglish
+                ? "OpenDive — Live Companion Active · Interrupt anytime"
+                : "OpenDive — Live 陪伴中 · 可随时打断"
         } else if !permSnapshot.criticalMissing.isEmpty {
             button.toolTip = isEnglish ? "OpenDive — Permissions required" : "OpenDive — 缺少关键系统权限"
         } else {
@@ -5570,6 +7206,10 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
             button.imagePosition = .imageOnly
             if isRecordingMacro {
                 button.toolTip = isEnglish ? "OpenDive — 🔴 Recording Macro…" : "OpenDive — 🔴 录制宏中…"
+            } else if isLiveCompanionActive {
+                button.toolTip = isEnglish
+                    ? "OpenDive — Live Companion Active · Interrupt anytime"
+                    : "OpenDive — Live 陪伴中 · 可随时打断"
             } else {
                 button.toolTip = missingCritical
                     ? (isEnglish ? "OpenDive — Permissions required" : "OpenDive — 缺少关键系统权限")
@@ -5581,52 +7221,129 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         let menu = NSMenu()
         menu.delegate = self
 
-        // 1. 状态行（服务状态 + 模型名 + 宏录制状态）
-        let modelDisplay = currentActiveModelSpec()
-        let baseStateText: String
-        switch supervisor.state {
-        case .running(let external):
-            let tag = external ? (isEnglish ? "External" : "外部") : (isEnglish ? "Managed" : "托管")
-            baseStateText = isEnglish
-                ? "● Running (\(tag)) · Model: \(modelDisplay.isEmpty ? "—" : modelDisplay)"
-                : "● 运行中 (\(tag)) · 模型: \(modelDisplay.isEmpty ? "—" : modelDisplay)"
-        case .starting:
-            baseStateText = isEnglish
-                ? "◐ Starting… · Model: \(modelDisplay.isEmpty ? "—" : modelDisplay)"
-                : "◐ 启动中… · 模型: \(modelDisplay.isEmpty ? "—" : modelDisplay)"
-        case .stopped:
-            baseStateText = isEnglish
-                ? "○ Stopped · Model: \(modelDisplay.isEmpty ? "—" : modelDisplay)"
-                : "○ 已停止 · 模型: \(modelDisplay.isEmpty ? "—" : modelDisplay)"
+        // 1. 顶部状态头（1 行 disabled：简洁状态 + 净化模型名）
+        let rawModelDisplay = currentActiveModelSpec()
+        let cleanModel = cleanDisplayModelName(rawModelDisplay)
+        let modelDisplayText = cleanModel.isEmpty ? "—" : cleanModel
+        let liveModelText = liveActiveModelLabel.isEmpty ? "Live" : liveActiveModelLabel
+
+        let stateText: String
+        if case .stopped = supervisor.state {
+            stateText = isEnglish ? "○ Service Stopped" : "○ 服务已停止"
+        } else if isLiveCompanionActive {
+            stateText = isEnglish
+                ? "● Live Active · \(liveModelText)"
+                : "● 实时陪伴中 · \(liveModelText)"
+        } else if isRecordingMacro {
+            stateText = isEnglish
+                ? "● Recording Macro · \(recordedMacroStepCount) steps"
+                : "● 录制宏中 · \(recordedMacroStepCount) 步"
+        } else if isWorking || isPaused {
+            stateText = isEnglish
+                ? "● Running Task · \(modelDisplayText)"
+                : "● 执行任务中 · \(modelDisplayText)"
+        } else {
+            stateText = isEnglish
+                ? "● OpenDive Ready · \(modelDisplayText)"
+                : "● OpenDive 就绪 · \(modelDisplayText)"
         }
-        let stateText = isRecordingMacro
-            ? "\(baseStateText) · " + (isEnglish ? "🔴 Recording Macro…" : "🔴 录制宏中…")
-            : baseStateText
         let statusMenuItem = NSMenuItem(title: stateText, action: nil, keyEquivalent: "")
         statusMenuItem.isEnabled = false
         menu.addItem(statusMenuItem)
 
         menu.addItem(NSMenuItem.separator())
 
-        // 2. 呼出 / 隐藏悬浮指令条
+        // 第一区：高频核心操作（3 固定行 + 仅活跃态动态行）
+        let isComposerOpen = (composerPanel != nil && composerPanel.isVisible)
         menu.addItem(NSMenuItem(
-            title: isEnglish ? "Show / Hide Composer (⌃Space)" : "显示 / 隐藏指令条 (⌃Space)",
+            title: isComposerOpen
+                ? (isEnglish ? "Hide Composer (⌃Space)" : "隐藏指令条 (⌃Space)")
+                : (isEnglish ? "Show Composer (⌃Space)" : "显示指令条 (⌃Space)"),
             action: #selector(toggleComposer),
             keyEquivalent: ""
         ))
 
-        // 3. 打开 Web 控制台
+        let liveItem = NSMenuItem(
+            title: isLiveCompanionActive
+                ? (isEnglish ? "Stop Live Companion" : "停止实时陪伴")
+                : (isEnglish ? "Start Live Companion" : "开启实时陪伴"),
+            action: #selector(toggleLiveCompanionAction),
+            keyEquivalent: ""
+        )
+        liveItem.isEnabled = !isLiveTransitioning
+        menu.addItem(liveItem)
+
+        if isLiveCompanionActive {
+            menu.addItem(NSMenuItem(
+                title: isEnglish ? "Interrupt Speech" : "打断当前播报",
+                action: #selector(bargeInLiveAction),
+                keyEquivalent: ""
+            ))
+        }
+
+        let macroRecordItem = NSMenuItem(
+            title: isRecordingMacro
+                ? (isEnglish ? "🔴 Stop & Save Macro" : "🔴 停止录制并保存")
+                : (isEnglish ? "Start Recording Macro" : "开始录制宏"),
+            action: #selector(toggleMacroRecording),
+            keyEquivalent: ""
+        )
+        macroRecordItem.isEnabled = !isRecorderBusy
+        menu.addItem(macroRecordItem)
+
+        if isWorking || isPaused || hasAnnotations {
+            menu.addItem(NSMenuItem(
+                title: isEnglish ? "Emergency Stop (Esc × 2)" : "紧急停止 (连按两次 Esc)",
+                action: #selector(emergencyStop),
+                keyEquivalent: ""
+            ))
+        }
+
+        menu.addItem(NSMenuItem.separator())
+
+        // 第二区：控制台与高频切换（4 行）
         menu.addItem(NSMenuItem(
-            title: isEnglish
-                ? "Open Web Console (http://127.0.0.1:\(supervisor.port))"
-                : "打开 Web 控制台 (http://127.0.0.1:\(supervisor.port))",
+            title: isEnglish ? "Open Console" : "打开控制台",
             action: #selector(openWebConsole),
             keyEquivalent: ""
         ))
 
-        // 3.5 动态分组模型切换子菜单
+        let quickPagesItem = NSMenuItem(
+            title: isEnglish ? "Console Quick Pages" : "控制台快捷页",
+            action: nil,
+            keyEquivalent: ""
+        )
+        let quickPagesSub = NSMenu()
+        quickPagesSub.addItem(NSMenuItem(
+            title: isEnglish ? "Personal Memory & Workflows" : "个人记忆与工作流",
+            action: #selector(openWebConsoleMemory),
+            keyEquivalent: ""
+        ))
+        quickPagesSub.addItem(NSMenuItem(
+            title: isEnglish ? "Skill Packs" : "技能包",
+            action: #selector(openWebConsolePacks),
+            keyEquivalent: ""
+        ))
+        quickPagesSub.addItem(NSMenuItem(
+            title: isEnglish ? "Macros" : "快捷宏",
+            action: #selector(openWebConsoleMacros),
+            keyEquivalent: ""
+        ))
+        quickPagesSub.addItem(NSMenuItem(
+            title: isEnglish ? "Execution History" : "执行历史",
+            action: #selector(openWebConsoleHistory),
+            keyEquivalent: ""
+        ))
+        quickPagesSub.addItem(NSMenuItem(
+            title: isEnglish ? "Model Benchmark & Stats" : "模型统计",
+            action: #selector(openWebConsoleBenchmark),
+            keyEquivalent: ""
+        ))
+        quickPagesItem.submenu = quickPagesSub
+        menu.addItem(quickPagesItem)
+
         let modelRootItem = NSMenuItem(
-            title: modelRootMenuTitle(activeSpec: modelDisplay),
+            title: modelRootMenuTitle(activeSpec: rawModelDisplay),
             action: nil,
             keyEquivalent: ""
         )
@@ -5644,31 +7361,169 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
             glassModelSubmenu = modelSubmenu
         }
 
+        let policyShort: String
+        switch currentApprovalPolicy {
+        case "always_ask":
+            policyShort = isEnglish ? "Ask" : "请求批准"
+        case "full_access":
+            policyShort = isEnglish ? "Full Access" : "完全访问"
+        default:
+            policyShort = isEnglish ? "Auto-Safe" : "帮我批准"
+        }
+        let policyRoot = NSMenuItem(
+            title: isEnglish ? "Approval Policy · \(policyShort)" : "批准策略 · \(policyShort)",
+            action: nil,
+            keyEquivalent: ""
+        )
+        let policySub = NSMenu()
+        let policyEntries: [(value: String, title: String, subtitle: String, isWarn: Bool)] = [
+            (
+                "always_ask",
+                isEnglish ? "Ask for approval" : "请求批准",
+                isEnglish ? "Always ask before external edits, submit, or web" : "编辑外部文件、点击提交和使用互联网时始终询问",
+                false
+            ),
+            (
+                "smart_risk",
+                isEnglish ? "Auto-approve safe actions" : "帮我批准",
+                isEnglish ? "Only ask for approval on detected risky actions" : "仅对检测到的风险操作请求批准（默认）",
+                false
+            ),
+            (
+                "full_access",
+                isEnglish ? "⚠️ Full access" : "⚠️ 完全访问权限",
+                isEnglish ? "Run desktop actions without confirmation prompts" : "可不受限制地执行桌面操控，跳过确认环",
+                true
+            )
+        ]
+        for entry in policyEntries {
+            let item = NSMenuItem(
+                title: "\(entry.title) — \(entry.subtitle)",
+                action: #selector(selectApprovalPolicyFromMenu(_:)),
+                keyEquivalent: ""
+            )
+            item.representedObject = entry.value
+            item.state = (currentApprovalPolicy == entry.value) ? .on : .off
+            item.toolTip = entry.subtitle
+            if entry.isWarn {
+                item.attributedTitle = NSAttributedString(
+                    string: "\(entry.title) — \(entry.subtitle)",
+                    attributes: [
+                        .font: NSFont.systemFont(ofSize: 13, weight: .medium),
+                        .foregroundColor: NSColor(srgbRed: 0.96, green: 0.68, blue: 0.24, alpha: 1.0)
+                    ]
+                )
+            }
+            policySub.addItem(item)
+        }
+        policyRoot.submenu = policySub
+        menu.addItem(policyRoot)
+
         menu.addItem(NSMenuItem.separator())
 
-        // 4. 重启 / 启动 / 停止本地服务
-        menu.addItem(NSMenuItem(
-            title: isEnglish ? "Restart Local Service" : "重启本地服务",
-            action: #selector(restartLocalService),
+        // 第三区：偏好与系统维护（2 个折叠子菜单）
+        let voicePrefsRoot = NSMenuItem(
+            title: isEnglish ? "Voice & Preferences" : "语音与偏好",
+            action: nil,
+            keyEquivalent: ""
+        )
+        let voicePrefsSub = NSMenu()
+        voicePrefsSub.addItem(NSMenuItem(
+            title: isEnglish ? "Start / Stop Voice" : "开始 / 停止语音",
+            action: #selector(toggleVoice),
             keyEquivalent: ""
         ))
-        if supervisor.state == .stopped {
-            menu.addItem(NSMenuItem(
-                title: isEnglish ? "Start Local Service" : "启动本地服务",
-                action: #selector(startLocalService),
-                keyEquivalent: ""
-            ))
+        voicePrefsSub.addItem(NSMenuItem.separator())
+
+        let contItem = NSMenuItem(
+            title: isEnglish ? "Continuous Voice Mode" : "持续语音输入模式",
+            action: #selector(toggleContinuousVoiceSetting),
+            keyEquivalent: ""
+        )
+        contItem.state = continuousVoice ? .on : .off
+        voicePrefsSub.addItem(contItem)
+
+        let refineItem = NSMenuItem(
+            title: isEnglish ? "Auto-Refine Voice on Pause" : "停顿自动 AI 语义整理",
+            action: #selector(toggleAutoRefineVoiceSetting),
+            keyEquivalent: ""
+        )
+        refineItem.state = autoRefineVoice ? .on : .off
+        voicePrefsSub.addItem(refineItem)
+
+        let autoSendItem = NSMenuItem(
+            title: isEnglish ? "Auto-Send Voice on Pause" : "停顿后自动发送",
+            action: #selector(toggleVoiceAutoSendSetting),
+            keyEquivalent: ""
+        )
+        autoSendItem.state = voiceAutoSend ? .on : .off
+        voicePrefsSub.addItem(autoSendItem)
+
+        voicePrefsSub.addItem(NSMenuItem.separator())
+
+        let themeMenu = NSMenu()
+        let lightThemeItem = NSMenuItem(
+            title: isEnglish ? "Light (Porcelain)" : "浅色（Apple 瓷白）",
+            action: #selector(selectLightTheme),
+            keyEquivalent: ""
+        )
+        lightThemeItem.state = currentTheme == .light ? .on : .off
+        let darkThemeItem = NSMenuItem(
+            title: isEnglish ? "Dark (Obsidian)" : "深色（黑曜石）",
+            action: #selector(selectDarkTheme),
+            keyEquivalent: ""
+        )
+        darkThemeItem.state = currentTheme == .dark ? .on : .off
+        let sysThemeItem = NSMenuItem(
+            title: isEnglish ? "Follow System" : "跟随系统",
+            action: #selector(selectSystemTheme),
+            keyEquivalent: ""
+        )
+        sysThemeItem.state = currentTheme == .system ? .on : .off
+        themeMenu.addItem(lightThemeItem)
+        themeMenu.addItem(darkThemeItem)
+        themeMenu.addItem(sysThemeItem)
+        let themeRoot = NSMenuItem(
+            title: isEnglish ? "Appearance" : "外观主题",
+            action: nil,
+            keyEquivalent: ""
+        )
+        themeRoot.submenu = themeMenu
+        voicePrefsSub.addItem(themeRoot)
+
+        let langMenu = NSMenu()
+        let zhItem = NSMenuItem(title: "简体中文 (zh-CN)", action: #selector(selectZhLanguage), keyEquivalent: "")
+        zhItem.state = currentLanguage == "zh-CN" ? .on : .off
+        let enItem = NSMenuItem(title: "English (en-US)", action: #selector(selectEnLanguage), keyEquivalent: "")
+        enItem.state = currentLanguage == "en-US" ? .on : .off
+        langMenu.addItem(zhItem)
+        langMenu.addItem(enItem)
+        let langRoot = NSMenuItem(title: isEnglish ? "Language / 语言" : "语言 / Language", action: nil, keyEquivalent: "")
+        langRoot.submenu = langMenu
+        voicePrefsSub.addItem(langRoot)
+
+        let loginItem = NSMenuItem(
+            title: isEnglish ? "Launch at Login" : "开机自启",
+            action: #selector(toggleLaunchAtLogin),
+            keyEquivalent: ""
+        )
+        loginItem.state = LaunchAgentManager.isEnabled ? .on : .off
+        voicePrefsSub.addItem(loginItem)
+
+        voicePrefsRoot.submenu = voicePrefsSub
+        menu.addItem(voicePrefsRoot)
+
+        let sysTitle: String
+        if permSnapshot.grantedCount < 4 {
+            sysTitle = isEnglish
+                ? "System & Service · Permissions (\(permSnapshot.grantedCount)/4)"
+                : "系统与服务 · 待授权 (\(permSnapshot.grantedCount)/4)"
         } else {
-            menu.addItem(NSMenuItem(
-                title: isEnglish ? "Stop Service" : "停止服务",
-                action: #selector(stopLocalService),
-                keyEquivalent: ""
-            ))
+            sysTitle = isEnglish ? "System & Service" : "系统与服务"
         }
+        let sysRoot = NSMenuItem(title: sysTitle, action: nil, keyEquivalent: "")
+        let sysSub = NSMenu()
 
-        menu.addItem(NSMenuItem.separator())
-
-        // 5. 4 项隐私权限子菜单
         let permHeader = isEnglish
             ? "Permissions (\(permSnapshot.grantedCount)/4)"
             : "权限状态 (\(permSnapshot.grantedCount)/4)"
@@ -5725,145 +7580,68 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
             keyEquivalent: ""
         ))
         permItem.submenu = permSub
-        menu.addItem(permItem)
+        sysSub.addItem(permItem)
 
-        // 6. 开机自启开关
-        let loginItem = NSMenuItem(
-            title: isEnglish ? "Launch at Login" : "开机自启",
-            action: #selector(toggleLaunchAtLogin),
-            keyEquivalent: ""
-        )
-        loginItem.state = LaunchAgentManager.isEnabled ? .on : .off
-        menu.addItem(loginItem)
-
-        // 7. 批准策略子菜单（请求批准 / 帮我批准 / 完全访问权限）
-        let policyTitle = isEnglish ? "Approval Policy" : "批准策略"
-        let policyRoot = NSMenuItem(title: policyTitle, action: nil, keyEquivalent: "")
-        let policySub = NSMenu()
-        let policyEntries: [(value: String, title: String, subtitle: String, isWarn: Bool)] = [
-            (
-                "always_ask",
-                isEnglish ? "Ask for approval" : "请求批准",
-                isEnglish ? "Always ask before external edits, submit, or web" : "编辑外部文件、点击提交和使用互联网时始终询问",
-                false
-            ),
-            (
-                "smart_risk",
-                isEnglish ? "Auto-approve safe actions" : "帮我批准",
-                isEnglish ? "Only ask for approval on detected risky actions" : "仅对检测到的风险操作请求批准（默认）",
-                false
-            ),
-            (
-                "full_access",
-                isEnglish ? "⚠️ Full access" : "⚠️ 完全访问权限",
-                isEnglish ? "Run desktop actions without confirmation prompts" : "可不受限制地执行桌面操控，跳过确认环",
-                true
-            )
-        ]
-        for entry in policyEntries {
-            let item = NSMenuItem(
-                title: "\(entry.title) — \(entry.subtitle)",
-                action: #selector(selectApprovalPolicyFromMenu(_:)),
-                keyEquivalent: ""
-            )
-            item.representedObject = entry.value
-            item.state = (currentApprovalPolicy == entry.value) ? .on : .off
-            item.toolTip = entry.subtitle
-            if entry.isWarn {
-                item.attributedTitle = NSAttributedString(
-                    string: "\(entry.title) — \(entry.subtitle)",
-                    attributes: [
-                        .font: NSFont.systemFont(ofSize: 13, weight: .medium),
-                        .foregroundColor: NSColor(srgbRed: 0.96, green: 0.68, blue: 0.24, alpha: 1.0)
-                    ]
-                )
-            }
-            policySub.addItem(item)
-        }
-        policyRoot.submenu = policySub
-        menu.addItem(policyRoot)
-
-        // 8. 语言切换子菜单
-        let langMenu = NSMenu()
-        let zhItem = NSMenuItem(title: "简体中文 (zh-CN)", action: #selector(selectZhLanguage), keyEquivalent: "")
-        zhItem.state = currentLanguage == "zh-CN" ? .on : .off
-        let enItem = NSMenuItem(title: "English (en-US)", action: #selector(selectEnLanguage), keyEquivalent: "")
-        enItem.state = currentLanguage == "en-US" ? .on : .off
-        langMenu.addItem(zhItem)
-        langMenu.addItem(enItem)
-        let langRoot = NSMenuItem(title: isEnglish ? "Language / 语言" : "语言 / Language", action: nil, keyEquivalent: "")
-        langRoot.submenu = langMenu
-        menu.addItem(langRoot)
-
-        // 8. 持续语音模式、语音自动语义整理与可选语音自动发送开关
-        let contItem = NSMenuItem(
-            title: isEnglish ? "Continuous Voice Mode" : "持续语音输入模式",
-            action: #selector(toggleContinuousVoiceSetting),
-            keyEquivalent: ""
-        )
-        contItem.state = continuousVoice ? .on : .off
-        menu.addItem(contItem)
-
-        let refineItem = NSMenuItem(
-            title: isEnglish ? "Auto-Refine Voice on Pause" : "语音停顿自动 AI 语义整理",
-            action: #selector(toggleAutoRefineVoiceSetting),
-            keyEquivalent: ""
-        )
-        refineItem.state = autoRefineVoice ? .on : .off
-        menu.addItem(refineItem)
-
-        let autoSendItem = NSMenuItem(
-            title: isEnglish ? "Auto-Send Voice on Pause" : "语音停顿后自动发送",
-            action: #selector(toggleVoiceAutoSendSetting),
-            keyEquivalent: ""
-        )
-        autoSendItem.state = voiceAutoSend ? .on : .off
-        menu.addItem(autoSendItem)
-
-        menu.addItem(NSMenuItem.separator())
-
-        menu.addItem(NSMenuItem(
-            title: isEnglish ? "Start / Stop Voice" : "开始 / 停止语音",
-            action: #selector(toggleVoice),
+        sysSub.addItem(NSMenuItem.separator())
+        sysSub.addItem(NSMenuItem(
+            title: isEnglish ? "Restart Local Service" : "重启本地服务",
+            action: #selector(restartLocalService),
             keyEquivalent: ""
         ))
+        if supervisor.state == .stopped {
+            sysSub.addItem(NSMenuItem(
+                title: isEnglish ? "Start Local Service" : "启动本地服务",
+                action: #selector(startLocalService),
+                keyEquivalent: ""
+            ))
+        } else {
+            sysSub.addItem(NSMenuItem(
+                title: isEnglish ? "Stop Local Service" : "停止本地服务",
+                action: #selector(stopLocalService),
+                keyEquivalent: ""
+            ))
+        }
 
-        let macroRecordItem = NSMenuItem(
-            title: isRecordingMacro
-                ? (isEnglish ? "🔴 Stop & Save Macro" : "🔴 停止并保存宏")
-                : (isEnglish ? "Start Recording Macro" : "开始录制宏"),
-            action: #selector(toggleMacroRecording),
-            keyEquivalent: ""
-        )
-        macroRecordItem.isEnabled = !isRecorderBusy
-        menu.addItem(macroRecordItem)
-        menu.addItem(NSMenuItem(
+        sysSub.addItem(NSMenuItem.separator())
+        sysSub.addItem(NSMenuItem(
             title: isEnglish ? "Clear Annotations (Esc)" : "清除屏幕标注 (Esc)",
             action: #selector(clearAnnotations),
             keyEquivalent: ""
         ))
-        menu.addItem(NSMenuItem(
+        sysSub.addItem(NSMenuItem(
             title: isEnglish ? "Emergency Stop (Esc × 2)" : "紧急停止 (连按两次 Esc)",
             action: #selector(emergencyStop),
             keyEquivalent: ""
         ))
-        menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(
+
+        sysSub.addItem(NSMenuItem.separator())
+        sysSub.addItem(NSMenuItem(
             title: isEnglish ? "Onboarding Guide…" : "新手引导…",
             action: #selector(openOnboardingAction),
             keyEquivalent: ""
         ))
-        let updateTitle = isCheckingUpdates
-            ? (isEnglish ? "Checking for Updates…" : "正在检查更新…")
-            : (isEnglish ? "Check for Updates…" : "检查更新…")
+        let updateTitle: String
+        if updater.isDownloadingUpdate {
+            updateTitle = isEnglish ? "Downloading Update…" : "正在下载更新…"
+        } else if updater.isCheckingUpdates {
+            updateTitle = isEnglish ? "Checking for Updates…" : "正在检查更新…"
+        } else {
+            updateTitle = isEnglish ? "Check for Updates…" : "检查更新…"
+        }
         let updateItem = NSMenuItem(
             title: updateTitle,
             action: #selector(checkForUpdatesAction),
             keyEquivalent: ""
         )
-        updateItem.isEnabled = !isCheckingUpdates
-        menu.addItem(updateItem)
+        updateItem.isEnabled = !updater.isBusy
+        sysSub.addItem(updateItem)
+
+        sysRoot.submenu = sysSub
+        menu.addItem(sysRoot)
+
         menu.addItem(NSMenuItem.separator())
+
+        // 第四区：退出（1 行）
         menu.addItem(NSMenuItem(
             title: isEnglish ? "Quit OpenDive" : "退出 OpenDive",
             action: #selector(quitApp),
@@ -5926,31 +7704,77 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         return sup == "—" ? "" : sup
     }
 
-    private func shortModelName(_ spec: String) -> String {
-        let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        var stripped = trimmed
-        for prefix in ["magpie:", "openai:"] {
-            if stripped.hasPrefix(prefix) {
-                stripped = String(stripped.dropFirst(prefix.count))
-                break
+    private func cleanDisplayModelName(_ raw: String) -> String {
+        var stripped = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !stripped.isEmpty else { return "" }
+
+        let prefixes = [
+            "magpie:",
+            "custom:",
+            "openai:",
+            "anthropic:",
+            "gemini:",
+            "deepseek:",
+            "codex/",
+            "deepseek/",
+            "auto/",
+            "openai/",
+            "anthropic/",
+            "google/",
+            "gemini/"
+        ]
+        var changed = true
+        while changed {
+            changed = false
+            for prefix in prefixes {
+                if stripped.lowercased().hasPrefix(prefix) {
+                    stripped = String(stripped.dropFirst(prefix.count))
+                    changed = true
+                }
             }
         }
-        if stripped.count > 34, let slashIdx = stripped.lastIndex(of: "/") {
+        if let slashIdx = stripped.lastIndex(of: "/") {
             let tail = String(stripped[stripped.index(after: slashIdx)...])
-            if !tail.isEmpty {
-                return tail
-            }
+            if !tail.isEmpty { stripped = tail }
         }
-        return stripped
+
+        let lower = stripped.lowercased()
+        if lower.hasPrefix("gpt-6.1-sol") { return "GPT-6.1-Sol" }
+        if lower.hasPrefix("gpt-6.1-terra") { return "GPT-6.1-Terra" }
+        if lower.hasPrefix("gpt-4o-realtime") || lower == "gpt-realtime" { return "GPT-Realtime" }
+        if lower == "gpt-4o" { return "GPT-4o" }
+        if lower.hasPrefix("deepseek-v4.1-flash") { return "DeepSeek-V4.1-Flash" }
+        if lower.hasPrefix("qwen3.8-omni") { return "Qwen3.8-Omni" }
+        if lower.hasPrefix("qwen-omni") { return "Qwen-Omni" }
+        if lower == "gemini-2.5-flash" { return "Gemini-2.5-Flash" }
+        if lower.hasPrefix("gemini-2.5-flash-live") { return "Gemini-Live" }
+        if lower.hasPrefix("claude-sonnet-4") { return "Claude-Sonnet-4" }
+
+        if stripped.lowercased().hasSuffix("-standard") {
+            stripped = String(stripped.dropLast("-standard".count))
+        }
+        var formatted = stripped
+            .replacingOccurrences(of: "gpt-", with: "GPT-", options: .caseInsensitive)
+            .replacingOccurrences(of: "deepseek-", with: "DeepSeek-", options: .caseInsensitive)
+            .replacingOccurrences(of: "claude-", with: "Claude-", options: .caseInsensitive)
+            .replacingOccurrences(of: "gemini-", with: "Gemini-", options: .caseInsensitive)
+            .replacingOccurrences(of: "qwen", with: "Qwen", options: .caseInsensitive)
+        if formatted.count > 28 {
+            formatted = String(formatted.prefix(27)) + "…"
+        }
+        return formatted
+    }
+
+    private func shortModelName(_ spec: String) -> String {
+        return cleanDisplayModelName(spec)
     }
 
     private func modelRootMenuTitle(activeSpec: String) -> String {
-        let short = shortModelName(activeSpec)
+        let short = cleanDisplayModelName(activeSpec)
         if short.isEmpty {
-            return isEnglish ? "Model" : "切换模型"
+            return isEnglish ? "Switch Model" : "切换模型"
         }
-        return isEnglish ? "Model · \(short)" : "切换模型 · \(short)"
+        return isEnglish ? "Switch Model · \(short)" : "切换模型 · \(short)"
     }
 
     private func localizedSourceName(_ source: ProviderSourceItem) -> String {
@@ -6019,7 +7843,9 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         submenu.removeAllItems()
 
         let activeSpec = currentActiveModelSpec()
-        let activeDisplay = activeSpec.isEmpty ? (isEnglish ? "Not selected" : "未选择") : activeSpec
+        let activeDisplay = activeSpec.isEmpty
+            ? (isEnglish ? "Not selected" : "未选择")
+            : cleanDisplayModelName(activeSpec)
         let currentItem = NSMenuItem(
             title: isEnglish ? "Active: \(activeDisplay)" : "当前: \(activeDisplay)",
             action: nil,
@@ -6357,6 +8183,23 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         liveStepPillPanel.onStop = { [weak self] in
             self?.emergencyStop()
         }
+        liveStepPillPanel.onBargeIn = { [weak self] in
+            self?.bargeInLiveCompanion()
+        }
+        liveStepPillPanel.onLiveStop = { [weak self] in
+            self?.stopLiveCompanion(sendStopRequest: true)
+        }
+
+        liveCompanionIslandPanel = LiveCompanionIslandPanel()
+        liveCompanionIslandPanel.onToggleMic = { [weak self] in
+            self?.toggleLiveMicAction()
+        }
+        liveCompanionIslandPanel.onBargeIn = { [weak self] in
+            self?.bargeInLiveCompanion()
+        }
+        liveCompanionIslandPanel.onStop = { [weak self] in
+            self?.stopLiveCompanion(sendStopRequest: true)
+        }
 
         askResultPanel = AskResultPanel()
         askResultPanel.onDismiss = { [weak self] in
@@ -6424,6 +8267,9 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         var h = basePillHeight
         if shouldShowStatusRow() {
             h += statusRowHeight
+        }
+        if isLiveCompanionActive {
+            h += liveRowHeight
         }
         if hasPermWarning {
             h += permRowHeight
@@ -6610,6 +8456,52 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         statusLabel.lineBreakMode = .byTruncatingTail
         glassView.addSubview(statusLabel)
 
+        // Live 实时陪伴一体化控制条（仅用户手动开启 Live 后于分割线下方轻盈展示，零嵌套盒与零 emoji）
+        liveBanner = NSView(frame: .zero)
+        liveBanner.isHidden = true
+
+        liveOrbView = LiveGradientOrbView(frame: .zero)
+        liveBanner.addSubview(liveOrbView)
+
+        liveStatusLabel = NSTextField(labelWithString: "")
+        liveStatusLabel.textColor = NSColor(white: 1.0, alpha: 0.90)
+        liveStatusLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        liveStatusLabel.lineBreakMode = .byTruncatingTail
+        liveStatusLabel.maximumNumberOfLines = 1
+        liveBanner.addSubview(liveStatusLabel)
+
+        liveBargeInButton = GlassIconButton(frame: .zero)
+        liveBargeInButton.cornerRadiusValue = 13
+        liveBargeInButton.borderWidthValue = 0.75
+        liveBargeInButton.restBackgroundColor = NSColor(white: 1.0, alpha: 0.08)
+        liveBargeInButton.hoverBackgroundColor = NSColor(srgbRed: 0.96, green: 0.62, blue: 0.04, alpha: 0.24)
+        liveBargeInButton.restBorderColor = NSColor(white: 1.0, alpha: 0.14)
+        liveBargeInButton.hoverBorderColor = NSColor(srgbRed: 0.98, green: 0.72, blue: 0.22, alpha: 0.45)
+        liveBargeInButton.setSymbol("hand.raised.fill", pointSize: 11, weight: .medium, tint: NSColor(white: 1.0, alpha: 0.84))
+        liveBargeInButton.target = self
+        liveBargeInButton.action = #selector(bargeInLiveAction)
+        liveBanner.addSubview(liveBargeInButton)
+
+        liveMicButton = GlassIconButton(frame: .zero)
+        liveMicButton.cornerRadiusValue = 13
+        liveMicButton.borderWidthValue = 0.75
+        liveMicButton.target = self
+        liveMicButton.action = #selector(toggleLiveMicAction)
+        liveBanner.addSubview(liveMicButton)
+
+        liveStopButton = GlassIconButton(frame: .zero)
+        liveStopButton.cornerRadiusValue = 13
+        liveStopButton.borderWidthValue = 0.75
+        liveStopButton.restBackgroundColor = NSColor(srgbRed: 0.94, green: 0.30, blue: 0.38, alpha: 0.14)
+        liveStopButton.hoverBackgroundColor = NSColor(srgbRed: 0.94, green: 0.30, blue: 0.38, alpha: 0.30)
+        liveStopButton.restBorderColor = NSColor(srgbRed: 0.96, green: 0.45, blue: 0.52, alpha: 0.28)
+        liveStopButton.hoverBorderColor = NSColor(srgbRed: 0.98, green: 0.52, blue: 0.58, alpha: 0.52)
+        liveStopButton.setSymbol("xmark", pointSize: 10.5, weight: .semibold, tint: NSColor(srgbRed: 0.99, green: 0.68, blue: 0.72, alpha: 0.95))
+        liveStopButton.target = self
+        liveStopButton.action = #selector(stopLiveFromBannerAction)
+        liveBanner.addSubview(liveStopButton)
+        glassView.addSubview(liveBanner)
+
         // 关键隐私权限缺失引导条（仅缺少屏幕录制或辅助功能权限时展开）
         permBanner = NSView(frame: .zero)
         permBanner.isHidden = true
@@ -6660,8 +8552,69 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
 
         composerPanel.contentView = rootCanvas
         rebuildMenus()
+        refreshThemeAppearance()
         refreshLocalizedUI()
         layoutComposer(animated: false)
+    }
+
+    private func refreshThemeAppearance() {
+        let p = themePalette
+        composerPanel?.appearance = p.appearance
+        shadowWrapper?.layer?.shadowOpacity = p.isDark ? 0.28 : 0.14
+        glassView?.appearance = p.appearance
+        glassView?.material = p.glassMaterial
+        tintOverlay?.layer?.backgroundColor = p.composerTintCG
+        tintOverlay?.layer?.borderColor = p.glassBorderCG
+        ghostLabel?.textColor = p.placeholderText
+        tabHintBadge?.textColor = p.secondaryText
+        tabHintBadge?.layer?.backgroundColor = p.subtleBG.cgColor
+        tabHintBadge?.layer?.borderColor = p.subtleBorder.cgColor
+        inputField?.textColor = p.primaryText
+        clearButton?.restBackgroundColor = .clear
+        clearButton?.hoverBackgroundColor = p.subtleHoverBG
+        clearButton?.setSymbol("eraser.line.dashed", pointSize: 13.5, weight: .medium, tint: p.secondaryText)
+        clearButton?.updateAppearance()
+        dividerLine?.layer?.backgroundColor = p.dividerCG
+        statusLabel?.textColor = p.secondaryText
+        liveStatusLabel?.textColor = p.primaryText
+
+        liveBargeInButton?.restBackgroundColor = p.subtleBG
+        liveBargeInButton?.hoverBackgroundColor = NSColor(srgbRed: 0.96, green: 0.62, blue: 0.04, alpha: p.isDark ? 0.24 : 0.16)
+        liveBargeInButton?.restBorderColor = p.subtleBorder
+        liveBargeInButton?.hoverBorderColor = p.warnText.withAlphaComponent(0.50)
+        liveBargeInButton?.setSymbol("hand.raised.fill", pointSize: 11, weight: .medium, tint: p.warnText)
+        liveBargeInButton?.updateAppearance()
+
+        liveStopButton?.restBackgroundColor = NSColor(srgbRed: 0.94, green: 0.30, blue: 0.38, alpha: p.isDark ? 0.14 : 0.10)
+        liveStopButton?.hoverBackgroundColor = NSColor(srgbRed: 0.94, green: 0.30, blue: 0.38, alpha: p.isDark ? 0.30 : 0.20)
+        liveStopButton?.restBorderColor = p.dangerText.withAlphaComponent(0.28)
+        liveStopButton?.hoverBorderColor = p.dangerText.withAlphaComponent(0.52)
+        liveStopButton?.setSymbol("xmark", pointSize: 10.5, weight: .semibold, tint: p.dangerText)
+        liveStopButton?.updateAppearance()
+
+        permBanner?.layer?.backgroundColor = NSColor(srgbRed: 0.96, green: 0.62, blue: 0.04, alpha: p.isDark ? 0.16 : 0.12).cgColor
+        permBanner?.layer?.borderColor = p.warnText.withAlphaComponent(0.38).cgColor
+        permLabel?.textColor = p.warnText
+        confirmLabel?.textColor = p.warnText
+
+        confirmRingPanel?.applyTheme(p)
+        liveStepPillPanel?.applyTheme(p)
+        liveCompanionIslandPanel?.applyTheme(p)
+        askResultPanel?.applyTheme(p)
+        onboardingPanel?.applyTheme(p)
+
+        let placeholderText = currentComposerPlaceholder()
+        inputField?.placeholderAttributedString = NSAttributedString(
+            string: placeholderText,
+            attributes: [
+                .foregroundColor: p.placeholderText,
+                .font: NSFont.systemFont(ofSize: 15, weight: .regular)
+            ]
+        )
+        refreshVoiceButton()
+        refreshActionButton()
+        refreshLiveBannerAppearance()
+        refreshLiveCompanionIsland()
     }
 
     private func currentComposerPlaceholder() -> String {
@@ -6674,15 +8627,17 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     }
 
     private func refreshLocalizedUI() {
+        let p = themePalette
         let placeholderText = currentComposerPlaceholder()
         inputField?.placeholderAttributedString = NSAttributedString(
             string: placeholderText,
             attributes: [
-                .foregroundColor: NSColor(white: 1.0, alpha: 0.45),
+                .foregroundColor: p.placeholderText,
                 .font: NSFont.systemFont(ofSize: 15, weight: .regular)
             ]
         )
         clearButton?.toolTip = isEnglish ? "Clear annotations (Esc)" : "清除屏幕标注 (Esc)"
+        refreshLiveBannerAppearance()
         confirmAllowButton?.title = isEnglish ? "Allow Once" : "允许一次"
         confirmCancelButton?.title = isEnglish ? "Cancel" : "取消"
         if hasConfirm, let reason = lastConfirmReason {
@@ -6791,7 +8746,35 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                 self.permBanner.isHidden = true
             }
 
-            self.dividerLine.isHidden = !(showStatus || showPerm || self.hasConfirmBanner)
+            if self.isLiveCompanionActive {
+                self.liveBanner.isHidden = false
+                self.liveBanner.frame = NSRect(x: 16, y: nextBottomY + 2, width: self.pillWidth - 32, height: self.liveRowHeight - 4)
+                let lw = self.liveBanner.bounds.width
+                let bh = self.liveBanner.bounds.height
+                let orbSize: CGFloat = 14
+                self.liveOrbView.frame = NSRect(x: 2, y: round((bh - orbSize) * 0.5), width: orbSize, height: orbSize)
+                let btnH: CGFloat = 26
+                let btnY = round((bh - btnH) * 0.5)
+                let stopW: CGFloat = 26
+                let bargeW: CGFloat = 26
+                let micW: CGFloat = self.isListening
+                    ? (self.isEnglish ? 64 : 68)
+                    : (self.isEnglish ? 56 : 56)
+                self.liveStopButton.frame = NSRect(x: lw - stopW, y: btnY, width: stopW, height: btnH)
+                self.liveBargeInButton.frame = NSRect(x: lw - stopW - 6 - bargeW, y: btnY, width: bargeW, height: btnH)
+                self.liveMicButton.frame = NSRect(x: lw - stopW - 6 - bargeW - 6 - micW, y: btnY, width: micW, height: btnH)
+                self.liveStatusLabel.frame = NSRect(
+                    x: 24,
+                    y: round((bh - 17) * 0.5),
+                    width: max(90, self.liveMicButton.frame.minX - 32),
+                    height: 17
+                )
+                nextBottomY += self.liveRowHeight
+            } else {
+                self.liveBanner.isHidden = true
+            }
+
+            self.dividerLine.isHidden = !(showStatus || showPerm || self.hasConfirmBanner || self.isLiveCompanionActive)
             if !self.dividerLine.isHidden {
                 self.dividerLine.frame = NSRect(x: 16, y: topRowY, width: self.pillWidth - 32, height: 1)
             }
@@ -6834,6 +8817,11 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
             orbView.toolTip = isEnglish
                 ? "OpenDive is working\(providerHint) (press Esc × 2 to stop)"
                 : "OpenDive 正在执行任务\(providerHint)（连按两次 Esc 可急停）"
+        } else if isLiveCompanionActive {
+            orbView.state = .live
+            orbView.toolTip = isEnglish
+                ? "Live Companion Active\(providerHint) · Interrupt anytime"
+                : "Live 陪伴中\(providerHint) · 可随时打断"
         } else {
             orbView.state = .idle
             orbView.toolTip = isEnglish
@@ -6885,13 +8873,14 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                 ? "Listening · click to stop and send"
                 : "正在聆听 · 点击停止并发送语音"
         } else {
+            let p = themePalette
             voiceButton.restBackgroundColor = .clear
-            voiceButton.hoverBackgroundColor = NSColor(white: 1.0, alpha: 0.13)
+            voiceButton.hoverBackgroundColor = p.subtleHoverBG
             voiceButton.setSymbol(
                 continuousVoice ? "mic.badge.plus" : "mic.fill",
                 pointSize: 13.5,
                 weight: .medium,
-                tint: continuousVoice ? NSColor(srgbRed: 0.43, green: 0.96, blue: 0.75, alpha: 0.90) : NSColor(white: 1.0, alpha: 0.76)
+                tint: continuousVoice ? p.successText : p.secondaryText
             )
             voiceButton.toolTip = continuousVoice
                 ? (isEnglish ? "Continuous Voice (click to start, right-click to toggle)" : "持续语音模式（点击开始持续监听，右键菜单可切换）")
@@ -6901,6 +8890,7 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     }
 
     private func refreshActionButton() {
+        let p = themePalette
         let rawText = inputField.stringValue
         let hasText = !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let willAsk = isAskMode || extractAskQuestion(from: rawText) != nil
@@ -6912,27 +8902,25 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                 ? "Stop current task (or Esc × 2)"
                 : "停止当前任务 (或连按两次 Esc)"
         } else if hasText {
-            actionButton.restBackgroundColor = willAsk
-                ? NSColor(srgbRed: 0.35, green: 0.84, blue: 1.0, alpha: 0.95)
-                : NSColor(srgbRed: 0.22, green: 0.74, blue: 0.97, alpha: 0.95)
-            actionButton.hoverBackgroundColor = NSColor(srgbRed: 0.35, green: 0.80, blue: 0.99, alpha: 1.0)
+            actionButton.restBackgroundColor = p.accentStrongBG
+            actionButton.hoverBackgroundColor = p.accentColor
             actionButton.setSymbol(
                 willAsk ? "questionmark" : "arrow.up",
                 pointSize: 13.5,
                 weight: .bold,
-                tint: NSColor(srgbRed: 0.04, green: 0.07, blue: 0.12, alpha: 1.0)
+                tint: p.accentButtonLabel
             )
             actionButton.toolTip = willAsk
                 ? (isEnglish ? "Ask screen (Enter)" : "只读问屏 (Enter)")
                 : (isEnglish ? "Send instruction (Enter)" : "发送指令 (Enter)")
         } else {
-            actionButton.restBackgroundColor = NSColor(white: 1.0, alpha: 0.12)
-            actionButton.hoverBackgroundColor = NSColor(white: 1.0, alpha: 0.20)
+            actionButton.restBackgroundColor = p.subtleBG
+            actionButton.hoverBackgroundColor = p.subtleHoverBG
             actionButton.setSymbol(
                 willAsk ? "questionmark" : "arrow.up",
                 pointSize: 13.5,
                 weight: .semibold,
-                tint: NSColor(white: 1.0, alpha: 0.45)
+                tint: p.mutedText
             )
             actionButton.toolTip = willAsk
                 ? (isEnglish ? "Type a question about screen and press Enter" : "输入问题并按 Enter 只读问屏")
@@ -7063,11 +9051,18 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
 
     private func setupVoiceCallbacks() {
         voice.onPcmChunk = { [weak self] b64 in
-            self?.sendJSON(["type": "input.audio.append", "data": ["audio": b64]])
+            self?.sendJSON([
+                "type": "input.audio.append",
+                "data": [
+                    "audio": b64,
+                    "sampleRateHz": 24000
+                ]
+            ])
         }
         voice.onLocalTranscript = { [weak self] text, isFinal in
             DispatchQueue.main.async {
                 guard let self = self else { return }
+                guard !self.isLiveCompanionActive else { return }
                 guard !self.voice.continuousMode else {
                     self.setInputFieldProgrammatically(text)
                     self.refreshActionButton()
@@ -7102,6 +9097,8 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         voice.onUtteranceCommit = { [weak self] utterance in
             DispatchQueue.main.async {
                 guard let self = self else { return }
+                // 实时陪伴模式下音频已直推 Live 通道，禁止本地 ASR 抢发 input.text.append
+                guard !self.isLiveCompanionActive else { return }
                 self.recordPromptToHistory(utterance)
                 self.inputField.stringValue = ""
                 self.clearGhostSuggestion()
@@ -7162,6 +9159,22 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         voice.stopPlayback()
         let now = Date()
         if isConnected {
+            if let last = lastEscapeAt, now.timeIntervalSince(last) <= 1.0 {
+                lastEscapeAt = nil
+                if isLiveCompanionActive {
+                    stopLiveCompanion(sendStopRequest: true)
+                } else {
+                    if isListening || voice.isActivelyCapturing {
+                        _ = voice.stop()
+                        isListening = false
+                        userActivatedVoiceInSession = false
+                        refreshStatusBarIcon()
+                        refreshVoiceButton()
+                    }
+                }
+            } else {
+                lastEscapeAt = now
+            }
             if hasConfirm {
                 dismissAllConfirmUI(animated: true)
                 layoutComposer(animated: true)
@@ -7344,6 +9357,17 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
             currentLanguage = lang
             AppLanguage.current = (lang == "en-US") ? .enUS : .zhCN
             voice.language = lang
+        }
+        let prevTheme = currentTheme
+        if let themeRaw = settingsObj["theme"] as? String, let parsed = AppTheme(rawValue: themeRaw) {
+            currentTheme = parsed
+            AppTheme.current = parsed
+        } else {
+            currentTheme = .light
+            AppTheme.current = .light
+        }
+        if currentTheme != prevTheme {
+            refreshThemeAppearance()
         }
         if let cont = settingsObj["continuousVoice"] as? Bool {
             if announceProviderChange {
@@ -7564,11 +9588,87 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         }
 
         if type == "computer.input.nack" {
+            let scope = (payload["scope"] as? String) ?? ""
             DispatchQueue.main.async {
                 self.agentCursorPanel?.hide(animated: true)
                 if self.hasConfirm {
                     self.dismissAllConfirmUI(animated: true)
                     self.layoutComposer(animated: true)
+                }
+                if (scope == "escape" || scope == "stop_button" || scope == "reset") && self.isLiveCompanionActive {
+                    self.stopLiveCompanion(sendStopRequest: true)
+                }
+            }
+            return
+        }
+
+        if type == "live.stopped" || type == "live.state" {
+            let activeFlag = (type == "live.stopped") ? false : (payload["active"] as? Bool)
+            let eventType = (payload["eventType"] as? String) ?? ""
+            let modelStr = ((payload["model"] as? String) ?? (payload["provider"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.main.async {
+                if !modelStr.isEmpty {
+                    self.liveActiveModelLabel = self.cleanDisplayModelName(modelStr)
+                }
+                if eventType == "barge_in" || type == "live.stopped" {
+                    self.voice.stopPlayback()
+                }
+                if activeFlag == false {
+                    self.liveActiveModelLabel = ""
+                    self.liveIslandPreviewText = ""
+                    self.liveIslandSpeaking = false
+                    if self.isLiveCompanionActive {
+                        self.stopLiveCompanion(sendStopRequest: false)
+                    } else {
+                        self.refreshLiveCompanionIsland()
+                        self.rebuildMenus()
+                    }
+                } else if activeFlag == true {
+                    if !self.isLiveCompanionActive {
+                        self.isLiveCompanionActive = true
+                        self.isLiveTransitioning = false
+                        self.startLivePulseTimer()
+                        self.refreshStatusBarIcon()
+                        self.refreshOrbState()
+                        self.layoutComposer(animated: true)
+                    }
+                    self.refreshLiveBannerAppearance()
+                    self.refreshLiveCompanionIsland()
+                    self.rebuildMenus()
+                }
+            }
+            return
+        }
+
+        if type == "output.audio.delta" {
+            if let b64 = payload["audio"] as? String {
+                let rate = (payload["sampleRateHz"] as? NSNumber)?.intValue ?? 24000
+                voice.playPcm16Base64(b64, sampleRateHz: rate)
+                if payload["live"] as? Bool == true {
+                    DispatchQueue.main.async {
+                        self.liveIslandSpeaking = true
+                        self.refreshLiveCompanionIsland()
+                    }
+                }
+            }
+            return
+        }
+
+        if type == "live.assistant_text" || type == "live.transcript" {
+            let text = ((payload["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+                DispatchQueue.main.async {
+                    if self.isLiveCompanionActive {
+                        if type == "live.assistant_text" {
+                            self.liveIslandPreviewText = text
+                            self.liveIslandSpeaking = (payload["final"] as? Bool == false)
+                        }
+                        self.refreshLiveBannerAppearance()
+                        self.refreshLiveCompanionIsland()
+                    } else {
+                        self.setTransientFeedback(text, autoCollapseAfter: 5.0)
+                    }
                 }
             }
             return
@@ -7586,8 +9686,16 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
 
         if type == "recorder.state" || type == "recorder.status" {
             if let recording = (payload["recording"] as? Bool) ?? (payload["active"] as? Bool) {
+                let stepCount = (payload["stepCount"] as? NSNumber)?.intValue
+                    ?? (payload["stepsCount"] as? NSNumber)?.intValue
+                    ?? (payload["commandsCount"] as? NSNumber)?.intValue
                 DispatchQueue.main.async {
                     self.isRecordingMacro = recording
+                    if let sc = stepCount {
+                        self.recordedMacroStepCount = max(0, sc)
+                    } else if !recording {
+                        self.recordedMacroStepCount = 0
+                    }
                     if recording {
                         if self.macroEventMonitor == nil {
                             self.startMacroEventMonitor()
@@ -7621,13 +9729,6 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                 } else if let msg = payload["message"] as? String, !msg.isEmpty {
                     self.setTransientFeedback(msg, autoCollapseAfter: 4.0)
                 }
-            }
-            return
-        }
-
-        if type == "output.audio.delta" {
-            if let b64 = payload["audio"] as? String {
-                voice.playPcm16Base64(b64)
             }
             return
         }
@@ -8704,12 +10805,18 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         refreshVoiceButton()
         refreshOrbState()
         sendJSON(["type": "input.audio.stop", "data": [:]])
+        if isLiveCompanionActive {
+            refreshLocalizedUI()
+            layoutComposer(animated: false)
+            refreshLiveCompanionIsland()
+            postLiveMicState(enabled: false)
+        }
         let current = inputField.stringValue
         voiceAnchorText = current
         voiceConsumedTranscriptLen = 0
         lastVoiceTranscript = ""
         setTransientFeedback(nil)
-        if !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if !isLiveCompanionActive && !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             triggerAutoVoiceRefine(
                 snapshotText: current,
                 snapshotRevision: composerEditRevision,
@@ -8734,8 +10841,19 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         refreshVoiceButton()
         refreshOrbState()
         voice.stopPlayback()
-        sendJSON(["type": "input.audio.start", "data": ["language": currentLanguage == "en-US" ? "en" : "zh"]])
-        voice.start(enableLocalAsr: true)
+        sendJSON(["type": "input.audio.start", "data": [
+            "language": currentLanguage == "en-US" ? "en" : "zh",
+            "sampleRateHz": 24000
+        ]])
+        if isLiveCompanionActive {
+            refreshLocalizedUI()
+            layoutComposer(animated: false)
+            refreshLiveCompanionIsland()
+            postLiveMicState(enabled: true)
+            voice.start(enableLocalAsr: false)
+        } else {
+            voice.start(enableLocalAsr: true)
+        }
     }
 
     // MARK: - 菜单与按钮 Actions
@@ -8787,6 +10905,36 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
             msg = isEnglish ? "Approval Policy: Auto-approve safe actions" : "批准策略已切换：帮我批准（仅风险操作确认）"
         }
         setTransientFeedback(msg, autoCollapseAfter: 3.0)
+    }
+
+    @objc private func selectLightTheme() {
+        updateThemeFromApp(.light)
+    }
+
+    @objc private func selectDarkTheme() {
+        updateThemeFromApp(.dark)
+    }
+
+    @objc private func selectSystemTheme() {
+        updateThemeFromApp(.system)
+    }
+
+    private func updateThemeFromApp(_ next: AppTheme) {
+        currentTheme = next
+        AppTheme.current = next
+        refreshThemeAppearance()
+        rebuildMenus()
+        sendJSON(["type": "settings.update", "data": ["theme": next.rawValue]])
+        let msg: String
+        switch next {
+        case .light:
+            msg = isEnglish ? "Theme: Light (Apple Porcelain)" : "外观主题已切换：浅色（Apple 瓷白）"
+        case .dark:
+            msg = isEnglish ? "Theme: Dark (Obsidian)" : "外观主题已切换：深色（黑曜石）"
+        case .system:
+            msg = isEnglish ? "Theme: Follow System" : "外观主题已切换：跟随系统"
+        }
+        setTransientFeedback(msg, autoCollapseAfter: 2.5)
     }
 
     @objc private func selectZhLanguage() {
@@ -8905,6 +11053,9 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         if let btnWin = statusItem?.button?.window, btnWin.isVisible, btnWin.frame.contains(appKitPt) {
             return true
         }
+        if let island = liveCompanionIslandPanel, island.isVisible, island.frame.contains(appKitPt) {
+            return true
+        }
         for win in NSApp.windows {
             if win === overlayWindow || win === confirmRingPanel || win === agentCursorPanel {
                 continue
@@ -8936,6 +11087,11 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     private func postRecorderEvent(_ payload: [String: Any]) {
         let endpoint = supervisor.baseURL.appendingPathComponent("api/recorder/event")
         guard let bodyData = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.isRecordingMacro else { return }
+            self.recordedMacroStepCount += 1
+            self.rebuildMenus()
+        }
         macroEventSerialQueue.async { [weak self] in
             guard self != nil else { return }
             var req = URLRequest(url: endpoint)
@@ -9429,9 +11585,314 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     }
 
     @objc private func openWebConsole() {
-        if let url = URL(string: "http://127.0.0.1:\(supervisor.port)/?lang=\(currentLanguage)") {
+        openWebConsoleURL(fragment: nil)
+    }
+
+    @objc private func openWebConsoleMemory() {
+        openWebConsoleURL(fragment: "memory")
+    }
+
+    @objc private func openWebConsolePacks() {
+        openWebConsoleURL(fragment: "packs")
+    }
+
+    @objc private func openWebConsoleMacros() {
+        openWebConsoleURL(fragment: "macros")
+    }
+
+    @objc private func openWebConsoleHistory() {
+        openWebConsoleURL(fragment: "history")
+    }
+
+    @objc private func openWebConsoleBenchmark() {
+        openWebConsoleURL(fragment: "benchmark")
+    }
+
+    private func openWebConsoleURL(fragment: String?) {
+        var raw = "http://127.0.0.1:\(supervisor.port)/?lang=\(currentLanguage)"
+        if let fragment = fragment, !fragment.isEmpty {
+            raw += "#\(fragment)"
+        }
+        if let url = URL(string: raw) {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    @objc private func toggleLiveCompanionAction() {
+        guard !isLiveTransitioning else { return }
+        if isLiveCompanionActive {
+            stopLiveCompanion(sendStopRequest: true)
+        } else {
+            startLiveCompanion()
+        }
+    }
+
+    @objc private func bargeInLiveAction() {
+        bargeInLiveCompanion()
+    }
+
+    @objc private func toggleLiveMicAction() {
+        guard isLiveCompanionActive else { return }
+        toggleVoice()
+    }
+
+    private func postLiveMicState(enabled: Bool) {
+        guard case .running = supervisor.state else { return }
+        let endpoint = supervisor.baseURL.appendingPathComponent("api/live/mic")
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 3.0
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["enabled": enabled])
+        loopbackURLSession.dataTask(with: req) { _, _, _ in }.resume()
+    }
+
+    @objc private func stopLiveFromBannerAction() {
+        stopLiveCompanion(sendStopRequest: true)
+    }
+
+    private static func mapCatalogSpecToLiveProvider(_ spec: String) -> String? {
+        let lower = spec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower == "gemini-live" || lower == "qwen-omni-realtime" || lower == "openai-realtime" {
+            return lower
+        }
+        if lower.hasPrefix("gemini:") || lower.hasPrefix("google:") || lower.contains("gemini") {
+            return "gemini-live"
+        }
+        if lower.hasPrefix("qwen:") || lower.hasPrefix("dashscope:") || lower.contains("qwen") {
+            return "qwen-omni-realtime"
+        }
+        if lower.hasPrefix("openai:") || lower.contains("gpt-realtime") || lower.contains("openai") {
+            return "openai-realtime"
+        }
+        return nil
+    }
+
+    private func resolvedReadyLiveProviderSpec() -> String? {
+        if let mappedActive = Self.mapCatalogSpecToLiveProvider(activeProvider) {
+            if let catalog = providerCatalog,
+               let activeItem = catalog.models.first(where: { $0.spec == activeProvider }),
+               activeItem.configured == false {
+                // Active provider has no configured key yet; fall through to check other configured live providers
+            } else {
+                return mappedActive
+            }
+        }
+        if let catalog = providerCatalog {
+            for item in catalog.models where (item.configured ?? false) {
+                if let mapped = Self.mapCatalogSpecToLiveProvider(item.spec) {
+                    return mapped
+                }
+            }
+        }
+        return nil
+    }
+
+    private func startLivePulseTimer() {
+        livePulseTimer?.invalidate()
+        livePulsePhase = 0
+        livePulseTimer = Timer.scheduledTimer(withTimeInterval: 0.14, repeats: true) { [weak self] _ in
+            guard let self = self, self.isLiveCompanionActive else { return }
+            self.livePulsePhase = (self.livePulsePhase + 1) % 12
+            self.refreshStatusBarIcon()
+            self.refreshLiveBannerAppearance()
+            self.liveCompanionIslandPanel?.refreshAppearance(pulsePhase: self.livePulsePhase)
+        }
+    }
+
+    private func stopLivePulseTimer() {
+        livePulseTimer?.invalidate()
+        livePulseTimer = nil
+        livePulsePhase = 0
+    }
+
+    private func showLiveConfigAlert(title: String, message: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: isEnglish ? "Open Web Settings" : "前往 Web 设置")
+        alert.addButton(withTitle: isEnglish ? "OK" : "知道了")
+        if alert.runModal() == .alertFirstButtonReturn {
+            openWebConsoleURL(fragment: nil)
+        }
+    }
+
+    private func startLiveCompanion() {
+        guard !isLiveTransitioning else { return }
+        guard case .running = supervisor.state else {
+            showLiveConfigAlert(
+                title: isEnglish ? "Local Service Not Running" : "本地服务未运行",
+                message: isEnglish
+                    ? "Start the local OpenDive service first, then configure your Live Companion model and key in Web Settings."
+                    : "请先启动 OpenDive 本地服务，并在 Web 设置中配置实时陪伴模型与访问密钥。"
+            )
+            return
+        }
+
+        isLiveTransitioning = true
+        rebuildMenus()
+
+        let endpoint = supervisor.baseURL.appendingPathComponent("api/live/start")
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 6.0
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        var payload: [String: Any] = [
+            "language": currentLanguage,
+            "manualStart": true,
+            "micEnabled": isListening
+        ]
+        if let readyProvider = resolvedReadyLiveProviderSpec(), !readyProvider.isEmpty {
+            payload["provider"] = readyProvider
+            payload["liveProvider"] = readyProvider
+        }
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        loopbackURLSession.dataTask(with: req) { [weak self] data, resp, err in
+            guard let self = self else { return }
+            DispatchQueue.main.async {
+                self.isLiveTransitioning = false
+
+                if let err = err {
+                    self.isLiveCompanionActive = false
+                    self.stopLivePulseTimer()
+                    self.refreshStatusBarIcon()
+                    self.refreshOrbState()
+                    self.refreshLiveStepPill()
+                    self.layoutComposer(animated: true)
+                    self.rebuildMenus()
+                    self.showLiveConfigAlert(
+                        title: self.isEnglish ? "Unable to Start Live Companion" : "无法开启 Live 实时陪伴",
+                        message: self.isEnglish
+                            ? "Failed to reach local Live service (\(err.localizedDescription)). Please check your local server and Web Settings."
+                            : "连接本地 Live 服务失败（\(err.localizedDescription)），请检查本地服务状态并前往 Web 设置确认配置。"
+                    )
+                    return
+                }
+
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                let okFlag = json?["ok"] as? Bool
+                let errMsg = ((json?["error"] as? String) ?? (json?["message"] as? String) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+
+                if (200..<300).contains(code) && okFlag != false {
+                    self.isLiveCompanionActive = true
+                    self.liveIslandPreviewText = ""
+                    self.liveIslandSpeaking = false
+                    self.startLivePulseTimer()
+                    self.refreshStatusBarIcon()
+                    self.refreshOrbState()
+                    self.refreshLiveBannerAppearance()
+                    self.layoutComposer(animated: true)
+                    self.refreshLiveCompanionIsland()
+                    self.rebuildMenus()
+                } else {
+                    self.isLiveCompanionActive = false
+                    self.stopLivePulseTimer()
+                    self.refreshStatusBarIcon()
+                    self.refreshOrbState()
+                    self.refreshLiveStepPill()
+                    self.layoutComposer(animated: true)
+                    self.rebuildMenus()
+
+                    let title = self.isEnglish
+                        ? "Live Companion Needs Configuration"
+                        : "请先在 Web 设置配置 Live 实时陪伴"
+                    let defaultDetail = (code == 404 || code == 501)
+                        ? (self.isEnglish
+                            ? "Live Companion endpoint is not enabled or no supported Live model key is configured yet (HTTP \(code))."
+                            : "后端实时陪伴服务暂未就绪，或尚未配置对应的服务商密钥（HTTP \(code)）。")
+                        : (self.isEnglish
+                            ? "Live Companion could not start (HTTP \(code)). Please configure a supported Live Companion model and key in Web Settings."
+                            : "Live 实时陪伴未能启动（HTTP \(code)），请前往 Web 设置配置实时陪伴模型与访问密钥。")
+                    let detail = errMsg.isEmpty ? defaultDetail : "\(defaultDetail)\n\n\(errMsg)"
+                    self.showLiveConfigAlert(title: title, message: detail)
+                }
+            }
+        }.resume()
+    }
+
+    private func bargeInLiveCompanion() {
+        voice.stopPlayback()
+        liveIslandSpeaking = false
+        liveIslandPreviewText = isEnglish ? "Interrupted" : "已打断当前回复"
+        refreshLiveBannerAppearance()
+        refreshLiveCompanionIsland()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            guard let self = self, self.isLiveCompanionActive else { return }
+            if self.liveIslandPreviewText == "Interrupted" || self.liveIslandPreviewText == "已打断当前回复" {
+                self.liveIslandPreviewText = ""
+                self.refreshLiveBannerAppearance()
+                self.refreshLiveCompanionIsland()
+            }
+        }
+        guard case .running = supervisor.state else { return }
+        let endpoint = supervisor.baseURL.appendingPathComponent("api/live/barge-in")
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 3.0
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "language": currentLanguage
+        ])
+        loopbackURLSession.dataTask(with: req) { [weak self] _, resp, _ in
+            guard let self = self else { return }
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 404 || code == 501 {
+                DispatchQueue.main.async {
+                    self.setTransientFeedback(
+                        self.isEnglish ? "Local audio interrupted (backend interrupt endpoint unavailable)" : "已中断本地播报（后端打断接口暂未启用）",
+                        autoCollapseAfter: 2.5
+                    )
+                }
+            }
+        }.resume()
+    }
+
+    private func stopLiveCompanion(sendStopRequest: Bool) {
+        let wasActive = isLiveCompanionActive
+        isLiveCompanionActive = false
+        isLiveTransitioning = false
+        liveIslandPreviewText = ""
+        liveIslandSpeaking = false
+        stopLivePulseTimer()
+
+        voice.stopPlayback()
+        if isListening || voice.isActivelyCapturing {
+            _ = voice.stop()
+            isListening = false
+            userActivatedVoiceInSession = false
+            refreshVoiceButton()
+        }
+
+        refreshStatusBarIcon()
+        refreshOrbState()
+        refreshLiveStepPill()
+        refreshLiveCompanionIsland()
+        layoutComposer(animated: true)
+        rebuildMenus()
+
+        if wasActive {
+            setTransientFeedback(
+                isEnglish ? "Live Companion stopped" : "Live 实时陪伴已停止",
+                autoCollapseAfter: 2.5
+            )
+        }
+
+        guard sendStopRequest else { return }
+        let endpoint = supervisor.baseURL.appendingPathComponent("api/live/stop")
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 3.0
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "language": currentLanguage
+        ])
+        loopbackURLSession.dataTask(with: req) { _, _, _ in }.resume()
     }
 
     @objc private func restartLocalService() {
@@ -9482,6 +11943,9 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     }
 
     @objc private func emergencyStop() {
+        if isLiveCompanionActive {
+            stopLiveCompanion(sendStopRequest: true)
+        }
         userActivatedVoiceInSession = false
         voiceTriggeredInCurrentDraft = false
         if isListening || voice.isActivelyCapturing {
@@ -9553,14 +12017,137 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         return parts.joined(separator: " · ")
     }
 
+    private func currentLiveMood() -> LiveGradientOrbView.Mood {
+        if isWorking || isPaused {
+            return .executing
+        }
+        if liveIslandSpeaking {
+            return .speaking
+        }
+        if isListening {
+            return .listening
+        }
+        return .watching
+    }
+
+    private func refreshLiveBannerAppearance() {
+        let mood = currentLiveMood()
+        liveOrbView?.update(mood: mood, pulsePhase: livePulsePhase)
+
+        let modelPrefix = liveActiveModelLabel.isEmpty
+            ? (isEnglish ? "Live" : "实时陪伴")
+            : liveActiveModelLabel
+        if !liveIslandPreviewText.isEmpty {
+            let clipped = liveIslandPreviewText.count > 38
+                ? String(liveIslandPreviewText.prefix(37)) + "…"
+                : liveIslandPreviewText
+            liveStatusLabel?.stringValue = "\(modelPrefix) · \(clipped)"
+        } else {
+            let stateHint: String
+            switch mood {
+            case .executing:
+                stateHint = isEnglish ? "Executing" : "执行中"
+            case .speaking:
+                stateHint = isEnglish ? "Speaking" : "回复中"
+            case .listening:
+                stateHint = isEnglish ? "Listening" : "聆听中"
+            case .watching:
+                stateHint = isEnglish ? "Watching" : "看屏中"
+            }
+            liveStatusLabel?.stringValue = "\(modelPrefix) · \(stateHint)"
+        }
+
+        if isListening {
+            let p = themePalette
+            liveMicButton?.restBackgroundColor = NSColor(srgbRed: 0.06, green: 0.73, blue: 0.51, alpha: p.isDark ? 0.22 : 0.14)
+            liveMicButton?.hoverBackgroundColor = NSColor(srgbRed: 0.06, green: 0.73, blue: 0.51, alpha: p.isDark ? 0.36 : 0.24)
+            liveMicButton?.restBorderColor = p.successText.withAlphaComponent(0.45)
+            liveMicButton?.hoverBorderColor = p.successText.withAlphaComponent(0.68)
+            liveMicButton?.setSymbolAndTitle(
+                "mic.fill",
+                title: isEnglish ? "Live" : "聆听中",
+                pointSize: 10.5,
+                weight: .semibold,
+                tint: p.successText
+            )
+            liveMicButton?.toolTip = isEnglish ? "Mute microphone" : "点击闭麦"
+        } else {
+            let p = themePalette
+            liveMicButton?.restBackgroundColor = p.subtleBG
+            liveMicButton?.hoverBackgroundColor = p.subtleHoverBG
+            liveMicButton?.restBorderColor = p.subtleBorder
+            liveMicButton?.hoverBorderColor = p.accentColor.withAlphaComponent(0.35)
+            liveMicButton?.setSymbolAndTitle(
+                "mic.slash.fill",
+                title: isEnglish ? "Mic" : "开麦",
+                pointSize: 10.5,
+                weight: .medium,
+                tint: p.secondaryText
+            )
+            liveMicButton?.toolTip = isEnglish ? "Enable microphone in Live mode" : "手动开启麦克风"
+        }
+        liveBargeInButton?.toolTip = isEnglish ? "Interrupt Live reply" : "打断当前回复"
+        liveBargeInButton?.updateAppearance()
+        liveStopButton?.toolTip = isEnglish ? "End Live Companion (Esc × 2)" : "结束实时陪伴 (Esc × 2)"
+        liveStopButton?.updateAppearance()
+    }
+
+    private func refreshLiveCompanionIsland() {
+        guard liveCompanionIslandPanel != nil else { return }
+        let composerVisible = (composerPanel != nil && composerPanel.isVisible)
+        if isLiveCompanionActive && !composerVisible {
+            let targetScreen = activeTargetScreen()
+            let mood: LiveCompanionIslandPanel.IslandMood
+            if isWorking || isPaused {
+                mood = .executing
+            } else if liveIslandSpeaking {
+                mood = .speaking
+            } else if isListening {
+                mood = .listening
+            } else {
+                mood = .watching
+            }
+            let modelLabel = liveActiveModelLabel.isEmpty ? "Live" : liveActiveModelLabel
+            let stateHint: String
+            switch mood {
+            case .executing:
+                stateHint = isEnglish ? "Executing task" : "执行任务中"
+            case .speaking:
+                stateHint = isEnglish ? "Speaking" : "回复中"
+            case .listening:
+                stateHint = isEnglish ? "Listening" : "聆听中"
+            case .watching:
+                stateHint = isEnglish ? "Watching screen" : "看屏中"
+            }
+            let displayText = liveIslandPreviewText.isEmpty
+                ? "\(modelLabel) · \(stateHint)"
+                : "\(modelLabel) · \(liveIslandPreviewText)"
+            liveCompanionIslandPanel.update(
+                text: displayText,
+                mood: mood,
+                micOn: isListening,
+                isEnglish: isEnglish,
+                pulsePhase: livePulsePhase,
+                on: targetScreen
+            )
+            liveCompanionIslandPanel.presentIfNeeded(on: targetScreen)
+        } else {
+            liveCompanionIslandPanel.dismissAnimated()
+        }
+    }
+
     private func refreshLiveStepPill() {
+        refreshLiveCompanionIsland()
         guard liveStepPillPanel != nil, composerPanel != nil else { return }
         let shouldShow = (isWorking || isPaused) && !composerPanel.isVisible
         if shouldShow {
             let targetScreen = activeTargetScreen()
+            let displayText = formattedLiveStepText()
             liveStepPillPanel.update(
-                stepText: formattedLiveStepText(),
+                stepText: displayText,
                 paused: isPaused,
+                isLive: false,
+                isWorkingTask: true,
                 isEnglish: isEnglish,
                 on: targetScreen
             )
@@ -9984,135 +12571,20 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         presentOnboarding(resetToFirstStep: true)
     }
 
-    private static func resolvedReleaseRepository() -> String {
-        if let envRepo = ProcessInfo.processInfo.environment["OPENDIVE_RELEASE_REPO"]?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-           !envRepo.isEmpty,
-           envRepo.contains("/") {
-            return envRepo
-        }
-        if let plistRepo = (Bundle.main.infoDictionary?["OpenDiveReleaseRepo"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-           !plistRepo.isEmpty,
-           plistRepo.contains("/") {
-            return plistRepo
-        }
-        return "opendive-oss/opendive"
-    }
-
-    private static func isAllowedGitHubReleaseURL(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "https",
-              let host = url.host?.lowercased(),
-              !host.isEmpty else {
-            return false
-        }
-        return host == "github.com" || host.hasSuffix(".github.com")
-    }
-
     @objc private func checkForUpdatesAction() {
-        guard !isCheckingUpdates else { return }
-        isCheckingUpdates = true
-        rebuildMenus()
-
-        let currentRaw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0.1.1"
-        let currentVer = SemanticVersion(currentRaw) ?? SemanticVersion("0.1.1")!
-        let releaseRepo = Self.resolvedReleaseRepository()
-        guard let url = URL(string: "https://api.github.com/repos/\(releaseRepo)/releases/latest") else {
-            isCheckingUpdates = false
-            rebuildMenus()
-            return
-        }
-
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.timeoutInterval = 5.0
-        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        req.setValue("OpenDive-macOS/\(currentVer.displayString)", forHTTPHeaderField: "User-Agent")
-
-        systemNetworkURLSession.dataTask(with: req) { [weak self] data, resp, err in
-            guard let self = self else { return }
-            DispatchQueue.main.async {
-                self.isCheckingUpdates = false
-                self.rebuildMenus()
-
-                NSApp.activate(ignoringOtherApps: true)
-                let alert = NSAlert()
-                alert.alertStyle = .informational
-
-                if let err = err {
-                    alert.messageText = self.isEnglish ? "Update Check Failed" : "检查更新失败"
-                    alert.informativeText = self.isEnglish
-                        ? "Unable to reach GitHub Releases (\(err.localizedDescription)).\nCurrent version: v\(currentVer.displayString)"
-                        : "无法连接到 GitHub Releases（\(err.localizedDescription)）。\n当前版本：v\(currentVer.displayString)"
-                    alert.addButton(withTitle: self.isEnglish ? "OK" : "好")
-                    alert.runModal()
-                    return
-                }
-
-                let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                if statusCode == 404 {
-                    alert.messageText = self.isEnglish ? "You're Up to Date" : "暂未发现新版本"
-                    alert.informativeText = self.isEnglish
-                        ? "No published GitHub releases were found yet.\nCurrent version: v\(currentVer.displayString)"
-                        : "当前版本 v\(currentVer.displayString)（仓库暂未发布正式 Release）。"
-                    alert.addButton(withTitle: self.isEnglish ? "OK" : "好")
-                    alert.runModal()
-                    return
-                }
-
-                guard (200..<300).contains(statusCode),
-                      let data = data,
-                      let release = try? JSONDecoder().decode(GitHubReleaseInfo.self, from: data),
-                      let latestVer = SemanticVersion(release.tag_name) else {
-                    alert.messageText = self.isEnglish ? "Update Check Unavailable" : "检查更新暂不可用"
-                    alert.informativeText = self.isEnglish
-                        ? "Unexpected response from GitHub (HTTP \(statusCode)).\nCurrent version: v\(currentVer.displayString)"
-                        : "GitHub 返回了异常状态（HTTP \(statusCode)）。\n当前版本：v\(currentVer.displayString)"
-                    alert.addButton(withTitle: self.isEnglish ? "OK" : "好")
-                    alert.runModal()
-                    return
-                }
-
-                if latestVer > currentVer {
-                    let fallbackURL = URL(string: "https://github.com/\(releaseRepo)/releases/latest")
-                    let parsedReleaseURL = release.html_url.flatMap { URL(string: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-                    let safeDownloadURL = (parsedReleaseURL.map { Self.isAllowedGitHubReleaseURL($0) } == true)
-                        ? parsedReleaseURL
-                        : fallbackURL
-                    let notes = (release.body ?? "")
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    let trimmedNotes = notes.count > 240 ? String(notes.prefix(237)) + "…" : notes
-                    alert.messageText = self.isEnglish
-                        ? "New Version Available: v\(latestVer.displayString)"
-                        : "发现新版本：v\(latestVer.displayString)"
-                    if trimmedNotes.isEmpty {
-                        alert.informativeText = self.isEnglish
-                            ? "Current version: v\(currentVer.displayString)\nLatest version: v\(latestVer.displayString)"
-                            : "当前版本：v\(currentVer.displayString)\n最新版本：v\(latestVer.displayString)"
-                    } else {
-                        alert.informativeText = self.isEnglish
-                            ? "Current: v\(currentVer.displayString) → Latest: v\(latestVer.displayString)\n\n\(trimmedNotes)"
-                            : "当前版本：v\(currentVer.displayString) → 最新版本：v\(latestVer.displayString)\n\n\(trimmedNotes)"
-                    }
-                    alert.addButton(withTitle: self.isEnglish ? "Open Download Page" : "前往下载页")
-                    alert.addButton(withTitle: self.isEnglish ? "Later" : "稍后再说")
-                    let choice = alert.runModal()
-                    if choice == .alertFirstButtonReturn,
-                       let downloadURL = safeDownloadURL,
-                       Self.isAllowedGitHubReleaseURL(downloadURL) {
-                        NSWorkspace.shared.open(downloadURL)
-                    }
+        updater.checkForUpdates(
+            isEnglish: isEnglish,
+            onStateChanged: { [weak self] in
+                self?.rebuildMenus()
+            },
+            onStatus: { [weak self] msg in
+                if let msg = msg {
+                    self?.setTransientFeedback(msg)
                 } else {
-                    alert.messageText = self.isEnglish ? "OpenDive is Up to Date" : "当前已是最新版本"
-                    alert.informativeText = self.isEnglish
-                        ? "OpenDive v\(currentVer.displayString) is the latest version (latest release: v\(latestVer.displayString))."
-                        : "当前版本 v\(currentVer.displayString) 已是最新版（远端最新：v\(latestVer.displayString)）。"
-                    alert.addButton(withTitle: self.isEnglish ? "OK" : "好")
-                    alert.runModal()
+                    self?.setTransientFeedback(nil)
                 }
             }
-        }.resume()
+        )
     }
 
     @objc private func approveConfirm() {

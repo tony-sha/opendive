@@ -6,8 +6,21 @@ export type ApprovalPolicy = "always_ask" | "smart_risk" | "full_access";
 export type ModelSpeed = "Default" | "Fast" | "Fastest";
 export type CursorSpeed = "Slow" | "Default" | "Fast" | "Instant";
 export type OpenDiveLanguage = "zh-CN" | "en-US";
+export type OpenDiveTheme = "light" | "dark" | "system";
+export type ResolvedOpenDiveTheme = "light" | "dark";
+
+export function normalizeTheme(
+  raw: unknown,
+  fallback: OpenDiveTheme = "light"
+): OpenDiveTheme {
+  if (raw === "light" || raw === "dark" || raw === "system") {
+    return raw;
+  }
+  return fallback;
+}
 export type LauncherState = "closed" | "visible" | "working" | "returning";
 export type PlatformName = "macos" | "linux" | "windows" | "sandbox";
+export type DisplayTargetMode = "active" | "builtin" | "external" | "all";
 
 export interface Point {
   x: number;
@@ -134,6 +147,7 @@ export interface ProviderKeys {
   anthropic?: string;
   gemini?: string;
   deepseek?: string;
+  dashscope?: string;
   custom?: string;
 }
 
@@ -142,6 +156,7 @@ export interface ConfiguredProviderKeys {
   anthropic?: boolean;
   gemini?: boolean;
   deepseek?: boolean;
+  dashscope?: boolean;
   custom?: boolean;
 }
 
@@ -152,6 +167,7 @@ export interface OpenDiveSettings {
   cursorSpeed: CursorSpeed;
   mode: ExecutionMode;
   language: OpenDiveLanguage;
+  theme?: OpenDiveTheme;
   provider: string; // e.g. "demo:opendive", "openai:gpt-4o", "magpie:codex/gpt-6.1-terra"
   autoEscalate?: boolean;
   fallbackProvider?: string;
@@ -188,6 +204,7 @@ export const DEFAULT_OPENDIVE_SETTINGS: OpenDiveSettings = {
   cursorSpeed: "Fast",
   mode: "drive",
   language: "zh-CN",
+  theme: "light",
   provider: "demo:opendive",
   autoEscalate: true,
   fallbackProvider: "",
@@ -640,6 +657,12 @@ export type OpenDiveEventType =
   | "macro.executed"
   | "macros.updated"
   | "recorder.state"
+  | "live.state"
+  | "live.stopped"
+  | "live.transcript"
+  | "live.assistant_text"
+  | "live.delegated"
+  | "live.tool_completed"
   | "overlay.state"
   | "desktop.state";
 

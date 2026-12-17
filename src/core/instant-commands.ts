@@ -2,7 +2,7 @@
 // Executes common desktop actions immediately without waiting for an LLM round-trip,
 // while still routing through the exact same Safety Gate and Execution Mode.
 
-import { isPureAppLaunchTarget } from "./hybrid-executor.js";
+import { isPureAppLaunchTarget, stripMacOSAppSuffixes } from "./hybrid-executor.js";
 
 export interface InstantMatch {
   commands: string[];
@@ -130,11 +130,11 @@ export class InstantCommandMatcher {
     // Direct open app: "open Notes" / "打开 备忘录"
     const openMatch = raw.match(/^(?:open|launch|打开)\s+([a-zA-Z0-9\u4e00-\u9fa5 ._-]{1,36})$/i);
     if (openMatch) {
-      const target = openMatch[1].trim();
-      if (isPureAppLaunchTarget(target) && target.split(/\s+/).length <= 2) {
+      const normalizedTarget = stripMacOSAppSuffixes(openMatch[1].trim());
+      if (isPureAppLaunchTarget(normalizedTarget) && normalizedTarget.split(/\s+/).length <= 2) {
         return {
-          commands: [`open ${target}`],
-          label: `Opening ${target}`
+          commands: [`open ${normalizedTarget}`],
+          label: `Opening ${normalizedTarget}`
         };
       }
     }

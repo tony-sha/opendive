@@ -1,10 +1,34 @@
 // BenchmarkPanel — Model Latency, Token Usage, Cost & Hybrid Acceleration Comparison
 // Connects to GET /api/history/stats with graceful 404 degradation to /api/history summary or clean empty state.
 
-import { Award, BarChart3, Clock, Coins, Cpu, Layers, RefreshCw, Sparkles, Zap } from "lucide-react";
+import {
+  Award,
+  BarChart3,
+  CheckCircle2,
+  Clock,
+  Coins,
+  Cpu,
+  Layers,
+  Play,
+  RefreshCw,
+  Route,
+  Sparkles,
+  Trophy,
+  Zap
+} from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import type { HistoryTaskRecord } from "../../core/types";
 import { UI_TEXT, type UILanguage } from "../i18n";
+import { formatLeaderboardModelName } from "../model-display";
+import {
+  normalizeRouterConfigPayload,
+  ROUTER_CONFIG_UPDATED_EVENT,
+  type RouterConfigState,
+  type RouterStrategy
+} from "./SmartRouterControl";
+
+export type { RouterStrategy, RouterConfigState };
+export { normalizeRouterConfigPayload };
 
 export interface ModelBenchmarkStat {
   provider: string;
@@ -56,11 +80,32 @@ export interface BenchmarkData {
   recentEvaluations?: EvalBenchmarkSummary[];
 }
 
+export interface RouterProfileEntry {
+  sceneKey?: "ask" | "browser" | "gui" | "cross_app";
+  scene: string;
+  recommendedModel: string;
+  successRate?: number;
+  avgLatencyMs?: number;
+}
+
+export interface EvalLeaderboardEntry {
+  model: string;
+  firstPassRate: number; // normalized 0..100
+  avgTurns: number;
+  p50LatencyMs: number;
+  estimatedCostUsd: number;
+  sampleCount?: number;
+}
+
 export interface BenchmarkPanelProps {
   lang: UILanguage;
   refreshSignal?: number;
   initialData?: BenchmarkData;
   initialPreviewMode?: boolean;
+  initialRouterConfig?: RouterConfigState;
+  initialRouterProfile?: RouterProfileEntry[];
+  initialLeaderboard?: EvalLeaderboardEntry[];
+  onAdjustRouting?: () => void;
 }
 
 type SortKey = "tasks" | "speed" | "success" | "cost";
@@ -411,11 +456,137 @@ export function computeAccelPercentages(stat: {
   return { instantPct, axPct, visionPct, total };
 }
 
+export function normalizeRouterProfilePayload(raw: unknown): RouterProfileEntry[] {
+  const obj = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray(obj.routes)
+      ? obj.routes
+      : Array.isArray(obj.scenes)
+        ? obj.scenes
+        : Array.isArray(obj.profiles)
+          ? obj.profiles
+          : [];
+  const out: RouterProfileEntry[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const providerStr = String(rec.provider ?? rec.recommendedModel ?? rec.model ?? "").trim();
+    const tierStr = typeof rec.tier === "string" && rec.tier.trim() ? rec.tier.trim() : "";
+    const scene =
+      String(rec.scene ?? rec.taskType ?? rec.category ?? "").trim() ||
+      (providerStr ? (tierStr ? `${providerStr} (${tierStr})` : providerStr) : "");
+    const recommendedModel = String(
+      rec.recommendedModel ?? rec.model ?? rec.provider ?? ""
+    ).trim();
+    if (!scene || !recommendedModel) continue;
+    const rawRate = rec.successRate ?? rec.effectiveSuccessRate;
+    const rawLatency = rec.avgLatencyMs ?? rec.effectiveLatencyMs;
+    const sceneKeyRaw = typeof rec.sceneKey === "string" ? rec.sceneKey.trim() : "";
+    const sceneKey =
+      sceneKeyRaw === "ask" ||
+      sceneKeyRaw === "browser" ||
+      sceneKeyRaw === "gui" ||
+      sceneKeyRaw === "cross_app"
+        ? sceneKeyRaw
+        : undefined;
+    out.push({
+      ...(sceneKey ? { sceneKey } : {}),
+      scene,
+      recommendedModel,
+      successRate:
+        rawRate !== undefined ? normalizeRate(rawRate, 0, 0) : undefined,
+      avgLatencyMs:
+        rawLatency !== undefined ? Math.max(0, toFiniteNumber(rawLatency, 0)) : undefined
+    });
+  }
+  return out;
+}
+
+export function normalizeLeaderboardPayload(raw: unknown): EvalLeaderboardEntry[] {
+  const obj = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray(obj.leaderboard)
+      ? obj.leaderboard
+      : Array.isArray(obj.models)
+        ? obj.models
+        : Array.isArray(obj.entries)
+          ? obj.entries
+          : Array.isArray(obj.results)
+            ? obj.results
+            : [];
+  const out: EvalLeaderboardEntry[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const model = String(rec.model ?? rec.provider ?? rec.name ?? "").trim();
+    if (!model) continue;
+    const firstPassRate = normalizeRate(
+      rec.firstPassRate ?? rec.firstPassSuccessRate ?? rec.passRate ?? rec.successRate,
+      toFiniteNumber(rec.passed ?? rec.completedCount, 0),
+      toFiniteNumber(rec.total ?? rec.taskCount, 0)
+    );
+    const avgTurns = Math.max(0, toFiniteNumber(rec.avgTurns ?? rec.turns ?? rec.meanTurns, 0));
+    const p50LatencyMs = Math.max(
+      0,
+      toFiniteNumber(rec.p50LatencyMs ?? rec.p50Ms ?? rec.p50DurationMs ?? rec.avgDurationMs, 0)
+    );
+    const estimatedCostUsd = Math.max(
+      0,
+      toFiniteNumber(rec.estimatedCostUsd ?? rec.costUsd ?? rec.estimatedCost, 0)
+    );
+    const sampleCount =
+      rec.sampleCount !== undefined || rec.cases !== undefined
+        ? Math.max(0, Math.round(toFiniteNumber(rec.sampleCount ?? rec.cases, 0)))
+        : undefined;
+    out.push({
+      model,
+      firstPassRate,
+      avgTurns,
+      p50LatencyMs,
+      estimatedCostUsd,
+      sampleCount
+    });
+  }
+  return out;
+}
+
+function getPreviewLeaderboard(): EvalLeaderboardEntry[] {
+  return [
+    {
+      model: "claude-sonnet-4",
+      firstPassRate: 92,
+      avgTurns: 2.1,
+      p50LatencyMs: 1450,
+      estimatedCostUsd: 0.018
+    },
+    {
+      model: "gpt-4o",
+      firstPassRate: 88,
+      avgTurns: 2.4,
+      p50LatencyMs: 1280,
+      estimatedCostUsd: 0.015
+    },
+    {
+      model: "gemini-2.5-flash",
+      firstPassRate: 84,
+      avgTurns: 2.6,
+      p50LatencyMs: 790,
+      estimatedCostUsd: 0.004
+    }
+  ];
+}
+
 export const BenchmarkPanel: React.FC<BenchmarkPanelProps> = ({
   lang,
   refreshSignal = 0,
   initialData,
-  initialPreviewMode = false
+  initialPreviewMode = false,
+  initialRouterConfig,
+  initialRouterProfile,
+  initialLeaderboard,
+  onAdjustRouting
 }) => {
   const t = UI_TEXT[lang];
   const [data, setData] = useState<BenchmarkData>(
@@ -428,6 +599,51 @@ export const BenchmarkPanel: React.FC<BenchmarkPanelProps> = ({
   const [loading, setLoading] = useState(false);
   const [localPreview, setLocalPreview] = useState(initialPreviewMode);
   const [sortBy, setSortBy] = useState<SortKey>("tasks");
+  const [routerConfig, setRouterConfig] = useState<RouterConfigState>(
+    () => initialRouterConfig ?? { enabled: false, strategy: "balanced" }
+  );
+  const [routerProfile, setRouterProfile] = useState<RouterProfileEntry[]>(
+    () => initialRouterProfile ?? []
+  );
+  const [leaderboard, setLeaderboard] = useState<EvalLeaderboardEntry[]>(
+    () => initialLeaderboard ?? []
+  );
+  const [runningEval, setRunningEval] = useState(false);
+  const [panelNotice, setPanelNotice] = useState<string | null>(null);
+
+  const showPanelNotice = useCallback((msg: string) => {
+    setPanelNotice(msg);
+    setTimeout(() => {
+      setPanelNotice((prev) => (prev === msg ? null : prev));
+    }, 3000);
+  }, []);
+
+  const loadRoutingAndLeaderboard = useCallback(async () => {
+    try {
+      const [cfgRes, profRes, lbRes] = await Promise.all([
+        fetch("/api/router/config").catch(() => null),
+        fetch("/api/router/profile").catch(() => null),
+        fetch("/api/eval/leaderboard").catch(() => null)
+      ]);
+
+      if (cfgRes && cfgRes.ok) {
+        const json = (await cfgRes.json().catch(() => null)) as unknown;
+        setRouterConfig(normalizeRouterConfigPayload(json));
+      }
+
+      if (profRes && profRes.ok) {
+        const json = (await profRes.json().catch(() => null)) as unknown;
+        setRouterProfile(normalizeRouterProfilePayload(json));
+      }
+
+      if (lbRes && lbRes.ok) {
+        const json = (await lbRes.json().catch(() => null)) as unknown;
+        setLeaderboard(normalizeLeaderboardPayload(json));
+      }
+    } catch {
+      // Ignore network errors cleanly
+    }
+  }, []);
 
   const loadStats = useCallback(async () => {
     setLoading(true);
@@ -469,7 +685,55 @@ export const BenchmarkPanel: React.FC<BenchmarkPanelProps> = ({
     if (!initialData) {
       void loadStats();
     }
-  }, [initialData, refreshSignal, loadStats]);
+    if (!initialRouterConfig && !initialLeaderboard) {
+      void loadRoutingAndLeaderboard();
+    }
+    if (typeof window === "undefined") return;
+    const onRouterUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<RouterConfigState>).detail;
+      if (detail) setRouterConfig(detail);
+      void loadRoutingAndLeaderboard();
+    };
+    window.addEventListener(ROUTER_CONFIG_UPDATED_EVENT, onRouterUpdated);
+    return () => window.removeEventListener(ROUTER_CONFIG_UPDATED_EVENT, onRouterUpdated);
+  }, [initialData, initialRouterConfig, initialLeaderboard, refreshSignal, loadStats, loadRoutingAndLeaderboard]);
+
+  const handleRunOfflineEval = async () => {
+    setRunningEval(true);
+    try {
+      const res = await fetch("/api/eval/run", { method: "POST" });
+      if (res.status === 404) {
+        setLocalPreview(true);
+        setLeaderboard(getPreviewLeaderboard());
+        showPanelNotice(t.leaderboardEvalPreviewNotice);
+        return;
+      }
+      const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!res.ok) {
+        showPanelNotice(
+          typeof json?.error === "string" && json.error
+            ? json.error
+            : `HTTP ${res.status}`
+        );
+        return;
+      }
+      const parsed = normalizeLeaderboardPayload(json);
+      if (parsed.length > 0) {
+        setLeaderboard(parsed);
+      } else {
+        const lbRes = await fetch("/api/eval/leaderboard").catch(() => null);
+        if (lbRes && lbRes.ok) {
+          const lbJson = (await lbRes.json().catch(() => null)) as unknown;
+          setLeaderboard(normalizeLeaderboardPayload(lbJson));
+        }
+      }
+      showPanelNotice(t.leaderboardEvalDoneNotice);
+    } catch (err) {
+      showPanelNotice(err instanceof Error ? err.message : t.actionFailed);
+    } finally {
+      setRunningEval(false);
+    }
+  };
 
   const effectiveChannels = useMemo(() => {
     if (data.channels) return data.channels;
@@ -522,12 +786,136 @@ export const BenchmarkPanel: React.FC<BenchmarkPanelProps> = ({
         <button
           type="button"
           className="console-btn ghost"
-          onClick={() => void loadStats()}
+          onClick={() => {
+            void loadStats();
+            void loadRoutingAndLeaderboard();
+          }}
           disabled={loading}
         >
           <RefreshCw size={12} className={loading ? "spin-icon" : ""} />
           {t.benchmarkRefreshBtn}
         </button>
+      </div>
+
+      {panelNotice && (
+        <div className="guardrail-feedback ok" role="status">
+          <CheckCircle2 size={13} />
+          <span>{panelNotice}</span>
+        </div>
+      )}
+
+      {/* Read-Only Scene Routing Profile + Multi-Model Evaluation Leaderboard */}
+      <div className="benchmark-insights-grid">
+        {/* Read-Only Scene Routing Observation Card */}
+        <div className="benchmark-insight-card">
+          <div className="benchmark-insight-header">
+            <div className="benchmark-insight-title">
+              <Route size={14} color="#38bdf8" />
+              <span>{t.routerProfileTitle}</span>
+              <span className={`console-pill ${routerConfig.enabled ? "success" : "muted"}`}>
+                {routerConfig.enabled ? t.enabled : t.disabled}
+              </span>
+            </div>
+            {onAdjustRouting && (
+              <button
+                type="button"
+                className="console-btn ghost"
+                onClick={onAdjustRouting}
+              >
+                {t.routerAdjustStrategyBtn}
+              </button>
+            )}
+          </div>
+          <p className="benchmark-insight-desc">{t.routerSectionDesc}</p>
+
+          <div className="router-profile-block">
+            {routerProfile.length === 0 ? (
+              <div className="benchmark-eval-empty">{t.routerProfileEmpty}</div>
+            ) : (
+              <div className="router-profile-list">
+                {routerProfile.map((entry) => {
+                  const localizedScene =
+                    entry.sceneKey === "ask"
+                      ? t.routerSceneAsk
+                      : entry.sceneKey === "browser"
+                        ? t.routerSceneBrowser
+                        : entry.sceneKey === "gui"
+                          ? t.routerSceneGui
+                          : entry.sceneKey === "cross_app"
+                            ? t.routerSceneCrossApp
+                            : entry.scene;
+                  return (
+                    <div key={entry.scene} className="router-profile-row">
+                      <span className="router-profile-scene">{localizedScene}</span>
+                      <span className="console-pill info" title={entry.recommendedModel}>
+                        {formatLeaderboardModelName(entry.recommendedModel, lang)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Multi-Model Evaluation Leaderboard Card */}
+        <div className="benchmark-insight-card">
+          <div className="benchmark-insight-header">
+            <div className="benchmark-insight-title">
+              <Trophy size={14} color="#f59e0b" />
+              <span>{t.leaderboardSectionTitle}</span>
+            </div>
+            <button
+              type="button"
+              className="console-btn primary"
+              onClick={() => void handleRunOfflineEval()}
+              disabled={runningEval}
+            >
+              <Play size={11} />
+              {runningEval ? t.leaderboardRunningEvalBtn : t.leaderboardRunEvalBtn}
+            </button>
+          </div>
+          <p className="benchmark-insight-desc">{t.leaderboardSectionDesc}</p>
+
+          {leaderboard.length === 0 ? (
+            <div className="benchmark-eval-empty">{t.leaderboardEmptyHint}</div>
+          ) : (
+            <div className="leaderboard-table-wrap">
+              <table className="leaderboard-table">
+                <thead>
+                  <tr>
+                    <th>{t.leaderboardModelCol}</th>
+                    <th>{t.leaderboardFirstPassCol}</th>
+                    <th>{t.leaderboardAvgTurnsCol}</th>
+                    <th>{t.leaderboardP50Col}</th>
+                    <th>{t.leaderboardCostCol}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {leaderboard.map((row) => {
+                    const rateRounded = Math.round(row.firstPassRate);
+                    const rateClass = rateRounded >= 80 ? "good" : rateRounded >= 50 ? "mid" : "low";
+                    return (
+                      <tr key={row.model}>
+                        <td className="leaderboard-model-cell" title={formatLeaderboardModelName(row.model, lang)}>
+                          {formatLeaderboardModelName(row.model, lang)}
+                        </td>
+                        <td>
+                          <span className={`benchmark-rate-pill ${rateClass}`}>{rateRounded}%</span>
+                        </td>
+                        <td className="leaderboard-mono-cell">
+                          {row.avgTurns > 0 ? row.avgTurns.toFixed(1) : "—"}
+                        </td>
+                        <td className="leaderboard-mono-cell">{formatDurationMs(row.p50LatencyMs)}</td>
+                        <td className="leaderboard-mono-cell">{formatUsd(row.estimatedCostUsd)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Summary KPI Strip */}
@@ -692,8 +1080,8 @@ export const BenchmarkPanel: React.FC<BenchmarkPanelProps> = ({
 
       {sortedModels.length === 0 ? (
         <div className="tasks-empty-state">
-          <BarChart3 size={22} color="#475569" />
-          <div style={{ fontWeight: 600, color: "#e2e8f0", fontSize: 13 }}>{t.benchmarkEmptyTitle}</div>
+          <BarChart3 size={22} color="var(--od-text-muted)" />
+          <div style={{ fontWeight: 600, color: "var(--od-text)", fontSize: 13 }}>{t.benchmarkEmptyTitle}</div>
           <p style={{ maxWidth: 460 }}>{t.benchmarkEmptyDesc}</p>
         </div>
       ) : (
@@ -730,9 +1118,9 @@ export const BenchmarkPanel: React.FC<BenchmarkPanelProps> = ({
               return (
                 <div key={item.provider} className="benchmark-model-row">
                   <div className="benchmark-model-top">
-                    <div className="benchmark-model-name" title={item.provider}>
-                      <Cpu size={13} color="#38bdf8" />
-                      <span>{item.provider}</span>
+                    <div className="benchmark-model-name" title={formatLeaderboardModelName(item.provider, lang)}>
+                      <Cpu size={13} color="var(--od-accent)" />
+                      <span>{formatLeaderboardModelName(item.provider, lang)}</span>
                     </div>
                     <div className="benchmark-model-badges">
                       <span className="console-pill muted">
@@ -744,12 +1132,12 @@ export const BenchmarkPanel: React.FC<BenchmarkPanelProps> = ({
 
                   <div className="benchmark-model-metrics">
                     <div className="benchmark-mini-stat">
-                      <Clock size={11} color="#94a3b8" />
+                      <Clock size={11} color="var(--od-text-muted)" />
                       <span className="benchmark-mini-label">{t.benchmarkAvgTimeCol}:</span>
                       <span className="benchmark-mini-val">{formatDurationMs(item.avgDurationMs)}</span>
                     </div>
                     <div className="benchmark-mini-stat">
-                      <Coins size={11} color="#94a3b8" />
+                      <Coins size={11} color="var(--od-text-muted)" />
                       <span className="benchmark-mini-label">{t.benchmarkTokensCostCol}:</span>
                       <span className="benchmark-mini-val">
                         {formatTokens(item.totalTokens)} · {formatUsd(item.estimatedCostUsd)}

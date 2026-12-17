@@ -47,6 +47,8 @@ export interface PlanRequest {
   settings: OpenDiveSettings;
   history: HistoryEntry[];
   recentTaskMemories?: RecentTaskMemory[];
+  /** Optional local personal desktop memory snippet (filtered & skipped in incognito mode) */
+  desktopMemoryPrompt?: string;
   /** Optional app shortcut playbook prompt block matched for the active foreground app */
   playbookPrompt?: string;
   /** Optional connected external MCP tools prompt block */
@@ -156,6 +158,10 @@ export function buildOpenDiveSystemPrompt(req: PlanRequest): string {
         ]
       : [];
 
+  const desktopMemorySection = req.desktopMemoryPrompt?.trim()
+    ? [``, req.desktopMemoryPrompt.trim()]
+    : [];
+
   const playbookSection = req.playbookPrompt?.trim()
     ? [``, `## Active App Playbook`, req.playbookPrompt.trim()]
     : [];
@@ -183,6 +189,7 @@ export function buildOpenDiveSystemPrompt(req: PlanRequest): string {
     ...cropNotice,
     ...somGuidance,
     ...memorySection,
+    ...desktopMemorySection,
     ...playbookSection,
     ...mcpToolsSection,
     ...diffBoxSection,

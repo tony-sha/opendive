@@ -11,7 +11,13 @@ import path from "node:path";
 import readline from "node:readline";
 import { promisify } from "node:util";
 import { evaluateAppGuardrailDetail, type AppGuardrailsConfig } from "../core/app-guardrails.js";
-import { INPUT_AX_ROLES, resolveMacOSAppCandidates, shouldUseNativeAxPress } from "../core/hybrid-executor.js";
+import {
+  INPUT_AX_ROLES,
+  isElectronOrBrowserWindow,
+  resolveMacOSAppCandidates,
+  shouldUseNativeAxPress,
+  shouldUseNativeAxSetValue
+} from "../core/hybrid-executor.js";
 import type { ActionSnapshotSummary } from "../core/post-action-verify.js";
 import { checkPrivacyShield } from "../core/safety.js";
 import { findSmallestAxElementAtPoint } from "../core/som.js";
@@ -608,23 +614,44 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
         }
       }
       try {
-        const maxEdge = options?.maxImageEdge ?? 1280;
-        const quality = options?.jpegQuality ?? 0.55;
+        const maxEdge = options?.maxImageEdge ?? (options?.liveFrame ? 1024 : 1280);
+        const quality = options?.jpegQuality ?? (options?.liveFrame ? 0.58 : 0.55);
         const rpcParams: Record<string, unknown> = {
           cursor: drawCursorInVideo,
           maxEdge,
+          maxWidth: maxEdge,
           quality,
           somEnabled,
           focusWindowCrop,
-          includeSecondaryDisplays: Boolean(options?.includeSecondaryDisplays)
+          includeSecondaryDisplays:
+            Boolean(options?.includeSecondaryDisplays) || options?.displayTarget === "all"
         };
+        if (options?.displayTarget) {
+          rpcParams.displayTarget = options.displayTarget;
+        }
+        if (typeof options?.maxBase64Chars === "number" && options.maxBase64Chars > 0) {
+          rpcParams.maxBase64Chars = options.maxBase64Chars;
+        }
+        if (options?.skipAxElements) {
+          rpcParams.skipAxElements = true;
+        }
         if (requestedCrop) {
           rpcParams.cropRegion = requestedCrop;
         }
         if (options?.guardrails?.blockedApps?.length) {
           rpcParams.blockedApps = options.guardrails.blockedApps;
         }
-        const resp = await this.rpc("snapshot", rpcParams);
+        let resp: Record<string, unknown> | null = null;
+        if (options?.liveFrame && !requestedCrop) {
+          try {
+            resp = await this.rpc("live-frame", rpcParams);
+          } catch {
+            resp = null;
+          }
+        }
+        if (!resp) {
+          resp = await this.rpc("snapshot", rpcParams);
+        }
         const parsed = (resp?.data ?? null) as BridgeSnapshotJSON | null;
         if (parsed) {
           this.displayOrigin = {
@@ -990,16 +1017,20 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
   }
 
   async typeText(text: string, delayMs: number, options?: TypeDispatchOptions): Promise<void> {
-    if (this.bridgePath && !options?.skipAx) {
+    if (this.bridgePath && !options?.skipAx && !isElectronOrBrowserWindow(this.lastFrontmost)) {
       const hit =
         options?.element ??
         (typeof options?.x === "number" && typeof options?.y === "number"
           ? this.findElementAt(options.x, options.y)
           : undefined);
+      const axAllowed = hit
+        ? shouldUseNativeAxSetValue(hit, this.lastFrontmost)
+        : options?.preferAx === true || options?.somId !== undefined;
       const shouldTryAx =
-        options?.preferAx === true ||
-        options?.somId !== undefined ||
-        (hit !== undefined && INPUT_AX_ROLES.has(hit.role.toLowerCase()));
+        axAllowed &&
+        (options?.preferAx === true ||
+          options?.somId !== undefined ||
+          (hit !== undefined && INPUT_AX_ROLES.has(hit.role.toLowerCase())));
       if (shouldTryAx) {
         const axRes = await this.axSetValue(text, {
           x: options?.x ?? (hit ? Math.round(hit.x + hit.width / 2) : undefined),
@@ -1190,12 +1221,19 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
   }
 
   async openApp(appName: string): Promise<void> {
-    if (this.bridgePath) {
-      await this.rpc("open", { app: appName });
-      return;
-    }
     const candidates = resolveMacOSAppCandidates(appName);
     let lastError: Error | null = null;
+    if (this.bridgePath) {
+      for (const candidate of candidates) {
+        try {
+          await this.rpc("open", { app: candidate });
+          return;
+        } catch (err) {
+          lastError = err instanceof Error ? err : new Error(String(err));
+        }
+      }
+      throw lastError ?? new Error(`Failed to open application "${appName}"`);
+    }
     for (const candidate of candidates) {
       try {
         await this.run("open", ["-a", candidate]);
