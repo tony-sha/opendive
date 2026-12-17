@@ -33,11 +33,11 @@
 
 <p align="center">
   <a href="https://tony-sha.github.io/opendive/#demo">
-    <img src="docs/assets/social-preview.png" alt="OpenDive — Watch 1080p Demo & Interactive Showcase" width="100%" />
+    <img src="docs/assets/demo-en.gif" alt="OpenDive Real-Machine Demo — Click for 1080p HD Playback on Official Website" width="100%" />
   </a>
 </p>
 <p align="center">
-  <strong><a href="https://tony-sha.github.io/opendive/#demo">▶ Watch 1080p Demo &amp; Interactive Showcase on the Official Website</a></strong>
+  <strong><a href="https://tony-sha.github.io/opendive/#demo">▶ Watch 1080p HD Real-Machine Demo &amp; Interactive Showcase on the Official Website</a></strong>
 </p>
 
 ---
