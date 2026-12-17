@@ -33,11 +33,11 @@
 
 <p align="center">
   <a href="https://tony-sha.github.io/opendive/?lang=zh#demo">
-    <img src="docs/assets/banner-zh.png" alt="OpenDive — 观看 1080p 实机演示与交互式官网展示" width="100%" />
+    <img src="docs/assets/demo-zh.gif" alt="OpenDive 实机演示 — 点击前往官网观看 1080p 高清版" width="100%" />
   </a>
 </p>
 <p align="center">
-  <strong><a href="https://tony-sha.github.io/opendive/?lang=zh#demo">▶ 前往官网观看 1080p 实机演示视频与交互式界面展示</a></strong>
+  <strong><a href="https://tony-sha.github.io/opendive/?lang=zh#demo">▶ 点击前往官网观看 1080p 高清实机演示视频与交互式界面展示</a></strong>
 </p>
 
 ---
