@@ -6,6 +6,7 @@
   <p>Self-Contained macOS Menu Bar App · Apple Porcelain Light &amp; Obsidian Dark · Local Desktop Memory · Adaptive Model Router · 48-Cell Live Eval</p>
 
   <p>
+    <a href="https://tony-sha.github.io/opendive/"><img src="https://img.shields.io/badge/Website-opendive.pages-2563eb?style=flat-square" alt="Official Website" /></a>
     <a href="./README.md"><img src="https://img.shields.io/badge/lang-English-0ea5e9?style=flat-square" alt="English" /></a>
     <a href="./README.zh-CN.md"><img src="https://img.shields.io/badge/lang-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-38bdf8?style=flat-square" alt="简体中文" /></a>
     <a href="https://github.com/tony-sha/opendive/releases/tag/v1.0.1"><img src="https://img.shields.io/badge/release-v1.0.1-10b981?style=flat-square" alt="Release v1.0.1" /></a>
@@ -14,6 +15,10 @@
   </p>
 
   <p>
+    <strong><a href="https://tony-sha.github.io/opendive/">Official Website</a></strong>
+    &nbsp;·&nbsp;
+    <strong><a href="https://tony-sha.github.io/opendive/skydive-alternative/">vs OpenAI Skydive</a></strong>
+    &nbsp;·&nbsp;
     <strong><a href="https://github.com/tony-sha/opendive/releases/download/v1.0.1/OpenDive-v1.0.1-arm64.dmg">Download OpenDive-v1.0.1-arm64.dmg</a></strong>
     &nbsp;·&nbsp;
     <a href="#whats-new-in-v100">What's New in v1.0.0</a>
@@ -26,9 +31,18 @@
   </p>
 </div>
 
+<p align="center">
+  <a href="https://tony-sha.github.io/opendive/#demo">
+    <img src="docs/assets/social-preview.png" alt="OpenDive — Watch 1080p Demo & Interactive Showcase" width="100%" />
+  </a>
+</p>
+<p align="center">
+  <strong><a href="https://tony-sha.github.io/opendive/#demo">▶ Watch 1080p Demo &amp; Interactive Showcase on the Official Website</a></strong>
+</p>
+
 ---
 
-**OpenDive (`opendive`)** is an open-source, cross-platform desktop AI agent pairing a zero-dependency Swift/AppKit macOS menu bar app & multi-display Liquid Glass HUD with a full-duplex multimodal **Live Companion**, **100% local `0600` SQLite Personal Desktop Memory**, a **Composable Multi-Step Workflow Engine**, a **History-Driven Adaptive Model Router**, **Skill Packs (`.opendive-pack.json`)**, and a streamlined **4-Tab Control Center** styled in **Apple Porcelain Light** (default), **Obsidian Dark**, or **Follow System**.
+**OpenDive (`opendive`)** is an open-source native macOS alternative to OpenAI Skydive featuring a **2–30× faster 4-channel hybrid execution engine**. It pairs a zero-dependency Swift/AppKit macOS menu bar app & multi-display Liquid Glass HUD with a full-duplex multimodal **Live Companion**, **100% local `0600` SQLite Personal Desktop Memory**, a **Composable Multi-Step Workflow Engine**, a **History-Driven Adaptive Model Router**, **Skill Packs (`.opendive-pack.json`)**, and a streamlined **4-Tab Control Center** styled in **Apple Porcelain Light** (default), **Obsidian Dark**, or **Follow System**.
 
 ## Preview
 

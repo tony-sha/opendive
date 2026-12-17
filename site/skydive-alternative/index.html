@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light" data-lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpenDive vs OpenAI Skydive &amp; Computer-Use Agents on macOS</title>
+  <meta
+    name="description"
+    content="Honest technical comparison between OpenDive v1.0.1 (native Swift + 4-channel hybrid), OpenAI Skydive (closed/waitlist), and Electron/pure-vision computer-use clones on macOS."
+  />
+  <meta
+    name="keywords"
+    content="OpenAI Skydive alternative, OpenDive vs Skydive, macOS computer-use agent comparison, native Swift desktop agent, open source Skydive"
+  />
+  <link rel="canonical" href="https://tony-sha.github.io/opendive/skydive-alternative/" />
+  <link rel="icon" type="image/png" href="../media/icon.png" />
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="OpenDive" />
+  <meta property="og:title" content="OpenDive vs OpenAI Skydive & Computer-Use Agents on macOS" />
+  <meta
+    property="og:description"
+    content="Compare OpenDive v1.0.1, OpenAI Skydive, and pure-vision computer-use clones across speed, native macOS integration, privacy guardrails, BYOK models, and MCP extensibility."
+  />
+  <meta property="og:url" content="https://tony-sha.github.io/opendive/skydive-alternative/" />
+  <meta property="og:image" content="https://tony-sha.github.io/opendive/media/social-preview.png" />
+
+  <!-- Twitter -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="OpenDive vs OpenAI Skydive & Computer-Use Agents on macOS" />
+  <meta
+    name="twitter:description"
+    content="Open-source MIT macOS alternative to OpenAI Skydive with 2–30x faster 4-channel hybrid execution, Swift Liquid Glass HUD, and local 0600 SQLite memory."
+  />
+  <meta name="twitter:image" content="https://tony-sha.github.io/opendive/media/social-preview.png" />
+
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body
+  data-base-path=".."
+  data-title-en="OpenDive vs OpenAI Skydive & Computer-Use Agents on macOS"
+  data-title-zh="OpenDive 对比 OpenAI Skydive 与纯视觉桌面 Agent（macOS 实测）"
+  data-desc-en="Honest technical comparison between OpenDive v1.0.1 (native Swift + 4-channel hybrid), OpenAI Skydive (closed/waitlist), and Electron/pure-vision computer-use clones on macOS."
+  data-desc-zh="从执行速度、macOS 原生融合、隐私与安全护栏、开放模型/成本与扩展能力五个维度，客观对比 OpenDive v1.0.1、OpenAI Skydive 及纯视觉桌面操控 Agent。"
+>
+  <header class="site-nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../" aria-label="OpenDive Home">
+        <img src="../media/icon.png" alt="OpenDive Icon" width="30" height="30" />
+        <span>OpenDive</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../#features" data-en="Features" data-zh="核心生态">Features</a>
+        <a href="../#benchmarks" data-en="Benchmarks" data-zh="速度对比">Benchmarks</a>
+        <a href="../#safety" data-en="Safety" data-zh="隐私与安全">Safety</a>
+        <a class="active" href="./" data-en="vs Skydive" data-zh="对比 Skydive">vs Skydive</a>
+        <a href="https://github.com/tony-sha/opendive" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+
+      <div class="nav-controls">
+        <button id="theme-toggle" class="pill-btn" type="button" aria-pressed="false">🌙 Obsidian</button>
+        <button id="lang-toggle" class="pill-btn" type="button">中文</button>
+        <button id="menu-toggle" class="pill-btn menu-toggle" type="button" aria-label="Toggle Menu" aria-expanded="false">☰</button>
+      </div>
+    </div>
+
+    <div id="mobile-drawer" class="mobile-drawer">
+      <a href="../" data-en="← Back to Home" data-zh="← 返回首页">← Back to Home</a>
+      <a href="../#features" data-en="Features" data-zh="核心生态">Features</a>
+      <a href="../#benchmarks" data-en="Benchmarks" data-zh="速度对比">Benchmarks</a>
+      <a href="../#safety" data-en="Safety" data-zh="隐私与安全">Safety</a>
+      <a href="https://github.com/tony-sha/opendive" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="hero-badge" data-en="Technical Comparison · OpenDive v1.0.1" data-zh="技术架构对比 · OpenDive v1.0.1">
+          Technical Comparison · OpenDive v1.0.1
+        </div>
+
+        <h1 data-en="OpenDive vs OpenAI Skydive & Computer-Use Agents on macOS" data-zh="OpenDive 对比 OpenAI Skydive 与纯视觉桌面 Agent">
+          OpenDive vs OpenAI Skydive &amp; Computer-Use Agents on macOS
+        </h1>
+
+        <p
+          class="hero-sub"
+          data-en="A factual, developer-focused look at how OpenDive's native Swift + 4-channel hybrid engine compares against closed waitlist assistants and single-step pure-vision desktop agents."
+          data-zh="面向 macOS 开发者与重度效率用户的客观技术对比：解析 OpenDive 原生 Swift + 四通道混合引擎与封闭生态或纯视觉轮询方案的核心差异。"
+        >
+          A factual, developer-focused look at how OpenDive's native Swift + 4-channel hybrid engine compares against closed waitlist assistants and single-step pure-vision desktop agents.
+        </p>
+
+        <div class="cta-row">
+          <a
+            class="btn-primary"
+            href="https://github.com/tony-sha/opendive/releases/latest"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-en="Download DMG v1.0.1"
+            data-zh="下载 DMG v1.0.1"
+          >
+            Download DMG v1.0.1
+          </a>
+          <a class="btn-secondary" href="../" data-en="← Back to OpenDive Home" data-zh="← 返回 OpenDive 官网首页">
+            ← Back to OpenDive Home
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-eyebrow" data-en="Side-by-Side Matrix" data-zh="五维能力横向矩阵">Side-by-Side Matrix</span>
+          <h2 data-en="Architecture, Latency, Safety & Ownership Compared" data-zh="执行速度、原生集成、隐私护栏、模型成本与扩展性">
+            Architecture, Latency, Safety &amp; Ownership Compared
+          </h2>
+        </div>
+
+        <div class="table-wrap">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th data-en="Dimension" data-zh="评估维度">Dimension</th>
+                <th class="col-opendive" data-en="OpenDive v1.0.1 (Native Swift + 4-Channel Hybrid)" data-zh="OpenDive v1.0.1（原生 Swift + 四通道混合引擎）">
+                  OpenDive v1.0.1 (Native Swift + 4-Channel Hybrid)
+                </th>
+                <th data-en="OpenAI Skydive (Closed / Waitlist)" data-zh="OpenAI Skydive（闭源 / Waitlist 内测）">
+                  OpenAI Skydive (Closed / Waitlist)
+                </th>
+                <th data-en="Electron / Pure-Vision Computer-Use Clones" data-zh="Electron / 纯视觉轮询桌面 Agent 复刻">
+                  Electron / Pure-Vision Computer-Use Clones
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong data-en="Speed (Common / Browser / Multi-step)" data-zh="执行速度（日常 / 浏览器 / 多步任务）">Speed (Common / Browser / Multi-step)</strong></td>
+                <td class="col-opendive" data-en="359 ms 0-LLM Fast-Path & slash macros; ~10 ms focus-free Chrome/Arc CDP DOM; 2.88 turns (~15s) via streaming Batch DSL + <40ms Swift daemon; 1-turn HD Ask Screen." data-zh="日常宏与 Fast-Path 359 ms（零模型）；Chrome/Arc CDP DOM 直连 ~10 ms；多步任务经流式批处理 DSL + <40ms Swift 守护进程仅 2.88 轮（~15s）；问屏单轮直出。">
+                  359 ms 0-LLM Fast-Path &amp; slash macros; ~10 ms focus-free Chrome/Arc CDP DOM; 2.88 turns (~15s) via streaming Batch DSL + &lt;40ms Swift daemon; 1-turn HD Ask Screen.
+                </td>
+                <td data-en="Cloud-coupled vision/action loop; not publicly benchmarked or locally inspectable while gated behind closed waitlist." data-zh="依赖云端闭源链路；目前仍处于 Waitlist 封闭状态，普通用户无法本地部署或独立压测。">
+                  Cloud-coupled vision/action loop; not publicly benchmarked or locally inspectable while gated behind closed waitlist.
+                </td>
+                <td data-en="30–60s+ per multi-step task due to repeated full-screen capture + single-step VLM roundtrip on every action." data-zh="每次点击和输入都需重新截全屏并等待视觉大模型往返，多步任务普遍耗时 30–60s 以上。">
+                  30–60s+ per multi-step task due to repeated full-screen capture + single-step VLM roundtrip on every action.
+                </td>
+              </tr>
+
+              <tr>
+                <td><strong data-en="macOS Native Integration" data-zh="macOS 原生系统融合">macOS Native Integration</strong></td>
+                <td class="col-opendive" data-en="Zero-dependency Swift/AppKit menu bar app & opendive-mac-bridge (ScreenCaptureKit + AXUIElement + CGEvent), multi-display CGDisplayIsBuiltin targeting, Liquid Glass HUD & Dynamic Island." data-zh="零依赖 Swift/AppKit 原生菜单栏应用与守护桥接（ScreenCaptureKit + AXUIElement + CGEvent），支持 CGDisplayIsBuiltin 多屏定向采集、Liquid Glass 悬浮层与灵动岛。">
+                  Zero-dependency Swift/AppKit menu bar app &amp; opendive-mac-bridge (ScreenCaptureKit + AXUIElement + CGEvent), multi-display CGDisplayIsBuiltin targeting, Liquid Glass HUD &amp; Dynamic Island.
+                </td>
+                <td data-en="Proprietary macOS client; closed binary and protocol with no user-inspectable native source." data-zh="闭源专有客户端，原生桥接协议与系统权限调用链路不可审查或二次定制。">
+                  Proprietary macOS client; closed binary and protocol with no user-inspectable native source.
+                </td>
+                <td data-en="Heavy Electron RAM footprint or brittle AppleScript/JXA subprocess spawns per step, often losing focus across spaces/displays." data-zh="Electron 内存占用高，或每步临时拉起 AppleScript/JXA 子进程，多显示器切换易丢焦点。">
+                  Heavy Electron RAM footprint or brittle AppleScript/JXA subprocess spawns per step, often losing focus across spaces/displays.
+                </td>
+              </tr>
+
+              <tr>
+                <td><strong data-en="Safety & Privacy" data-zh="隐私保护与安全护栏">Safety &amp; Privacy</strong></td>
+                <td class="col-opendive" data-en="In-place Confirm Ring (ConfirmRingPanel), Pre-Capture Privacy Shield before pixels leave screen, Zero Implicit Mic, 0600 local SQLite memory, DisplayFrameFence & CryptoKit SHA-256 updater." data-zh="高危操作原地弹出 Confirm Ring 确认环，密码/无痕窗口在抓屏前拦截，严格零隐式开麦，0600 本地 SQLite 记忆，DisplayFrameFence 防误点熔断及 SHA-256 更新校验。">
+                  In-place Confirm Ring (ConfirmRingPanel), Pre-Capture Privacy Shield before pixels leave screen, Zero Implicit Mic, 0600 local SQLite memory, DisplayFrameFence &amp; CryptoKit SHA-256 updater.
+                </td>
+                <td data-en="Managed cloud privacy posture tied to OpenAI account policies; no local 0600 SQLite control or open-source auditability." data-zh="受限于云端账号策略与服务端托管，缺乏可审计的本地源码及本机 0600 隐私隔离。">
+                  Managed cloud privacy posture tied to OpenAI account policies; no local 0600 SQLite control or open-source auditability.
+                </td>
+                <td data-en="Typically captures full screen unconditionally and sends screenshots straight to cloud APIs without pre-capture redaction or local confirm gates." data-zh="多数直接全屏截图并上传云端模型，缺少抓屏前置屏蔽、坐标确认环与切窗防误点校验。">
+                  Typically captures full screen unconditionally and sends screenshots straight to cloud APIs without pre-capture redaction or local confirm gates.
+                </td>
+              </tr>
+
+              <tr>
+                <td><strong data-en="Models & Cost" data-zh="模型选择与使用成本">Models &amp; Cost</strong></td>
+                <td class="col-opendive" data-en="MIT Open Source ($0 software cost) with full BYOK: Qwen3.8-Omni Realtime, Gemini Live, OpenAI Realtime, DeepSeek, Claude, GPT, Gemini & local Ollama + Adaptive Router." data-zh="MIT 开源免费（零软件订阅费），全量 BYOK：支持 Qwen3.8-Omni / Gemini / OpenAI Live 语音，以及 DeepSeek / Claude / GPT / Gemini / 本地 Ollama 与自适应路由。">
+                  MIT Open Source ($0 software cost) with full BYOK: Qwen3.8-Omni Realtime, Gemini Live, OpenAI Realtime, DeepSeek, Claude, GPT, Gemini &amp; local Ollama + Adaptive Router.
+                </td>
+                <td data-en="Locked to OpenAI subscription tiers and OpenAI-hosted models only; unavailable on waitlist." data-zh="绑定 OpenAI 付费订阅与指定模型，且目前仍受限于开放资格。">
+                  Locked to OpenAI subscription tiers and OpenAI-hosted models only; unavailable on waitlist.
+                </td>
+                <td data-en="Often hard-coded to a single VLM provider (e.g., Anthropic or OpenAI computer-use endpoint) with high per-task token burn." data-zh="常见硬编码单一视觉模型端点，每步传全图导致 Token 消耗高且无法混搭轻量路由。">
+                  Often hard-coded to a single VLM provider (e.g., Anthropic or OpenAI computer-use endpoint) with high per-task token burn.
+                </td>
+              </tr>
+
+              <tr>
+                <td><strong data-en="Extensibility" data-zh="自动化与扩展生态">Extensibility</strong></td>
+                <td class="col-opendive" data-en="Record-by-demonstration {{param}} Macros, 7-executor Workflows, .opendive-pack.json Skill Packs, App Playbooks, plus 12-tool MCP Server & stdio/SSE MCP Client." data-zh="演示录制 {{param}} 参数化宏、7 执行器多步工作流、.opendive-pack.json 技能包、应用 Playbooks，以及 12 工具 MCP Server + 外部 stdio/SSE MCP 客户端。">
+                  Record-by-demonstration {{param}} Macros, 7-executor Workflows, .opendive-pack.json Skill Packs, App Playbooks, plus 12-tool MCP Server &amp; stdio/SSE MCP Client.
+                </td>
+                <td data-en="Fixed vendor feature set with no local Skill Pack export, local macro DSL, or self-hosted MCP server bridge." data-zh="能力由官方预设，不支持本地技能包导出、参数化宏 DSL 或自托管 MCP 双向桥接。">
+                  Fixed vendor feature set with no local Skill Pack export, local macro DSL, or self-hosted MCP server bridge.
+                </td>
+                <td data-en="Prompt-only scripts; rarely supports parameterized macros, pre-flight security-checked skill bundles, or bidirectional MCP." data-zh="多以单条 Prompt 脚本为主，通常缺少参数化宏录制、安全预检技能包与双向 MCP 集成。">
+                  Prompt-only scripts; rarely supports parameterized macros, pre-flight security-checked skill bundles, or bidirectional MCP.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-eyebrow" data-en="Developer FAQ" data-zh="开发者常见问题">Developer FAQ</span>
+          <h2 data-en="Frequently Asked Questions" data-zh="关于 OpenDive 的四个核心问题">Frequently Asked Questions</h2>
+        </div>
+
+        <div class="faq-list">
+          <article class="faq-item">
+            <h3 data-en="1. How does OpenDive run 2–30× faster than pure-vision agents?" data-zh="1. OpenDive 为什么能比纯视觉 Agent 快 2–30 倍？">
+              1. How does OpenDive run 2–30× faster than pure-vision agents?
+            </h3>
+            <p
+              data-en="Instead of taking a full screenshot and calling a vision LLM on every click, OpenDive routes tasks across 4 channels: 0-LLM local AX fuzzy matching & slash macros (359 ms), focus-free Chrome/Arc CDP DOM (~10 ms), streaming Batch DSL dispatched over a persistent Swift daemon (<40ms per action, averaging 2.88 turns / ~15s), and 1-turn HD Ask Screen."
+              data-zh="OpenDive 不会每点击一次就重新截全屏请求视觉大模型，而是按四通道智能路由：本地 AX 控件匹配与参数化宏（359 ms 零模型调用）、Chrome/Arc CDP 直连 DOM（~10 ms）、常驻 Swift 守护进程配合流式批处理 DSL（单步 <40ms，多步平均 2.88 轮 / ~15s）以及单轮高清只读问屏。"
+            >
+              Instead of taking a full screenshot and calling a vision LLM on every click, OpenDive routes tasks across 4 channels: 0-LLM local AX fuzzy matching &amp; slash macros (359 ms), focus-free Chrome/Arc CDP DOM (~10 ms), streaming Batch DSL dispatched over a persistent Swift daemon (&lt;40ms per action, averaging 2.88 turns / ~15s), and 1-turn HD Ask Screen.
+            </p>
+          </article>
+
+          <article class="faq-item">
+            <h3 data-en="2. Can I use my own models and avoid vendor lock-in?" data-zh="2. 是否必须使用指定云端账号？支持哪些模型与本地部署？">
+              2. Can I use my own models and avoid vendor lock-in?
+            </h3>
+            <p
+              data-en="Yes. OpenDive is MIT-licensed and 100% BYOK. Plug in Qwen3.8-Omni Realtime, Gemini Live, OpenAI Realtime, DeepSeek, Claude, GPT, Gemini, or local Ollama models, and let the Adaptive Model Router choose Balanced, Fast, Cost-Saving, or Accurate execution per task."
+              data-zh="完全自由。OpenDive 基于 MIT 开源协议且全量 BYOK：支持 Qwen3.8-Omni Realtime、Gemini Live、OpenAI Realtime、DeepSeek、Claude、GPT、Gemini 以及本地 Ollama，还可通过自适应路由为不同任务自动切换均衡/极速/省钱/高精度策略。"
+            >
+              Yes. OpenDive is MIT-licensed and 100% BYOK. Plug in Qwen3.8-Omni Realtime, Gemini Live, OpenAI Realtime, DeepSeek, Claude, GPT, Gemini, or local Ollama models, and let the Adaptive Model Router choose Balanced, Fast, Cost-Saving, or Accurate execution per task.
+            </p>
+          </article>
+
+          <article class="faq-item">
+            <h3 data-en="3. How does OpenDive protect passwords, private browser tabs, and my microphone?" data-zh="3. 如何保证主力机上的密码窗口、隐私标签页与麦克风安全？">
+              3. How does OpenDive protect passwords, private browser tabs, and my microphone?
+            </h3>
+            <p
+              data-en="Pre-Capture Privacy Shield inspects the frontmost app/window before ScreenCaptureKit captures pixels and halts on password managers, incognito windows, or your blocklist. The mic never activates implicitly, Desktop Memory is stored locally in 0600 SQLite with secret filtering, and sensitive actions pause at an in-place Confirm Ring."
+              data-zh="抓屏前隐私护栏会在 ScreenCaptureKit 捕获像素之前检查前台窗口，遇到密码管理器、无痕窗口或自定义屏蔽列表立即熔断；麦克风绝不隐式启动；个人记忆仅保存在本机 0600 权限 SQLite 并自动拦截密钥；高危动作会在坐标原地弹出 Confirm Ring 确认环。"
+            >
+              Pre-Capture Privacy Shield inspects the frontmost app/window before ScreenCaptureKit captures pixels and halts on password managers, incognito windows, or your blocklist. The mic never activates implicitly, Desktop Memory is stored locally in 0600 SQLite with secret filtering, and sensitive actions pause at an in-place Confirm Ring.
+            </p>
+          </article>
+
+          <article class="faq-item">
+            <h3 data-en="4. How do I install OpenDive and handle the first-run Gatekeeper prompt?" data-zh="4. 如何安装 OpenDive，首次启动遇到 Gatekeeper 提示怎么处理？">
+              4. How do I install OpenDive and handle the first-run Gatekeeper prompt?
+            </h3>
+            <p
+              data-en="Install via Homebrew (brew tap tony-sha/tap && brew install --cask opendive) or download OpenDive-v1.0.1-arm64.dmg from GitHub Releases. Since open-source builds are locally signed without paid Apple notarization yet, run xattr -cr /Applications/OpenDive.app once in Terminal if Gatekeeper warns on first launch."
+              data-zh="可通过 Homebrew（brew tap tony-sha/tap && brew install --cask opendive）安装，或从 GitHub Releases 下载 OpenDive-v1.0.1-arm64.dmg。因开源版本暂未做付费 Apple 公证，首次从浏览器下载打开如遇 Gatekeeper 拦截，在终端执行一次 xattr -cr /Applications/OpenDive.app 即可放行。"
+            >
+              Install via Homebrew (brew tap tony-sha/tap &amp;&amp; brew install --cask opendive) or download OpenDive-v1.0.1-arm64.dmg from GitHub Releases. Since open-source builds are locally signed without paid Apple notarization yet, run xattr -cr /Applications/OpenDive.app once in Terminal if Gatekeeper warns on first launch.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div class="glass-stage" style="text-align: center; padding: 32px 24px;">
+          <h2 style="margin: 0 0 12px;" data-en="Try OpenDive v1.0.1 on Your Mac Today" data-zh="立即在你的 Mac 上体验 OpenDive v1.0.1">
+            Try OpenDive v1.0.1 on Your Mac Today
+          </h2>
+          <p style="margin: 0 auto 22px; max-width: 640px; color: var(--text-secondary);" data-en="MIT-licensed, self-contained Apple Silicon .app bundle with Homebrew Cask support." data-zh="MIT 开源协议，自包含 Apple Silicon 应用包，支持 Homebrew Cask 一键安装。">
+            MIT-licensed, self-contained Apple Silicon .app bundle with Homebrew Cask support.
+          </p>
+
+          <div class="cmd-bar">
+            <code>brew tap tony-sha/tap &amp;&amp; brew install --cask opendive</code>
+            <button
+              class="copy-btn"
+              type="button"
+              data-copy="brew tap tony-sha/tap && brew install --cask opendive"
+              data-en="Copy"
+              data-zh="复制"
+            >
+              Copy
+            </button>
+          </div>
+
+          <div class="cta-row">
+            <a
+              class="btn-primary"
+              href="https://github.com/tony-sha/opendive/releases/latest"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-en="Download DMG v1.0.1"
+              data-zh="下载 DMG v1.0.1"
+            >
+              Download DMG v1.0.1
+            </a>
+            <a
+              class="btn-secondary"
+              href="https://github.com/tony-sha/opendive"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-en="Star on GitHub"
+              data-zh="前往 GitHub Star"
+            >
+              Star on GitHub
+            </a>
+            <a class="btn-secondary" href="../" data-en="← Back to Home" data-zh="← 返回首页">
+              ← Back to Home
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div data-en="OpenDive v1.0.1 · MIT License · Open-Source macOS Skydive Alternative" data-zh="OpenDive v1.0.1 · MIT 开源协议 · 面向 macOS 的开源 Skydive 平替">
+        OpenDive v1.0.1 · MIT License · Open-Source macOS Skydive Alternative
+      </div>
+      <div class="footer-links">
+        <a href="../" data-en="Home" data-zh="首页">Home</a>
+        <a href="https://github.com/tony-sha/opendive" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/tony-sha/opendive/releases/latest" target="_blank" rel="noopener noreferrer" data-en="Releases" data-zh="版本下载">Releases</a>
+        <a href="../sitemap.xml">Sitemap</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>
