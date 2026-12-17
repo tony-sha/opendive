@@ -76,6 +76,7 @@ export const App: React.FC = () => {
   const [openingPermission, setOpeningPermission] = useState<PermissionKey | null>(null);
   const [composerVisible, setComposerVisible] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [nativeAudioPlayback, setNativeAudioPlayback] = useState(false);
   const [scale, setScale] = useState(1);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -298,8 +299,16 @@ export const App: React.FC = () => {
             if (d.telemetry) setTelemetry(d.telemetry as TelemetrySummary);
             if (Array.isArray(d.providers)) setProviders(d.providers as ProviderDescriptor[]);
             if (d.providerCatalog) setProviderCatalog(d.providerCatalog as ProviderCatalog);
+            if (typeof d.nativeAudioPlayback === "boolean") {
+              setNativeAudioPlayback(d.nativeAudioPlayback);
+            }
             setHistoryRefreshSignal((n) => n + 1);
             void refreshState();
+          } else if (env.type === "live.state" || env.type === "live.stopped") {
+            const d = env.data as Record<string, unknown>;
+            if (typeof d.nativeAudioPlayback === "boolean") {
+              setNativeAudioPlayback(d.nativeAudioPlayback);
+            }
           } else if (env.type === "settings.updated") {
             setSettings((prev) => ({
               ...(env.data.settings as OpenDiveSettings),
@@ -613,6 +622,8 @@ export const App: React.FC = () => {
               onCancelConfirm={() => sendWs("confirm.cancel")}
               onSubscribeLiveEvents={subscribeLiveEvents}
               onSendWs={sendWs}
+              platform={platform ?? "macos"}
+              nativeAudioPlayback={nativeAudioPlayback}
             />
 
             <GlassComposer

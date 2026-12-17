@@ -1,6 +1,6 @@
 cask "opendive" do
-  version "1.0.0"
-  sha256 "aca0f2203999b1a191a7eb8456bf46d28cdeb1a0a4558ea4f55b28b0394c0c85"
+  version "1.0.1"
+  sha256 "02ddc99f88ac725faa03bd1914d45e65e2dd0b5d9d08e6c9bbc510acc6363823"
 
   url "https://github.com/tony-sha/opendive/releases/download/v#{version}/OpenDive-v#{version}-arm64.dmg"
   name "OpenDive"
@@ -13,7 +13,7 @@ cask "opendive" do
   end
 
   depends_on arch: :arm64
-  depends_on macos: ">= :sonoma"
+  depends_on macos: :sonoma
 
   app "OpenDive.app"
 

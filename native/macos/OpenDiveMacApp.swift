@@ -5580,16 +5580,48 @@ final class OnboardingPanel: NSPanel {
     }
 }
 
+// MARK: - 本地调试日志（安全记录运行态指标，绝不输出任何密钥或音频明文）
+
+private let openDiveDebugLogQueue = DispatchQueue(label: "oss.opendive.debuglog")
+
+func appendOpenDiveLog(_ message: String) {
+    let ts = ISO8601DateFormatter().string(from: Date())
+    let line = "[\(ts)] \(message)\n"
+    openDiveDebugLogQueue.async {
+        let logPath = "/tmp/opendive.log"
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: logPath) {
+            fm.createFile(atPath: logPath, contents: nil)
+        }
+        if let fh = FileHandle(forWritingAtPath: logPath),
+           let data = line.data(using: .utf8) {
+            defer { try? fh.close() }
+            fh.seekToEndOfFile()
+            fh.write(data)
+        }
+    }
+}
+
 // MARK: - 原生双向语音引擎（24kHz PCM16 推流 + 实时播报 + 本地 SFSpeechRecognizer 兜底）
 
 final class NativeVoiceStreamer {
     private let stateLock = NSLock()
+    private let playbackQueue = DispatchQueue(label: "oss.opendive.voice.playback")
     private let captureEngine = AVAudioEngine()
     private let playbackEngine = AVAudioEngine()
     private let playerNode = AVAudioPlayerNode()
     private var converter: AVAudioConverter?
     private let targetFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24000, channels: 1, interleaved: true)!
-    private let playbackFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24000, channels: 1, interleaved: false)!
+    private var activePlaybackFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24000, channels: 1, interleaved: false)!
+    private var currentPlaybackSampleRate: Int = 24000
+    private var playbackAttached = false
+    private var playbackConnected = false
+    private var playbackNeedsReconfigure = false
+    private var playbackChunkCounter: Int = 0
+    private var pendingBufferCount: Int = 0
+    private var playbackEpoch: UInt64 = 0
+    private var configChangeObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
 
     private var speechRecognizer: SFSpeechRecognizer?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
@@ -5622,60 +5654,246 @@ final class NativeVoiceStreamer {
     var onVoiceConfirmDecision: ((String) -> Void)?
     var onStatus: ((String) -> Void)?
     var onPermissionUpdated: (() -> Void)?
+    var onPlaybackActivityChanged: ((Bool) -> Void)?
 
     private var isEnglish: Bool { language == "en-US" }
 
     init() {
-        setupPlayback()
+        observePlaybackRouteChanges()
+        playbackQueue.async { [weak self] in
+            _ = self?.ensurePlaybackReadyOnQueue(sampleRateHz: 24000, startPlaying: false)
+        }
     }
 
-    private func setupPlayback() {
-        playbackEngine.attach(playerNode)
-        playbackEngine.connect(playerNode, to: playbackEngine.mainMixerNode, format: playbackFormat)
+    deinit {
+        if let obs = configChangeObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let obs = wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
+    }
+
+    private func observePlaybackRouteChanges() {
+        configChangeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: playbackEngine,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self = self else { return }
+            self.playbackQueue.async { [weak self] in
+                guard let self = self else { return }
+                self.playbackNeedsReconfigure = true
+                appendOpenDiveLog("[LiveAudio] AVAudioEngineConfigurationChange detected -> reconfiguring playback graph")
+                _ = self.ensurePlaybackReadyOnQueue(sampleRateHz: self.currentPlaybackSampleRate, startPlaying: false)
+            }
+        }
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self = self else { return }
+            self.playbackQueue.async { [weak self] in
+                guard let self = self else { return }
+                self.playbackNeedsReconfigure = true
+                appendOpenDiveLog("[LiveAudio] System wake detected -> refreshing playback engine")
+            }
+        }
+    }
+
+    private func rebuildPlaybackGraphOnQueue(sampleRateHz: Int) -> AVAudioFormat? {
+        let srcRate = max(8000, min(48000, sampleRateHz))
+        guard let fmt = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: Double(srcRate),
+            channels: 1,
+            interleaved: false
+        ) else {
+            playbackReady = false
+            return nil
+        }
+
+        if playbackEngine.isRunning {
+            playbackEngine.stop()
+        }
+        if playbackConnected {
+            playbackEngine.disconnectNodeOutput(playerNode)
+            playbackConnected = false
+        }
+        if !playbackAttached {
+            playbackEngine.attach(playerNode)
+            playbackAttached = true
+        }
+
+        playbackEngine.connect(playerNode, to: playbackEngine.mainMixerNode, format: fmt)
+        playbackConnected = true
+        playbackEngine.mainMixerNode.outputVolume = 1.0
+        playerNode.volume = 1.0
+        playbackEngine.prepare()
+
         do {
             try playbackEngine.start()
-            playerNode.play()
-            playbackReady = true
+            activePlaybackFormat = fmt
+            currentPlaybackSampleRate = srcRate
+            playbackNeedsReconfigure = false
+            playbackReady = playbackEngine.isRunning
+            let outFmt = playbackEngine.outputNode.outputFormat(forBus: 0)
+            appendOpenDiveLog("[LiveAudio] playback graph ready rate=\(srcRate)Hz engineRunning=\(playbackEngine.isRunning) hwOutRate=\(Int(outFmt.sampleRate))Hz hwOutCh=\(outFmt.channelCount)")
+            return fmt
         } catch {
-            playbackReady = false
+            appendOpenDiveLog("[LiveAudio] playbackEngine.start() failed: \(error.localizedDescription); resetting graph")
+            playbackEngine.reset()
+            playbackConnected = false
+            playbackAttached = false
+            playbackEngine.attach(playerNode)
+            playbackAttached = true
+            playbackEngine.connect(playerNode, to: playbackEngine.mainMixerNode, format: fmt)
+            playbackConnected = true
+            playbackEngine.mainMixerNode.outputVolume = 1.0
+            playerNode.volume = 1.0
+            playbackEngine.prepare()
+            do {
+                try playbackEngine.start()
+                activePlaybackFormat = fmt
+                currentPlaybackSampleRate = srcRate
+                playbackNeedsReconfigure = false
+                playbackReady = playbackEngine.isRunning
+                appendOpenDiveLog("[LiveAudio] playback graph recovered after reset rate=\(srcRate)Hz engineRunning=\(playbackEngine.isRunning)")
+                return fmt
+            } catch {
+                playbackReady = false
+                appendOpenDiveLog("[LiveAudio] playback graph recovery failed: \(error.localizedDescription)")
+                return nil
+            }
         }
+    }
+
+    private func ensurePlaybackReadyOnQueue(sampleRateHz: Int, startPlaying: Bool = true) -> AVAudioFormat? {
+        let srcRate = max(8000, min(48000, sampleRateHz))
+        if playbackNeedsReconfigure || !playbackAttached || !playbackConnected || currentPlaybackSampleRate != srcRate {
+            guard let fmt = rebuildPlaybackGraphOnQueue(sampleRateHz: srcRate) else {
+                return nil
+            }
+            if startPlaying && playbackEngine.isRunning && !playerNode.isPlaying {
+                playerNode.play()
+            }
+            return fmt
+        }
+
+        if !playbackEngine.isRunning {
+            playbackEngine.prepare()
+            do {
+                try playbackEngine.start()
+                playbackReady = playbackEngine.isRunning
+                appendOpenDiveLog("[LiveAudio] restarted stopped playbackEngine running=\(playbackEngine.isRunning)")
+            } catch {
+                appendOpenDiveLog("[LiveAudio] restart failed (\(error.localizedDescription)); rebuilding graph")
+                playbackNeedsReconfigure = true
+                guard let fmt = rebuildPlaybackGraphOnQueue(sampleRateHz: srcRate) else {
+                    return nil
+                }
+                if startPlaying && playbackEngine.isRunning && !playerNode.isPlaying {
+                    playerNode.play()
+                }
+                return fmt
+            }
+        }
+
+        if startPlaying && playbackEngine.isRunning && !playerNode.isPlaying {
+            playerNode.play()
+        }
+        return activePlaybackFormat
     }
 
     func playPcm16Base64(_ b64: String, sampleRateHz: Int = 24000) {
-        guard playbackReady, let data = Data(base64Encoded: b64), data.count >= 2 else { return }
-        let inCount = data.count / 2
+        guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters), data.count >= 2 else {
+            return
+        }
         let srcRate = max(8000, min(48000, sampleRateHz))
-        let outCount = srcRate == 24000 ? inCount : max(1, Int((Double(inCount) * 24000.0 / Double(srcRate)).rounded()))
-        guard let buf = AVAudioPCMBuffer(pcmFormat: playbackFormat, frameCapacity: AVAudioFrameCount(outCount)) else { return }
-        buf.frameLength = AVAudioFrameCount(outCount)
-        if let floatCh = buf.floatChannelData?[0] {
-            data.withUnsafeBytes { raw in
-                let i16 = raw.bindMemory(to: Int16.self)
-                if srcRate == 24000 || inCount < 2 || outCount < 2 {
-                    for i in 0..<outCount {
-                        let idx = min(inCount - 1, i)
-                        floatCh[i] = Float(i16[idx]) / 32768.0
-                    }
-                } else {
-                    let ratio = Double(inCount - 1) / Double(outCount - 1)
-                    for i in 0..<outCount {
-                        let pos = Double(i) * ratio
-                        let idx = Int(pos)
-                        let frac = Float(pos - Double(idx))
-                        let s0 = Float(i16[idx]) / 32768.0
-                        let s1 = idx + 1 < inCount ? Float(i16[idx + 1]) / 32768.0 : s0
-                        floatCh[i] = s0 + (s1 - s0) * frac
+        let sampleCount = data.count / 2
+        guard sampleCount > 0 else { return }
+
+        var samples = [Float](repeating: 0, count: sampleCount)
+        var sumSq: Double = 0
+        data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            for i in 0..<sampleCount {
+                let lo = UInt16(bytes[i * 2])
+                let hi = UInt16(bytes[i * 2 + 1])
+                let signed = Int16(bitPattern: lo | (hi << 8))
+                let norm = Float(signed) / 32768.0
+                samples[i] = norm
+                sumSq += Double(norm) * Double(norm)
+            }
+        }
+        let rms = sqrt(sumSq / Double(sampleCount))
+
+        playbackQueue.async { [weak self] in
+            guard let self = self else { return }
+            guard let fmt = self.ensurePlaybackReadyOnQueue(sampleRateHz: srcRate, startPlaying: true),
+                  let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(sampleCount)),
+                  let floatCh = buf.floatChannelData?[0] else {
+                appendOpenDiveLog("[LiveAudio] skipped chunk: playback engine unavailable")
+                return
+            }
+            buf.frameLength = AVAudioFrameCount(sampleCount)
+            samples.withUnsafeBufferPointer { src in
+                if let base = src.baseAddress {
+                    floatCh.update(from: base, count: sampleCount)
+                }
+            }
+
+            self.playbackChunkCounter += 1
+            let chunkNum = self.playbackChunkCounter
+            self.pendingBufferCount += 1
+            let wasIdle = (self.pendingBufferCount == 1)
+            let epochSnapshot = self.playbackEpoch
+
+            self.playerNode.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                guard let self = self else { return }
+                self.playbackQueue.async {
+                    guard self.playbackEpoch == epochSnapshot else { return }
+                    self.pendingBufferCount = max(0, self.pendingBufferCount - 1)
+                    if self.pendingBufferCount == 0 {
+                        DispatchQueue.main.async {
+                            self.onPlaybackActivityChanged?(false)
+                        }
                     }
                 }
             }
-            playerNode.scheduleBuffer(buf, completionHandler: nil)
-            if !playerNode.isPlaying { playerNode.play() }
+            if !self.playerNode.isPlaying && self.playbackEngine.isRunning {
+                self.playerNode.play()
+            }
+            if wasIdle {
+                DispatchQueue.main.async {
+                    self.onPlaybackActivityChanged?(true)
+                }
+            }
+            if chunkNum <= 3 || chunkNum % 25 == 0 {
+                let rmsStr = String(format: "%.4f", rms)
+                appendOpenDiveLog("[LiveAudio] playing chunk #\(chunkNum) samples=\(sampleCount) bytes=\(data.count) rate=\(srcRate)Hz rms=\(rmsStr) engineRunning=\(self.playbackEngine.isRunning) playerPlaying=\(self.playerNode.isPlaying)")
+            }
         }
     }
 
-    func stopPlayback() {
-        playerNode.stop()
-        playerNode.play()
+    func stopPlayback(reason: String = "stop") {
+        playbackQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.playbackEpoch &+= 1
+            self.pendingBufferCount = 0
+            self.playbackChunkCounter = 0
+            if self.playbackAttached {
+                self.playerNode.stop()
+                if self.playbackEngine.isRunning {
+                    self.playerNode.play()
+                }
+            }
+            appendOpenDiveLog("[LiveAudio] stopPlayback reason=\(reason) engineRunning=\(self.playbackEngine.isRunning) playerPlaying=\(self.playerNode.isPlaying)")
+            DispatchQueue.main.async {
+                self.onPlaybackActivityChanged?(false)
+            }
+        }
     }
 
     func start(enableLocalAsr: Bool) {
@@ -9139,6 +9357,13 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         voice.onPermissionUpdated = { [weak self] in
             self?.refreshPermissions(postToServer: true)
         }
+        voice.onPlaybackActivityChanged = { [weak self] playing in
+            guard let self = self else { return }
+            if self.liveIslandSpeaking != playing {
+                self.liveIslandSpeaking = playing
+                self.refreshLiveCompanionIsland()
+            }
+        }
     }
 
     private func registerGlobalControlSpaceHotkey() {
@@ -9289,7 +9514,10 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     private func connectWebSocket() {
         reconnectScheduled = false
         wsTask?.cancel(with: .goingAway, reason: nil)
-        let task = wsSession.webSocketTask(with: wsURL)
+        var req = URLRequest(url: wsURL)
+        req.setValue("macos-native", forHTTPHeaderField: "X-OpenDive-Client")
+        let task = wsSession.webSocketTask(with: req)
+        task.maximumMessageSize = 16 * 1024 * 1024
         wsTask = task
         task.resume()
         receiveNext(task: task)
@@ -9415,6 +9643,7 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
 
         if type == "session.created" {
             supervisor.markWebSocketConnected()
+            sendJSON(["type": "client.hello", "data": ["client": "macos-native", "audioPlayback": true]])
             var catalogFromBoot: ProviderCatalogResponse?
             if let catObj = payload["providerCatalog"],
                let catData = try? JSONSerialization.data(withJSONObject: catObj),
@@ -9605,14 +9834,18 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         if type == "live.stopped" || type == "live.state" {
             let activeFlag = (type == "live.stopped") ? false : (payload["active"] as? Bool)
             let eventType = (payload["eventType"] as? String) ?? ""
+            let isBargeIn = (eventType == "barge_in") || (payload["bargeIn"] as? Bool == true)
+            if isBargeIn || type == "live.stopped" {
+                self.voice.stopPlayback(reason: type == "live.stopped" ? "live.stopped" : "barge_in")
+            }
             let modelStr = ((payload["model"] as? String) ?? (payload["provider"] as? String) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             DispatchQueue.main.async {
                 if !modelStr.isEmpty {
                     self.liveActiveModelLabel = self.cleanDisplayModelName(modelStr)
                 }
-                if eventType == "barge_in" || type == "live.stopped" {
-                    self.voice.stopPlayback()
+                if isBargeIn || type == "live.stopped" {
+                    self.liveIslandSpeaking = false
                 }
                 if activeFlag == false {
                     self.liveActiveModelLabel = ""
@@ -9642,11 +9875,15 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         }
 
         if type == "output.audio.delta" {
-            if let b64 = payload["audio"] as? String {
-                let rate = (payload["sampleRateHz"] as? NSNumber)?.intValue ?? 24000
+            if let b64 = (payload["audio"] as? String) ?? (json["audio"] as? String) {
+                let rate = (payload["sampleRateHz"] as? NSNumber)?.intValue
+                    ?? (json["sampleRateHz"] as? NSNumber)?.intValue
+                    ?? 24000
+                // Regardless of speakReplies / mic state, Live or output.audio.delta always plays directly.
                 voice.playPcm16Base64(b64, sampleRateHz: rate)
-                if payload["live"] as? Bool == true {
-                    DispatchQueue.main.async {
+                let isLiveAudio = (payload["live"] as? Bool == true) || (json["live"] as? Bool == true)
+                DispatchQueue.main.async {
+                    if isLiveAudio || self.isLiveCompanionActive {
                         self.liveIslandSpeaking = true
                         self.refreshLiveCompanionIsland()
                     }

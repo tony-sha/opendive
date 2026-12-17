@@ -615,6 +615,7 @@ export interface HistoryEntry {
 export type OpenDiveEventType =
   | "session.create"
   | "session.created"
+  | "client.hello"
   | "settings.update"
   | "settings.updated"
   | "input.text.append"
