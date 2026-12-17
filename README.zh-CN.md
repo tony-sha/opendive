@@ -6,6 +6,7 @@
   <p>零依赖自包含独立菜单栏应用 · Apple 瓷白浅色 / 黑曜石深色多主题 · 本地桌面记忆 · 自适应智能路由 · 48 项横向评测</p>
 
   <p>
+    <a href="https://tony-sha.github.io/opendive/?lang=zh"><img src="https://img.shields.io/badge/%E5%AE%98%E7%BD%91-OpenDive%20Website-2563eb?style=flat-square" alt="官方网站" /></a>
     <a href="./README.md"><img src="https://img.shields.io/badge/lang-English-0ea5e9?style=flat-square" alt="English" /></a>
     <a href="./README.zh-CN.md"><img src="https://img.shields.io/badge/lang-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-38bdf8?style=flat-square" alt="简体中文" /></a>
     <a href="https://github.com/tony-sha/opendive/releases/tag/v1.0.1"><img src="https://img.shields.io/badge/release-v1.0.1-10b981?style=flat-square" alt="Release v1.0.1" /></a>
@@ -14,6 +15,10 @@
   </p>
 
   <p>
+    <strong><a href="https://tony-sha.github.io/opendive/?lang=zh">官方网站</a></strong>
+    &nbsp;·&nbsp;
+    <strong><a href="https://tony-sha.github.io/opendive/skydive-alternative/?lang=zh">对比 OpenAI Skydive</a></strong>
+    &nbsp;·&nbsp;
     <strong><a href="https://github.com/tony-sha/opendive/releases/download/v1.0.1/OpenDive-v1.0.1-arm64.dmg">下载 OpenDive-v1.0.1-arm64.dmg</a></strong>
     &nbsp;·&nbsp;
     <a href="#v100-全新旗舰能力">v1.0.0 全新能力</a>
@@ -26,9 +31,18 @@
   </p>
 </div>
 
+<p align="center">
+  <a href="https://tony-sha.github.io/opendive/?lang=zh#demo">
+    <img src="docs/assets/banner-zh.png" alt="OpenDive — 观看 1080p 实机演示与交互式官网展示" width="100%" />
+  </a>
+</p>
+<p align="center">
+  <strong><a href="https://tony-sha.github.io/opendive/?lang=zh#demo">▶ 前往官网观看 1080p 实机演示视频与交互式界面展示</a></strong>
+</p>
+
 ---
 
-**OpenDive (`opendive`)** 是一款开源跨平台桌面 AI 助手。它将零依赖 Swift/AppKit 原生 macOS 菜单栏与多屏 Liquid Glass 悬浮叠加层，和**可选全双工多模态 Live 实时陪伴**、**100% 本地 `0600` SQLite 个人桌面记忆**、**可编排多步工作流引擎**、**历史驱动自适应模型路由**、**技能包商店（`.opendive-pack.json`）** 以及全新 **Apple 瓷白浅色（默认）/ 深空黑曜石 / 跟随系统** 4-Tab 极简控制中心融为一体。
+**OpenDive (`opendive`)** 是一款面向 macOS 的开源 OpenAI Skydive 原生平替，搭载 **2–30× 加速的四通道混合执行引擎**。它将零依赖 Swift/AppKit 原生 macOS 菜单栏与多屏 Liquid Glass 悬浮叠加层，和**可选全双工多模态 Live 实时陪伴**、**100% 本地 `0600` SQLite 个人桌面记忆**、**可编排多步工作流引擎**、**历史驱动自适应模型路由**、**技能包商店（`.opendive-pack.json`）** 以及全新 **Apple 瓷白浅色（默认）/ 深空黑曜石 / 跟随系统** 4-Tab 极简控制中心融为一体。
 
 ## 界面预览
 
