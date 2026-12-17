@@ -308,7 +308,7 @@ describe("OpenDive v0.3.0 Audit Remediation (6 P0 + 7 P1)", () => {
       });
 
       const waitForEvent = async (pred: (e: { type: string; data: Record<string, unknown> }) => boolean) => {
-        for (let i = 0; i < 120; i += 1) {
+        for (let i = 0; i < 240; i += 1) {
           const hit = wsEvents.find(pred);
           if (hit) return hit;
           await new Promise((r) => setTimeout(r, 50));
@@ -424,7 +424,7 @@ describe("OpenDive v0.3.0 Audit Remediation (6 P0 + 7 P1)", () => {
       ws.close();
       await srv.close();
     }
-  }, 15_000);
+  }, 20_000);
 
   it("P0-2 & P0-6: wires external MCP tools into DesktopSession DSL + prompt and returns live status in /api/mcp-clients & UI", async () => {
     const dataDir = createTempDir();

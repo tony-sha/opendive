@@ -1,15 +1,17 @@
 // SettingsModal — Dynamic Multi-Subscription Model Catalog, Language Switch & OpenDive Settings
 
-import { Check, ChevronDown, ChevronRight, KeyRound, RefreshCw, Search, ShieldAlert, ShieldCheck, Sparkles, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, KeyRound, Monitor, Moon, RefreshCw, Search, ShieldAlert, ShieldCheck, Sparkles, Sun, X } from "lucide-react";
 import React, { useEffect, useMemo, useState } from "react";
-import type {
-  ApprovalPolicy,
-  CursorSpeed,
-  ExecutionMode,
-  ModelSpeed,
-  OpenDiveLanguage,
-  OpenDiveSettings,
-  ProviderKeys
+import {
+  normalizeTheme,
+  type ApprovalPolicy,
+  type CursorSpeed,
+  type ExecutionMode,
+  type ModelSpeed,
+  type OpenDiveLanguage,
+  type OpenDiveSettings,
+  type OpenDiveTheme,
+  type ProviderKeys
 } from "../../core/types";
 import type {
   ProviderCatalog,
@@ -19,6 +21,7 @@ import type {
   ProviderSourceStatus
 } from "../../providers/discovery";
 import { getUiCopy } from "../i18n";
+import { SmartRouterControl } from "./SmartRouterControl";
 
 interface SettingsModalProps {
   open: boolean;
@@ -36,11 +39,22 @@ const OVERLAY_COLORS = ["#38bdf8", "#a855f7", "#10b981", "#f43f5e", "#f59e0b", "
 const SOURCE_ORDER: ProviderSourceId[] = ["chatgpt", "claude", "agy", "deepseek", "magpie", "custom"];
 
 type KeyVendor = keyof ProviderKeys;
-const KEY_VENDORS: Array<{ id: KeyVendor; labelZh: string; labelEn: string }> = [
+const KEY_VENDORS: Array<{
+  id: KeyVendor;
+  labelZh: string;
+  labelEn: string;
+  placeholder?: string;
+}> = [
   { id: "openai", labelZh: "OpenAI API Key", labelEn: "OpenAI API Key" },
   { id: "anthropic", labelZh: "Anthropic API Key", labelEn: "Anthropic API Key" },
   { id: "gemini", labelZh: "Gemini API Key", labelEn: "Gemini API Key" },
-  { id: "deepseek", labelZh: "DeepSeek API Key", labelEn: "DeepSeek API Key" }
+  { id: "deepseek", labelZh: "DeepSeek API Key", labelEn: "DeepSeek API Key" },
+  {
+    id: "dashscope",
+    labelZh: "阿里云百炼 / DashScope（Qwen-Omni 实时陪伴）",
+    labelEn: "DashScope / Aliyun Bailian (Qwen-Omni Live)",
+    placeholder: "sk-... / sk-ws-..."
+  }
 ];
 
 function isHiddenLegacySpec(spec?: string): boolean {
@@ -49,27 +63,27 @@ function isHiddenLegacySpec(spec?: string): boolean {
 
 const STATUS_STYLE: Record<ProviderSourceStatus, { bg: string; border: string; text: string; dot: string }> = {
   connected: {
-    bg: "rgba(16,185,129,0.12)",
-    border: "rgba(16,185,129,0.38)",
-    text: "#6ee7b7",
+    bg: "var(--od-success-bg)",
+    border: "var(--od-success-border)",
+    text: "var(--od-success-text)",
     dot: "#10b981"
   },
   disabled: {
-    bg: "rgba(245,158,11,0.12)",
-    border: "rgba(245,158,11,0.38)",
-    text: "#fcd34d",
+    bg: "var(--od-warn-bg)",
+    border: "var(--od-warn-border)",
+    text: "var(--od-warn-text)",
     dot: "#f59e0b"
   },
   unconfigured: {
-    bg: "rgba(148,163,184,0.08)",
-    border: "rgba(148,163,184,0.22)",
-    text: "#94a3b8",
+    bg: "var(--od-surface-subtle)",
+    border: "var(--od-border)",
+    text: "var(--od-text-muted)",
     dot: "#64748b"
   },
   unavailable: {
-    bg: "rgba(244,63,94,0.12)",
-    border: "rgba(244,63,94,0.36)",
-    text: "#fda4af",
+    bg: "var(--od-danger-bg)",
+    border: "var(--od-danger-border)",
+    text: "var(--od-danger-text)",
     dot: "#f43f5e"
   }
 };
@@ -192,7 +206,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleSaveApiKeys = () => {
     const patchKeys: Record<string, string> = {};
-    for (const k of ["openai", "anthropic", "gemini", "deepseek", "custom"] as KeyVendor[]) {
+    for (const k of ["openai", "anthropic", "gemini", "deepseek", "dashscope", "custom"] as KeyVendor[]) {
       const val = keyDrafts[k]?.trim();
       if (val) {
         patchKeys[k] = val;
@@ -229,8 +243,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {/* Header */}
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
           <div>
-            <h2 style={{ fontSize: 18, fontWeight: 700 }}>{copy.settingsTitle}</h2>
-            <p style={{ fontSize: 11.5, color: "#94a3b8", marginTop: 2 }}>{copy.settingsSubtitle}</p>
+            <h2 style={{ fontSize: 18, fontWeight: 700, color: "var(--od-text)" }}>{copy.settingsTitle}</h2>
+            <p style={{ fontSize: 11.5, color: "var(--od-text-muted)", marginTop: 2 }}>{copy.settingsSubtitle}</p>
           </div>
           <button className="menubar-btn" onClick={onClose} aria-label={copy.closeSettingsLabel}>
             <X size={14} />
@@ -238,8 +252,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          {/* Section 1: Language */}
+          {/* Section 1: Theme & Language */}
           <SectionCard title={copy.sectionLanguage}>
+            <Field label={copy.themeLabel} hint={copy.themeHint}>
+              <div className="theme-segmented" role="radiogroup" aria-label={copy.themeLabel}>
+                {(
+                  [
+                    { value: "light", label: copy.themeLight, Icon: Sun },
+                    { value: "dark", label: copy.themeDark, Icon: Moon },
+                    { value: "system", label: copy.themeSystem, Icon: Monitor }
+                  ] as Array<{ value: OpenDiveTheme; label: string; Icon: typeof Sun }>
+                ).map(({ value, label, Icon }) => {
+                  const active = normalizeTheme(settings.theme, "light") === value;
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      className={`theme-seg-btn ${active ? "active" : ""}`}
+                      onClick={() => onUpdate({ theme: value })}
+                    >
+                      <Icon size={13} />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </Field>
+
             <Field label={copy.languageLabel} hint={copy.languageHint}>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                 {(
@@ -257,9 +298,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       style={{
                         padding: "8px 10px",
                         borderRadius: 9,
-                        border: active ? "1px solid #38bdf8" : "1px solid rgba(255,255,255,0.12)",
-                        background: active ? "rgba(56,189,248,0.2)" : "rgba(255,255,255,0.04)",
-                        color: active ? "#e0f2fe" : "#cbd5e1",
+                        border: active ? "1px solid var(--od-accent)" : "1px solid var(--od-border-strong)",
+                        background: active ? "var(--od-accent-bg)" : "var(--od-surface-subtle)",
+                        color: active ? "var(--od-accent-text)" : "var(--od-text-subtle)",
                         fontSize: 12.5,
                         fontWeight: 600,
                         cursor: "pointer"
@@ -278,8 +319,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {/* Active model + Refresh row */}
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-                <Sparkles size={13} color="#38bdf8" />
-                <span style={{ fontSize: 12, fontWeight: 600, color: "#cbd5e1" }}>
+                <Sparkles size={13} color="var(--od-accent)" />
+                <span style={{ fontSize: 12, fontWeight: 600, color: "var(--od-text-subtle)" }}>
                   {copy.activeModelLabel}:
                 </span>
                 <code
@@ -325,8 +366,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   style={{ ...selectStyle, paddingLeft: 30 }}
                 />
               </div>
-              <div style={{ fontSize: 11, color: "#94a3b8", whiteSpace: "nowrap" }}>
-                {copy.fetchedAtPrefix} {fetchedTimeLabel} · <strong style={{ color: "#e2e8f0" }}>{totalModels}</strong>{" "}
+              <div style={{ fontSize: 11, color: "var(--od-text-muted)", whiteSpace: "nowrap" }}>
+                {copy.fetchedAtPrefix} {fetchedTimeLabel} · <strong style={{ color: "var(--od-text)" }}>{totalModels}</strong>{" "}
                 {copy.totalModelsUnit}
               </div>
             </div>
@@ -347,8 +388,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       textAlign: "left",
                       padding: "7px 9px",
                       borderRadius: 9,
-                      border: isSelected ? "1px solid #38bdf8" : `1px solid ${st.border}`,
-                      background: isSelected ? "rgba(56,189,248,0.16)" : st.bg,
+                      border: isSelected ? "1px solid var(--od-accent)" : `1px solid ${st.border}`,
+                      background: isSelected ? "var(--od-accent-bg)" : st.bg,
                       cursor: "pointer",
                       display: "flex",
                       flexDirection: "column",
@@ -356,7 +397,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     }}
                   >
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                      <span style={{ fontSize: 11.5, fontWeight: 700, color: "#f1f5f9" }}>{displayName}</span>
+                      <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--od-text)" }}>{displayName}</span>
                       <span
                         style={{
                           fontSize: 10,
@@ -381,7 +422,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div
                       style={{
                         fontSize: 10,
-                        color: "#94a3b8",
+                        color: "var(--od-text-muted)",
                         whiteSpace: "nowrap",
                         overflow: "hidden",
                         textOverflow: "ellipsis"
@@ -405,9 +446,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   gap: 8,
                   padding: "6px 10px",
                   borderRadius: 8,
-                  background: "rgba(255,255,255,0.04)",
+                  background: "var(--od-surface-subtle)",
                   fontSize: 11,
-                  color: "#cbd5e1",
+                  color: "var(--od-text-subtle)",
                   flexWrap: "wrap"
                 }}
               >
@@ -424,7 +465,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       style={{
                         background: "none",
                         border: "none",
-                        color: showTextOnly ? "#fcd34d" : "#94a3b8",
+                        color: showTextOnly ? "var(--od-warn-text)" : "var(--od-text-muted)",
                         cursor: "pointer",
                         fontSize: 11,
                         fontWeight: 600,
@@ -504,7 +545,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         style={{
                           fontSize: 10.5,
                           fontWeight: 700,
-                          color: "#94a3b8",
+                          color: "var(--od-text-muted)",
                           textTransform: "uppercase",
                           letterSpacing: "0.03em",
                           display: "flex",
@@ -530,10 +571,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               padding: "6px 9px",
                               borderRadius: 8,
                               border: active
-                                ? "1px solid rgba(56,189,248,0.75)"
-                                : "1px solid rgba(255,255,255,0.08)",
-                              background: active ? "rgba(56,189,248,0.16)" : "rgba(255,255,255,0.03)",
-                              color: "#f8fafc",
+                                ? "1px solid var(--od-accent-border)"
+                                : "1px solid var(--od-border)",
+                              background: active ? "var(--od-accent-bg)" : "var(--od-surface-subtle)",
+                              color: "var(--od-text)",
                               cursor: "pointer",
                               textAlign: "left",
                               opacity: noVision ? 0.78 : 1
@@ -600,12 +641,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               )}
             </div>
 
+            {/* Smart Model Routing Toggle & Strategy */}
+            <SmartRouterControl
+              lang={settings.language ?? "zh-CN"}
+              variant="settings"
+            />
+
             {/* Collapsible Multi-Vendor API Keys & Custom Gateway Panel */}
             <div
               style={{
                 borderRadius: 10,
-                background: "rgba(255,255,255,0.025)",
-                border: "1px solid rgba(255,255,255,0.1)",
+                background: "var(--od-surface-subtle)",
+                border: "1px solid var(--od-border)",
                 overflow: "hidden"
               }}
             >
@@ -617,7 +664,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   padding: "8px 10px",
                   background: "transparent",
                   border: "none",
-                  color: "#e2e8f0",
+                  color: "var(--od-text-secondary)",
                   fontSize: 12,
                   fontWeight: 600,
                   display: "flex",
@@ -627,7 +674,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 }}
               >
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  <KeyRound size={13} color="#38bdf8" />
+                  <KeyRound size={13} color="var(--od-accent)" />
                   {copy.apiKeysToggleLabel}
                 </span>
                 {apiKeysOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
@@ -635,7 +682,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               {apiKeysOpen && (
                 <div style={{ padding: "2px 10px 10px 10px", display: "flex", flexDirection: "column", gap: 10 }}>
-                  <div style={{ fontSize: 11, color: "#94a3b8" }}>{copy.apiKeysHint}</div>
+                  <div style={{ fontSize: 11, color: "var(--od-text-muted)" }}>{copy.apiKeysHint}</div>
 
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
                     {KEY_VENDORS.map((v) => {
@@ -643,7 +690,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       return (
                         <div key={v.id} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                            <span style={{ fontSize: 11.5, fontWeight: 600, color: "#cbd5e1" }}>
+                            <span style={{ fontSize: 11.5, fontWeight: 600, color: "var(--od-text-subtle)" }}>
                               {isZh ? v.labelZh : v.labelEn}
                             </span>
                             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -653,8 +700,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   fontWeight: 600,
                                   padding: "1px 6px",
                                   borderRadius: 999,
-                                  background: isSet ? "rgba(16,185,129,0.16)" : "rgba(148,163,184,0.12)",
-                                  color: isSet ? "#6ee7b7" : "#94a3b8"
+                                  background: isSet ? "var(--od-success-bg)" : "var(--od-surface-subtle)",
+                                  color: isSet ? "var(--od-success-text)" : "var(--od-text-muted)"
                                 }}
                               >
                                 {isSet ? copy.keyConfiguredBadge : copy.keyNotConfiguredBadge}
@@ -666,7 +713,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   style={{
                                     background: "none",
                                     border: "none",
-                                    color: "#fda4af",
+                                    color: "var(--od-danger-text)",
                                     fontSize: 10,
                                     cursor: "pointer",
                                     padding: 0
@@ -682,7 +729,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             autoComplete="off"
                             value={keyDrafts[v.id] ?? ""}
                             onChange={(e) => setKeyDrafts((prev) => ({ ...prev, [v.id]: e.target.value }))}
-                            placeholder={isSet ? copy.keyInputPlaceholder : "sk-..."}
+                            placeholder={isSet ? copy.keyInputPlaceholder : v.placeholder ?? "sk-..."}
                             style={{ ...selectStyle, fontSize: 11.5, padding: "6px 8px" }}
                           />
                         </div>
@@ -703,7 +750,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                     <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                        <span style={{ fontSize: 12, fontWeight: 600, color: "#cbd5e1" }}>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: "var(--od-text-subtle)" }}>
                           {copy.customGatewayKeyLabel}
                         </span>
                         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -714,9 +761,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               padding: "1px 6px",
                               borderRadius: 999,
                               background: configuredKeys.custom
-                                ? "rgba(16,185,129,0.16)"
-                                : "rgba(148,163,184,0.12)",
-                              color: configuredKeys.custom ? "#6ee7b7" : "#94a3b8"
+                                ? "var(--od-success-bg)"
+                                : "var(--od-surface-subtle)",
+                              color: configuredKeys.custom ? "var(--od-success-text)" : "var(--od-text-muted)"
                             }}
                           >
                             {configuredKeys.custom ? copy.keyConfiguredBadge : copy.keyNotConfiguredBadge}
@@ -728,7 +775,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               style={{
                                 background: "none",
                                 border: "none",
-                                color: "#fda4af",
+                                color: "var(--od-danger-text)",
                                 fontSize: 10,
                                 cursor: "pointer",
                                 padding: 0
@@ -825,9 +872,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     style={{
                       padding: "7px 6px",
                       borderRadius: 8,
-                      border: settings.mode === m ? "1px solid #38bdf8" : "1px solid rgba(255,255,255,0.12)",
-                      background: settings.mode === m ? "rgba(56,189,248,0.22)" : "rgba(255,255,255,0.05)",
-                      color: "#f8fafc",
+                      border: settings.mode === m ? "1px solid var(--od-accent)" : "1px solid var(--od-border-strong)",
+                      background: settings.mode === m ? "var(--od-accent-bg)" : "var(--od-surface-subtle)",
+                      color: settings.mode === m ? "var(--od-accent-text)" : "var(--od-text)",
                       fontSize: 11.5,
                       fontWeight: 600,
                       cursor: "pointer"
@@ -871,8 +918,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div
             style={{
               borderRadius: 12,
-              background: "rgba(255,255,255,0.03)",
-              border: "1px solid rgba(255,255,255,0.1)",
+              background: "var(--od-surface-subtle)",
+              border: "1px solid var(--od-border)",
               overflow: "hidden"
             }}
           >
@@ -884,7 +931,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 padding: "10px 12px",
                 background: "transparent",
                 border: "none",
-                color: "#cbd5e1",
+                color: "var(--od-text-subtle)",
                 fontSize: 12.5,
                 fontWeight: 600,
                 display: "flex",
@@ -1022,21 +1069,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         settings.approvalPolicy ??
                         (settings.autoReview === false ? "full_access" : "smart_risk");
                       const selected = activePolicy === opt.value;
-                      const accent = opt.isFullAccess ? "#d97706" : "#38bdf8";
+                      const accent = opt.isFullAccess ? "var(--od-warn-text)" : "var(--od-accent)";
                       const bg = selected
                         ? opt.isFullAccess
-                          ? "rgba(180, 83, 9, 0.16)"
-                          : "rgba(56, 189, 248, 0.12)"
+                          ? "var(--od-warn-bg)"
+                          : "var(--od-accent-bg)"
                         : opt.isFullAccess
-                          ? "rgba(180, 83, 9, 0.06)"
-                          : "rgba(255, 255, 255, 0.03)";
+                          ? "var(--od-warn-bg)"
+                          : "var(--od-surface-subtle)";
                       const border = selected
                         ? opt.isFullAccess
-                          ? "rgba(217, 119, 6, 0.65)"
-                          : "rgba(56, 189, 248, 0.55)"
+                          ? "var(--od-warn-border)"
+                          : "var(--od-accent-border)"
                         : opt.isFullAccess
-                          ? "rgba(217, 119, 6, 0.28)"
-                          : "rgba(255, 255, 255, 0.1)";
+                          ? "var(--od-warn-border)"
+                          : "var(--od-border)";
                       const IconComp = opt.Icon;
                       return (
                         <button
@@ -1071,9 +1118,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               alignItems: "center",
                               justifyContent: "center",
                               background: opt.isFullAccess
-                                ? "rgba(217, 119, 6, 0.18)"
-                                : "rgba(255, 255, 255, 0.07)",
-                              color: opt.isFullAccess ? "#f59e0b" : selected ? "#38bdf8" : "#cbd5e1",
+                                ? "var(--od-warn-bg)"
+                                : "var(--od-surface-hover)",
+                              color: opt.isFullAccess ? "var(--od-warn-text)" : selected ? "var(--od-accent)" : "var(--od-text-subtle)",
                               flexShrink: 0
                             }}
                           >
@@ -1084,7 +1131,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               style={{
                                 fontSize: 12.5,
                                 fontWeight: 700,
-                                color: opt.isFullAccess ? "#fbbf24" : "#f8fafc",
+                                color: opt.isFullAccess ? "var(--od-warn-text)" : "var(--od-text)",
                                 lineHeight: 1.3
                               }}
                             >
@@ -1093,7 +1140,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <div
                               style={{
                                 fontSize: 11,
-                                color: opt.isFullAccess ? "rgba(251, 191, 36, 0.78)" : "#94a3b8",
+                                color: opt.isFullAccess ? "var(--od-warn-text)" : "var(--od-text-muted)",
                                 marginTop: 2,
                                 lineHeight: 1.35
                               }}
@@ -1179,9 +1226,9 @@ const selectStyle: React.CSSProperties = {
   width: "100%",
   padding: "8px 10px",
   borderRadius: 9,
-  background: "rgba(2,6,23,0.75)",
-  border: "1px solid rgba(255,255,255,0.14)",
-  color: "#f8fafc",
+  background: "var(--od-surface-input)",
+  border: "1px solid var(--od-border-strong)",
+  color: "var(--od-text)",
   fontSize: 12.5
 };
 
@@ -1193,14 +1240,14 @@ const SectionCard: React.FC<{ title: string; children: React.ReactNode }> = ({
     style={{
       padding: 12,
       borderRadius: 12,
-      background: "rgba(2, 6, 23, 0.52)",
-      border: "1px solid rgba(255,255,255,0.11)",
+      background: "var(--od-surface-subtle)",
+      border: "1px solid var(--od-border)",
       display: "flex",
       flexDirection: "column",
       gap: 10
     }}
   >
-    <div style={{ fontSize: 11.5, fontWeight: 700, color: "#7dd3fc", letterSpacing: "0.02em" }}>
+    <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--od-accent-text)", letterSpacing: "0.02em" }}>
       {title}
     </div>
     {children}
@@ -1213,9 +1260,9 @@ const Field: React.FC<{ label: string; hint?: string; children: React.ReactNode 
   children
 }) => (
   <div>
-    <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 5 }}>{label}</div>
+    <div style={{ fontSize: 12, fontWeight: 600, color: "var(--od-text)", marginBottom: 5 }}>{label}</div>
     {children}
-    {hint && <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 4 }}>{hint}</div>}
+    {hint && <div style={{ fontSize: 11, color: "var(--od-text-muted)", marginTop: 4 }}>{hint}</div>}
   </div>
 );
 
@@ -1226,8 +1273,8 @@ const SectionTitle: React.FC<{ title: string }> = ({ title }) => (
       fontWeight: 700,
       letterSpacing: "0.04em",
       textTransform: "uppercase",
-      color: "#7dd3fc",
-      borderTop: "1px solid rgba(255,255,255,0.08)",
+      color: "var(--od-accent-text)",
+      borderTop: "1px solid var(--od-border)",
       paddingTop: 10,
       marginTop: 2
     }}
@@ -1250,14 +1297,15 @@ const ToggleRow: React.FC<{
       gap: 10,
       padding: "8px 10px",
       borderRadius: 10,
-      background: "rgba(255,255,255,0.04)",
+      background: "var(--od-surface-subtle)",
+      color: "var(--od-text)",
       fontSize: 12.5,
       cursor: "pointer"
     }}
   >
     <div>
       <div>{label}</div>
-      {hint && <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 2 }}>{hint}</div>}
+      {hint && <div style={{ fontSize: 11, color: "var(--od-text-muted)", marginTop: 2 }}>{hint}</div>}
     </div>
     <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
   </label>

@@ -1,6 +1,6 @@
 cask "opendive" do
-  version "0.3.0"
-  sha256 "e9488e6464ca8e6b9c523eec5905fd0f6e3ee74582d3482ae39cfff810c1759d"
+  version "1.0.0"
+  sha256 "aca0f2203999b1a191a7eb8456bf46d28cdeb1a0a4558ea4f55b28b0394c0c85"
 
   url "https://github.com/tony-sha/opendive/releases/download/v#{version}/OpenDive-v#{version}-arm64.dmg"
   name "OpenDive"

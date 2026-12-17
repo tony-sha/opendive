@@ -1,0 +1,1068 @@
+// LiveCompanionCard — Apple Intelligence-style Liquid Glass Live Companion Stage
+// Connects to /api/live/* & /realtime/od WS events with browser manual mic capture,
+// 24kHz Web Audio playback queue, instant barge-in flush, and 404 local preview fallback.
+
+import {
+  Hand,
+  Info,
+  Mic,
+  MicOff,
+  Send,
+  ShieldCheck,
+  Square,
+  Volume2,
+  VolumeX,
+  Zap
+} from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { OpenDiveEnvelope } from "../../core/types";
+import { UI_TEXT, type UILanguage } from "../i18n";
+
+export type LiveProviderId = "gemini-live" | "qwen-omni-realtime" | "openai-realtime" | string;
+
+export interface LiveProviderInfo {
+  id: LiveProviderId;
+  label: string;
+  ready: boolean;
+  defaultModel?: string;
+  detail?: string;
+}
+
+export type LiveSessionPhase = "idle" | "active" | "interrupted";
+export type LiveOrbState = "standby" | "watching" | "listening" | "speaking" | "executing";
+
+export interface LiveTranscriptItem {
+  id: string;
+  role: "user" | "assistant" | "delegation";
+  text: string;
+  final: boolean;
+}
+
+export interface LiveCompanionStatus {
+  active: boolean;
+  phase: LiveSessionPhase;
+  provider: LiveProviderId;
+  ready: boolean;
+  model?: string;
+  micEnabled?: boolean;
+  framesSent?: number;
+  framesSkipped?: number;
+  audioChunksSent?: number;
+  pendingDelegations?: number;
+  turnCount?: number;
+  lastSummary?: string;
+}
+
+export interface LiveCompanionCardProps {
+  lang: UILanguage;
+  initialProviders?: LiveProviderInfo[];
+  initialStatus?: LiveCompanionStatus;
+  initialTranscript?: LiveTranscriptItem[];
+  initialPreviewMode?: boolean;
+  onSubscribeLiveEvents?: (listener: (env: OpenDiveEnvelope) => void) => () => void;
+  onSendWs?: (type: string, data?: Record<string, unknown>) => void;
+}
+
+export function getDefaultLiveProviders(lang: UILanguage): LiveProviderInfo[] {
+  const t = UI_TEXT[lang];
+  return [
+    { id: "qwen-omni-realtime", label: t.liveChannelQwen, ready: true },
+    { id: "gemini-live", label: t.liveChannelGemini, ready: true },
+    { id: "openai-realtime", label: t.liveChannelOpenAI, ready: true }
+  ];
+}
+
+function defaultLabelForProvider(id: string, lang: UILanguage): string {
+  const t = UI_TEXT[lang];
+  const lower = id.toLowerCase();
+  if (lower.includes("qwen") || lower.includes("dashscope")) return t.liveChannelQwen;
+  if (lower.includes("openai") || lower.includes("gpt")) return t.liveChannelOpenAI;
+  if (lower.includes("gemini")) return t.liveChannelGemini;
+  return id;
+}
+
+function keyVendorForLiveProvider(id: string): "gemini" | "dashscope" | "openai" {
+  const lower = id.toLowerCase();
+  if (lower.includes("qwen") || lower.includes("dashscope")) return "dashscope";
+  if (lower.includes("openai") || lower.includes("gpt")) return "openai";
+  return "gemini";
+}
+
+function encodeFloat32ResampledToPcm16Base64(
+  input: Float32Array,
+  fromRate: number,
+  toRate = 16000
+): string {
+  const ratio = fromRate / toRate;
+  const outLength = Math.max(1, Math.floor(input.length / ratio));
+  const buf = new ArrayBuffer(outLength * 2);
+  const view = new DataView(buf);
+  for (let i = 0; i < outLength; i += 1) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const s0 = input[idx] ?? 0;
+    const s1 = idx + 1 < input.length ? input[idx + 1] : s0;
+    const sample = Math.max(-1, Math.min(1, s0 + (s1 - s0) * frac));
+    view.setInt16(i * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+  }
+  const bytes = new Uint8Array(buf);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+export function normalizeLiveProviders(raw: unknown, lang: UILanguage): LiveProviderInfo[] {
+  const obj = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray(obj.providers)
+      ? obj.providers
+      : [];
+
+  if (list.length === 0) {
+    return getDefaultLiveProviders(lang);
+  }
+
+  const parsed: LiveProviderInfo[] = [];
+  for (const item of list) {
+    if (typeof item === "string") {
+      parsed.push({ id: item, label: defaultLabelForProvider(item, lang), ready: true });
+      continue;
+    }
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const id = String(rec.id ?? rec.provider ?? rec.name ?? "").trim();
+    if (!id) continue;
+    const ready =
+      typeof rec.ready === "boolean"
+        ? rec.ready
+        : typeof rec.configured === "boolean"
+          ? rec.configured
+          : typeof rec.hasKey === "boolean"
+            ? rec.hasKey
+            : Boolean(rec.available ?? true);
+    parsed.push({
+      id,
+      label: defaultLabelForProvider(id, lang),
+      ready,
+      defaultModel: typeof rec.defaultModel === "string" ? rec.defaultModel : undefined,
+      detail: typeof rec.detail === "string" ? rec.detail : typeof rec.reason === "string" ? rec.reason : undefined
+    });
+  }
+  return parsed.length > 0 ? parsed : getDefaultLiveProviders(lang);
+}
+
+export function normalizeLiveStatus(raw: unknown, fallbackProvider = "gemini-live"): LiveCompanionStatus {
+  const obj = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const inner =
+    obj.status && typeof obj.status === "object" && !Array.isArray(obj.status)
+      ? (obj.status as Record<string, unknown>)
+      : obj;
+
+  const rawState = String(inner.phase ?? inner.state ?? "").toLowerCase();
+  const active =
+    typeof inner.active === "boolean"
+      ? inner.active
+      : rawState === "active" ||
+        rawState === "running" ||
+        rawState === "connected" ||
+        rawState === "listening" ||
+        rawState === "speaking";
+
+  const phase: LiveSessionPhase = !active
+    ? "idle"
+    : rawState.includes("interrupt") || rawState.includes("barge")
+      ? "interrupted"
+      : "active";
+
+  const provider = String(inner.provider ?? fallbackProvider).trim() || fallbackProvider;
+  const lastSummary =
+    typeof inner.lastSummary === "string"
+      ? inner.lastSummary
+      : typeof inner.lastAssistantText === "string"
+        ? inner.lastAssistantText
+        : typeof inner.lastTranscript === "string"
+          ? inner.lastTranscript
+          : undefined;
+
+  return {
+    active,
+    phase,
+    provider,
+    ready: typeof inner.ready === "boolean" ? inner.ready : true,
+    model: typeof inner.model === "string" ? inner.model : undefined,
+    micEnabled: typeof inner.micEnabled === "boolean" ? inner.micEnabled : false,
+    framesSent: typeof inner.framesSent === "number" ? inner.framesSent : undefined,
+    framesSkipped: typeof inner.framesSkipped === "number" ? inner.framesSkipped : undefined,
+    audioChunksSent: typeof inner.audioChunksSent === "number" ? inner.audioChunksSent : undefined,
+    pendingDelegations:
+      typeof inner.pendingDelegations === "number" ? inner.pendingDelegations : undefined,
+    turnCount: typeof inner.turnCount === "number" ? inner.turnCount : undefined,
+    lastSummary
+  };
+}
+
+export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
+  lang,
+  initialProviders,
+  initialStatus,
+  initialTranscript,
+  initialPreviewMode = false,
+  onSubscribeLiveEvents,
+  onSendWs
+}) => {
+  const t = UI_TEXT[lang];
+  const [providers, setProviders] = useState<LiveProviderInfo[]>(
+    () => initialProviders ?? getDefaultLiveProviders(lang)
+  );
+  const [selectedProvider, setSelectedProvider] = useState<LiveProviderId>(
+    () => initialStatus?.provider ?? initialProviders?.[0]?.id ?? "gemini-live"
+  );
+  const [status, setStatus] = useState<LiveCompanionStatus>(
+    () =>
+      initialStatus ?? {
+        active: false,
+        phase: "idle",
+        provider: "gemini-live",
+        ready: true
+      }
+  );
+  const [localPreview, setLocalPreview] = useState(initialPreviewMode);
+  const [busy, setBusy] = useState<"start" | "barge-in" | "stop" | "text" | null>(null);
+  const [liveTextInput, setLiveTextInput] = useState("");
+  const [inlineKeyDraft, setInlineKeyDraft] = useState("");
+  const [savingInlineKey, setSavingInlineKey] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [transcript, setTranscript] = useState<LiveTranscriptItem[]>(() => initialTranscript ?? []);
+  const [webMicActive, setWebMicActive] = useState(false);
+  const [speakerEnabled, setSpeakerEnabled] = useState(true);
+  const [isSpeakingAudio, setIsSpeakingAudio] = useState(false);
+
+  const streamContainerRef = useRef<HTMLDivElement | null>(null);
+  const userSelectedProviderRef = useRef(Boolean(initialStatus?.provider || initialProviders));
+  const selectedProviderRef = useRef(selectedProvider);
+  selectedProviderRef.current = selectedProvider;
+  const speakerEnabledRef = useRef(speakerEnabled);
+  speakerEnabledRef.current = speakerEnabled;
+
+  // Web Audio playback state (24kHz PCM16LE queue)
+  const playAudioCtxRef = useRef<AudioContext | null>(null);
+  const nextPlayTimeRef = useRef(0);
+  const activeAudioNodesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
+
+  // Browser microphone capture refs (zero implicit mic)
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const captureAudioCtxRef = useRef<AudioContext | null>(null);
+  const captureProcessorRef = useRef<ScriptProcessorNode | null>(null);
+  const captureSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+
+  const showNotice = useCallback((msg: string) => {
+    setNotice(msg);
+    setTimeout(() => {
+      setNotice((prev) => (prev === msg ? null : prev));
+    }, 3000);
+  }, []);
+
+  const flushWebAudioPlayback = useCallback(() => {
+    for (const src of activeAudioNodesRef.current) {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {
+        // Ignore already stopped sources
+      }
+    }
+    activeAudioNodesRef.current.clear();
+    if (playAudioCtxRef.current) {
+      nextPlayTimeRef.current = playAudioCtxRef.current.currentTime;
+    } else {
+      nextPlayTimeRef.current = 0;
+    }
+    setIsSpeakingAudio(false);
+  }, []);
+
+  const enqueuePcm16Playback = useCallback((b64: string, sampleRateHz = 24000) => {
+    if (!speakerEnabledRef.current || typeof window === "undefined") return;
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return;
+    if (!playAudioCtxRef.current) {
+      playAudioCtxRef.current = new Ctx();
+    }
+    const ctx = playAudioCtxRef.current;
+    if (ctx.state === "suspended") {
+      void ctx.resume().catch(() => {});
+    }
+    const raw = atob(b64);
+    const sampleCount = Math.floor(raw.length / 2);
+    if (sampleCount < 1) return;
+    const buf = ctx.createBuffer(1, sampleCount, sampleRateHz);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < sampleCount; i += 1) {
+      const lo = raw.charCodeAt(i * 2);
+      const hi = raw.charCodeAt(i * 2 + 1);
+      const val = (hi << 8) | lo;
+      const signed = val >= 0x8000 ? val - 0x10000 : val;
+      ch[i] = signed / 32768;
+    }
+    const source = ctx.createBufferSource();
+    source.buffer = buf;
+    source.connect(ctx.destination);
+    const startAt = Math.max(ctx.currentTime + 0.01, nextPlayTimeRef.current);
+    nextPlayTimeRef.current = startAt + buf.duration;
+    activeAudioNodesRef.current.add(source);
+    setIsSpeakingAudio(true);
+    source.onended = () => {
+      activeAudioNodesRef.current.delete(source);
+      if (activeAudioNodesRef.current.size === 0) {
+        setIsSpeakingAudio(false);
+      }
+    };
+    source.start(startAt);
+  }, []);
+
+  const stopWebMic = useCallback(
+    (notifyBackend = true) => {
+      if (captureProcessorRef.current) {
+        try {
+          captureProcessorRef.current.disconnect();
+        } catch {
+          // Ignore
+        }
+        captureProcessorRef.current = null;
+      }
+      if (captureSourceRef.current) {
+        try {
+          captureSourceRef.current.disconnect();
+        } catch {
+          // Ignore
+        }
+        captureSourceRef.current = null;
+      }
+      if (micStreamRef.current) {
+        for (const track of micStreamRef.current.getTracks()) {
+          track.stop();
+        }
+        micStreamRef.current = null;
+      }
+      if (captureAudioCtxRef.current) {
+        void captureAudioCtxRef.current.close().catch(() => {});
+        captureAudioCtxRef.current = null;
+      }
+      setWebMicActive(false);
+      if (notifyBackend) {
+        onSendWs?.("input.audio.stop", {});
+        void fetch("/api/live/mic", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: false })
+        }).catch(() => {});
+      }
+    },
+    [onSendWs]
+  );
+
+  const startWebMic = useCallback(async () => {
+    if (!status.active || webMicActive || typeof navigator === "undefined") return;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      showNotice("Browser audio input unavailable");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true
+        }
+      });
+      micStreamRef.current = stream;
+      const Ctx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      const audioCtx = new Ctx();
+      captureAudioCtxRef.current = audioCtx;
+      const source = audioCtx.createMediaStreamSource(stream);
+      captureSourceRef.current = source;
+      const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      captureProcessorRef.current = processor;
+
+      onSendWs?.("input.audio.start", {
+        language: lang,
+        sampleRateHz: 16000
+      });
+      await fetch("/api/live/mic", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: true })
+      }).catch(() => {});
+
+      processor.onaudioprocess = (ev) => {
+        if (!micStreamRef.current) return;
+        const input = ev.inputBuffer.getChannelData(0);
+        const b64 = encodeFloat32ResampledToPcm16Base64(input, audioCtx.sampleRate, 16000);
+        if (!b64) return;
+        if (onSendWs) {
+          onSendWs("input.audio.append", { audio: b64, sampleRateHz: 16000 });
+        } else {
+          void fetch("/api/live/audio", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ audio: b64, sampleRateHz: 16000 })
+          }).catch(() => {});
+        }
+      };
+
+      source.connect(processor);
+      processor.connect(audioCtx.destination);
+      setWebMicActive(true);
+    } catch (err) {
+      stopWebMic(false);
+      showNotice(err instanceof Error ? err.message : t.actionFailed);
+    }
+  }, [lang, onSendWs, showNotice, status.active, stopWebMic, t.actionFailed, webMicActive]);
+
+  useEffect(() => {
+    return () => {
+      stopWebMic(false);
+      flushWebAudioPlayback();
+    };
+  }, [flushWebAudioPlayback, stopWebMic]);
+
+  const appendTranscriptMessage = useCallback(
+    (role: LiveTranscriptItem["role"], text: string, final: boolean) => {
+      const cleaned = text.trim();
+      if (!cleaned) return;
+      setTranscript((prev) => {
+        if (role !== "delegation" && prev.length > 0) {
+          const last = prev[prev.length - 1];
+          if (last.role === role && !last.final) {
+            const nextText = final ? cleaned : `${last.text}${text}`;
+            const updated = [...prev];
+            updated[updated.length - 1] = {
+              ...last,
+              text: nextText,
+              final
+            };
+            return updated.slice(-40);
+          }
+        }
+        return [
+          ...prev.slice(-39),
+          { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, role, text: cleaned, final }
+        ];
+      });
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (streamContainerRef.current) {
+      streamContainerRef.current.scrollTop = streamContainerRef.current.scrollHeight;
+    }
+  }, [transcript]);
+
+  const loadLiveState = useCallback(async () => {
+    try {
+      const [provRes, statRes] = await Promise.all([
+        fetch("/api/live/providers").catch(() => null),
+        fetch("/api/live/status").catch(() => null)
+      ]);
+
+      const prov404 = !provRes || provRes.status === 404;
+      const stat404 = !statRes || statRes.status === 404;
+
+      if (prov404 && stat404) {
+        setLocalPreview(true);
+        setProviders(getDefaultLiveProviders(lang));
+        return;
+      }
+
+      setLocalPreview(false);
+      let nextProviders = getDefaultLiveProviders(lang);
+      if (provRes && provRes.ok) {
+        const pj = (await provRes.json().catch(() => null)) as unknown;
+        nextProviders = normalizeLiveProviders(pj, lang);
+        setProviders(nextProviders);
+      }
+
+      if (statRes && statRes.ok) {
+        const sj = (await statRes.json().catch(() => null)) as unknown;
+        const preferredProvider =
+          nextProviders.find((p) => p.ready)?.id ?? nextProviders[0]?.id ?? "gemini-live";
+        const normalizedStatus = normalizeLiveStatus(sj, preferredProvider);
+        setStatus(normalizedStatus);
+        if (normalizedStatus.active && normalizedStatus.provider) {
+          setSelectedProvider(normalizedStatus.provider);
+        } else if (
+          nextProviders.length > 0 &&
+          (!userSelectedProviderRef.current ||
+            !nextProviders.some((p) => p.id === selectedProviderRef.current))
+        ) {
+          setSelectedProvider(preferredProvider);
+        }
+      }
+    } catch {
+      setLocalPreview(true);
+      setProviders(getDefaultLiveProviders(lang));
+    }
+  }, [lang]);
+
+  useEffect(() => {
+    if (!initialProviders && !initialStatus) {
+      void loadLiveState();
+    }
+  }, [initialProviders, initialStatus, loadLiveState]);
+
+  useEffect(() => {
+    if (!onSubscribeLiveEvents) return;
+    return onSubscribeLiveEvents((env) => {
+      const d = (env.data ?? {}) as Record<string, unknown>;
+      if (env.type === "output.audio.delta" && d.live) {
+        const b64 = typeof d.audio === "string" ? d.audio : "";
+        const rate = typeof d.sampleRateHz === "number" ? d.sampleRateHz : 24000;
+        if (b64) {
+          enqueuePcm16Playback(b64, rate);
+        }
+        return;
+      }
+      if (env.type === "live.assistant_text") {
+        const txt = typeof d.text === "string" ? d.text : "";
+        const isFinal = d.final !== false;
+        appendTranscriptMessage("assistant", txt, isFinal);
+        setStatus((prev) => ({
+          ...prev,
+          ...normalizeLiveStatus(d, prev.provider),
+          active: true
+        }));
+        return;
+      }
+      if (env.type === "live.transcript") {
+        const txt = typeof d.text === "string" ? d.text : "";
+        const isFinal = d.final !== false;
+        appendTranscriptMessage("user", txt, isFinal);
+        return;
+      }
+      if (env.type === "live.delegated") {
+        const name = typeof d.name === "string" ? d.name : "delegate_desktop_task";
+        const args = (d.args ?? {}) as Record<string, unknown>;
+        if (name === "inspect_screen_hd") {
+          const q = typeof args.question === "string" ? args.question : "";
+          appendTranscriptMessage(
+            "delegation",
+            q ? `${t.liveInspectingPrefix}: ${q}` : t.liveInspectingPrefix,
+            true
+          );
+        } else {
+          const inst = typeof args.instruction === "string" ? args.instruction : name;
+          appendTranscriptMessage("delegation", `${t.liveDelegatedPrefix}: ${inst}`, true);
+        }
+        return;
+      }
+      if (env.type === "live.tool_completed") {
+        const name = typeof d.name === "string" ? d.name : "delegate_desktop_task";
+        const summary = typeof d.summary === "string" ? d.summary.trim() : "";
+        const prefix =
+          name === "inspect_screen_hd" ? t.liveInspectDonePrefix : t.liveDelegatedDonePrefix;
+        const clipped = summary.length > 96 ? `${summary.slice(0, 95)}…` : summary;
+        appendTranscriptMessage("delegation", clipped ? `${prefix} · ${clipped}` : prefix, true);
+        setStatus((prev) => ({
+          ...prev,
+          ...normalizeLiveStatus(d, prev.provider),
+          active: true
+        }));
+        return;
+      }
+      if (env.type === "live.stopped") {
+        stopWebMic(false);
+        flushWebAudioPlayback();
+        setStatus((prev) => ({ ...prev, active: false, phase: "idle", micEnabled: false }));
+        return;
+      }
+      if (env.type === "live.state") {
+        const eventType = typeof d.eventType === "string" ? d.eventType : "";
+        if (eventType === "barge_in") {
+          flushWebAudioPlayback();
+        }
+        setStatus((prev) => normalizeLiveStatus(d, prev.provider));
+      }
+    });
+  }, [
+    appendTranscriptMessage,
+    enqueuePcm16Playback,
+    flushWebAudioPlayback,
+    onSubscribeLiveEvents,
+    stopWebMic,
+    t.liveDelegatedDonePrefix,
+    t.liveDelegatedPrefix,
+    t.liveInspectDonePrefix,
+    t.liveInspectingPrefix
+  ]);
+
+  const currentProviderInfo = useMemo(
+    () => providers.find((p) => p.id === (status.active ? status.provider : selectedProvider)),
+    [providers, selectedProvider, status.active, status.provider]
+  );
+
+  const sendTextMessage = async (rawText: string) => {
+    const text = rawText.trim();
+    if (!text || !status.active) return;
+    setBusy("text");
+    appendTranscriptMessage("user", text, true);
+    try {
+      const res = await fetch("/api/live/text", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text })
+      });
+      if (res.status === 404) {
+        setLocalPreview(true);
+        setLiveTextInput("");
+        showNotice(t.liveTextSentNotice);
+        return;
+      }
+      if (res.ok) {
+        const json = (await res.json().catch(() => null)) as unknown;
+        const next = normalizeLiveStatus(json, status.provider);
+        setStatus(next);
+        setLiveTextInput("");
+      } else {
+        const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
+        showNotice(errJson?.error ?? `HTTP ${res.status}`);
+      }
+    } catch {
+      showNotice(t.actionFailed);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleStart = async () => {
+    setBusy("start");
+    try {
+      const res = await fetch("/api/live/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: selectedProvider, language: lang, manualStart: true })
+      });
+      if (res.status === 404) {
+        setLocalPreview(true);
+        setStatus({
+          active: true,
+          phase: "active",
+          provider: selectedProvider,
+          ready: true,
+          micEnabled: false
+        });
+        showNotice(t.livePreviewStartedNotice);
+        return;
+      }
+      if (res.ok) {
+        const json = (await res.json().catch(() => null)) as unknown;
+        const next = normalizeLiveStatus(json, selectedProvider);
+        setStatus({
+          ...next,
+          active: true,
+          phase: next.phase === "idle" ? "active" : next.phase,
+          provider: selectedProvider
+        });
+        setLocalPreview(false);
+        setTranscript([]);
+      } else {
+        const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
+        showNotice(errJson?.error ?? `HTTP ${res.status}`);
+      }
+    } catch {
+      setLocalPreview(true);
+      setStatus({ active: true, phase: "active", provider: selectedProvider, ready: true, micEnabled: false });
+      showNotice(t.livePreviewStartedNotice);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleBargeIn = async () => {
+    flushWebAudioPlayback();
+    setBusy("barge-in");
+    try {
+      const res = await fetch("/api/live/barge-in", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: status.provider })
+      });
+      if (res.status === 404) {
+        setLocalPreview(true);
+        setStatus((prev) => ({ ...prev, active: true, phase: "active" }));
+        showNotice(t.livePreviewBargeInNotice);
+        return;
+      }
+      if (res.ok) {
+        const json = (await res.json().catch(() => null)) as unknown;
+        const next = normalizeLiveStatus(json, status.provider);
+        setStatus({ ...next, active: true, phase: "active" });
+        showNotice(t.livePreviewBargeInNotice);
+      } else {
+        const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
+        showNotice(errJson?.error ?? `HTTP ${res.status}`);
+      }
+    } catch {
+      setStatus((prev) => ({ ...prev, active: true, phase: "active" }));
+      showNotice(t.livePreviewBargeInNotice);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleStop = async () => {
+    stopWebMic(false);
+    flushWebAudioPlayback();
+    setBusy("stop");
+    try {
+      const res = await fetch("/api/live/stop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: status.provider })
+      });
+      if (res.status === 404) {
+        setLocalPreview(true);
+      }
+      setStatus((prev) => ({ ...prev, active: false, phase: "idle", micEnabled: false }));
+      showNotice(t.liveStoppedNotice);
+    } catch {
+      setStatus((prev) => ({ ...prev, active: false, phase: "idle", micEnabled: false }));
+      showNotice(t.liveStoppedNotice);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleSaveInlineKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const keyVal = inlineKeyDraft.trim();
+    if (!keyVal) return;
+    const vendor = keyVendorForLiveProvider(selectedProvider);
+    setSavingInlineKey(true);
+    try {
+      const res = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ providerKeys: { [vendor]: keyVal } })
+      });
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
+        showNotice(errJson?.error ?? `HTTP ${res.status}`);
+        return;
+      }
+      setInlineKeyDraft("");
+      showNotice(t.liveKeySavedNotice);
+      await loadLiveState();
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : t.actionFailed);
+    } finally {
+      setSavingInlineKey(false);
+    }
+  };
+
+  const isListening = Boolean(webMicActive || status.micEnabled);
+  const isExecuting = (status.pendingDelegations ?? 0) > 0;
+  const orbState: LiveOrbState = !status.active
+    ? "standby"
+    : isExecuting
+      ? "executing"
+      : isSpeakingAudio
+        ? "speaking"
+        : isListening
+          ? "listening"
+          : "watching";
+
+  const stageLabel = isExecuting
+    ? `⚡ ${t.liveStageExecuting}`
+    : isSpeakingAudio
+      ? `🔊 ${t.liveStageSpeaking}`
+      : isListening
+        ? `🎙 ${t.liveStageListening}`
+        : `👁 ${t.liveStageWatching}`;
+
+  return (
+    <section className={`console-card live-companion-card ${status.active ? "active" : ""}`}>
+      {/* Hero / Stage Top Bar */}
+      <div className="live-hero-row">
+        <div className="live-hero-left">
+          <div className={`live-orb state-${orbState}`} aria-hidden="true">
+            <span className="live-orb-core" />
+            <span className="live-orb-ring" />
+          </div>
+
+          <div className="live-hero-meta">
+            <div className="live-title-row">
+              <h2 className="console-card-title">{t.liveTitle}</h2>
+              <span className="live-beta-badge">{t.liveBetaBadge}</span>
+              {status.active ? (
+                <span className="console-pill info">
+                  {currentProviderInfo?.label ?? defaultLabelForProvider(status.provider, lang)} · {stageLabel}
+                </span>
+              ) : (
+                <span className="live-manual-pill">
+                  <ShieldCheck size={11} />
+                  <span>{t.liveManualOnlyNote}</span>
+                </span>
+              )}
+              {localPreview && <span className="console-pill warn">{t.livePreviewBadge}</span>}
+            </div>
+
+            {!status.active ? (
+              <>
+                <p className="console-card-subtitle">{t.liveSubtitle}</p>
+                <div className="live-channel-pills" role="radiogroup" aria-label={t.liveChannelLabel}>
+                  {providers.map((prov) => {
+                    const selected = selectedProvider === prov.id;
+                    return (
+                      <button
+                        key={prov.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        className={`live-channel-pill ${selected ? "selected" : ""}`}
+                        disabled={busy !== null}
+                        onClick={() => {
+                          userSelectedProviderRef.current = true;
+                          setSelectedProvider(prov.id);
+                        }}
+                        title={prov.ready ? t.liveChannelReady : t.liveChannelStandby}
+                      >
+                        <span className={`live-channel-dot ${prov.ready ? "ready" : "standby"}`} />
+                        <span>{prov.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            ) : (
+              notice && <span className="live-status-hint">{notice}</span>
+            )}
+          </div>
+        </div>
+
+        <div className="live-companion-actions">
+          {!status.active ? (
+            <button
+              type="button"
+              className="console-btn live-start-hero-btn"
+              onClick={() => void handleStart()}
+              disabled={busy !== null}
+            >
+              <Mic size={13} />
+              {busy === "start" ? t.liveStartingBtn : t.liveStartBtn}
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className={`live-diag-toggle ${showDiagnostics ? "open" : ""}`}
+                onClick={() => setShowDiagnostics((v) => !v)}
+                aria-label={t.liveDiagnosticsTitle}
+                title={t.liveDiagnosticsTitle}
+              >
+                <Info size={13} />
+              </button>
+              <button
+                type="button"
+                className="console-btn live-barge-btn"
+                onClick={() => void handleBargeIn()}
+                disabled={busy !== null}
+              >
+                <Hand size={13} />
+                {t.liveBargeInBtn}
+              </button>
+              <button
+                type="button"
+                className="console-btn live-stop-btn"
+                onClick={() => void handleStop()}
+                disabled={busy !== null}
+                title={t.liveStopShortcutHint}
+              >
+                <Square size={12} />
+                {t.liveStopBtn}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Inline API Key prompt when selected channel is not yet configured */}
+      {!status.active && currentProviderInfo && !currentProviderInfo.ready && !localPreview && (
+        <div
+          className="live-inline-key-box"
+          style={{
+            marginTop: 10,
+            padding: "8px 10px",
+            borderRadius: 10,
+            background: "var(--od-warn-bg)",
+            border: "1px solid var(--od-warn-border)",
+            display: "flex",
+            flexDirection: "column",
+            gap: 6
+          }}
+        >
+          <span className="live-status-hint" style={{ color: "var(--od-warn-text)" }}>
+            {t.liveMissingKeyHint}
+          </span>
+          <form onSubmit={(e) => void handleSaveInlineKey(e)} style={{ display: "flex", gap: 8 }}>
+            <input
+              type="password"
+              autoComplete="off"
+              className="guardrail-input"
+              value={inlineKeyDraft}
+              onChange={(e) => setInlineKeyDraft(e.target.value)}
+              placeholder={
+                keyVendorForLiveProvider(selectedProvider) === "dashscope"
+                  ? t.liveKeyPlaceholderQwen
+                  : keyVendorForLiveProvider(selectedProvider) === "openai"
+                    ? t.liveKeyPlaceholderOpenAI
+                    : t.liveKeyPlaceholderGemini
+              }
+              disabled={savingInlineKey}
+            />
+            <button
+              type="submit"
+              className="console-btn primary"
+              disabled={savingInlineKey || !inlineKeyDraft.trim()}
+            >
+              {savingInlineKey ? t.liveSavingKeyBtn : t.liveSaveKeyBtn}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {!status.active && notice && (
+        <div className="live-status-hint" style={{ marginTop: 8 }}>
+          {notice}
+        </div>
+      )}
+
+      {/* Collapsible Diagnostics Metrics Strip */}
+      {status.active && showDiagnostics && (
+        <div className="live-diag-strip">
+          <span>
+            {t.liveDiagFramesLabel}: {status.framesSent ?? 0}
+          </span>
+          <span>
+            {t.liveDiagSkippedLabel}: {status.framesSkipped ?? 0}
+          </span>
+          <span>
+            {t.liveDiagAudioLabel}: {status.audioChunksSent ?? 0}
+          </span>
+        </div>
+      )}
+
+      {/* Immersive Live Transcript Stream + Starter Chips */}
+      {status.active && (
+        <>
+          <div
+            ref={streamContainerRef}
+            className="live-transcript-stream"
+            aria-label={t.liveReplyLabel}
+          >
+            {transcript.length === 0 ? (
+              status.lastSummary ? (
+                <div className="live-msg-row assistant">
+                  <div className="live-msg-bubble">{status.lastSummary}</div>
+                </div>
+              ) : (
+                <div className="live-starter-chips">
+                  {[t.liveStarter1, t.liveStarter2, t.liveStarter3].map((starter) => (
+                    <button
+                      key={starter}
+                      type="button"
+                      className="live-starter-chip"
+                      disabled={busy !== null}
+                      onClick={() => void sendTextMessage(starter)}
+                    >
+                      {starter}
+                    </button>
+                  ))}
+                </div>
+              )
+            ) : (
+              transcript.map((item) =>
+                item.role === "delegation" ? (
+                  <div key={item.id} className="live-msg-row delegation">
+                    <span className="live-msg-delegation-pill">
+                      <Zap size={11} />
+                      <span>{item.text}</span>
+                    </span>
+                  </div>
+                ) : (
+                  <div key={item.id} className={`live-msg-row ${item.role}`}>
+                    <div className="live-msg-bubble">{item.text}</div>
+                  </div>
+                )
+              )
+            )}
+          </div>
+
+          {/* Tactile Bottom Control & Input Bar */}
+          <form
+            className="live-tactile-bar"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void sendTextMessage(liveTextInput);
+            }}
+          >
+            <button
+              type="button"
+              className={`live-tactile-icon-btn ${webMicActive ? "mic-on" : ""}`}
+              onClick={() => {
+                if (webMicActive) stopWebMic(true);
+                else void startWebMic();
+              }}
+              title={webMicActive ? t.liveMicStopTitle : t.liveMicStartTitle}
+              aria-label={webMicActive ? t.liveMicStopTitle : t.liveMicStartTitle}
+            >
+              {webMicActive ? <Mic size={14} /> : <MicOff size={14} />}
+            </button>
+
+            <button
+              type="button"
+              className={`live-tactile-icon-btn ${speakerEnabled ? "speaker-on" : ""}`}
+              onClick={() => {
+                const next = !speakerEnabled;
+                setSpeakerEnabled(next);
+                if (!next) flushWebAudioPlayback();
+              }}
+              title={speakerEnabled ? t.liveSpeakerOnTitle : t.liveSpeakerOffTitle}
+              aria-label={speakerEnabled ? t.liveSpeakerOnTitle : t.liveSpeakerOffTitle}
+            >
+              {speakerEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
+            </button>
+
+            <input
+              type="text"
+              className="live-tactile-input"
+              value={liveTextInput}
+              onChange={(e) => setLiveTextInput(e.target.value)}
+              placeholder={t.liveTextPlaceholder}
+              disabled={busy !== null}
+            />
+
+            <button
+              type="submit"
+              className="console-btn primary"
+              style={{ borderRadius: 999, padding: "5px 12px" }}
+              disabled={busy !== null || !liveTextInput.trim()}
+            >
+              <Send size={12} />
+              <span>{t.liveSendTextBtn}</span>
+            </button>
+          </form>
+        </>
+      )}
+    </section>
+  );
+};

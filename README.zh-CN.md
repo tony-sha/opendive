@@ -2,26 +2,25 @@
   <img src="docs/assets/icon.png" alt="OpenDive Blossom 图标" width="128" height="128" />
 
   <h1>OpenDive</h1>
-  <p><strong>面向 macOS 的实时桌面操控与液态玻璃悬浮 AI 助手</strong></p>
-  <p>零依赖自包含独立菜单栏应用 · 三层语义定位 · 多屏 Liquid Glass HUD · 多轮问屏 · 5 大来源动态模型发现</p>
+  <p><strong>面向 macOS 的实时桌面操控、全双工 Live 实时陪伴与液态玻璃悬浮 AI 助手</strong></p>
+  <p>零依赖自包含独立菜单栏应用 · Apple 瓷白浅色 / 黑曜石深色多主题 · 本地桌面记忆 · 自适应智能路由 · 48 项横向评测</p>
 
   <p>
     <a href="./README.md"><img src="https://img.shields.io/badge/lang-English-0ea5e9?style=flat-square" alt="English" /></a>
     <a href="./README.zh-CN.md"><img src="https://img.shields.io/badge/lang-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-38bdf8?style=flat-square" alt="简体中文" /></a>
-    <a href="https://github.com/tony-sha/opendive/releases/latest"><img src="https://img.shields.io/github/v/release/tony-sha/opendive?label=%E4%B8%8B%E8%BD%BD%20.dmg&color=10b981&style=flat-square" alt="最新发布" /></a>
+    <a href="https://github.com/tony-sha/opendive/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/release-v1.0.0-10b981?style=flat-square" alt="Release v1.0.0" /></a>
+    <a href="https://github.com/tony-sha/opendive/releases/latest"><img src="https://img.shields.io/github/v/release/tony-sha/opendive?label=%E4%B8%8B%E8%BD%BD%20.dmg&color=0ea5e9&style=flat-square" alt="最新发布" /></a>
     <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-1e293b?style=flat-square" alt="macOS 14+ Apple Silicon" />
   </p>
 
   <p>
-    <strong><a href="https://github.com/tony-sha/opendive/releases/latest">下载最新版 macOS .dmg（GitHub Releases）</a></strong>
+    <strong><a href="https://github.com/tony-sha/opendive/releases/download/v1.0.0/OpenDive-v1.0.0-arm64.dmg">下载 OpenDive-v1.0.0-arm64.dmg</a></strong>
     &nbsp;·&nbsp;
-    <a href="#v030-全新能力">v0.3.0 全新能力</a>
+    <a href="#v100-全新旗舰能力">v1.0.0 全新能力</a>
     &nbsp;·&nbsp;
     <a href="#安装方式">安装方式</a>
     &nbsp;·&nbsp;
-    <a href="#量化评测基准-eval">量化评测</a>
-    &nbsp;·&nbsp;
-    <a href="docs/ROADMAP_v0.3.md">v0.3 演进路线</a>
+    <a href="#量化评测基准与榜单-eval">量化评测与榜单</a>
     &nbsp;·&nbsp;
     <a href="docs/REVERSE_ENGINEERING.md">逆向架构规范</a>
   </p>
@@ -29,86 +28,81 @@
 
 ---
 
-**OpenDive (`opendive`)** 是 **OpenAI Skydive (`com.openai.sky.dive`)** 的开源跨平台净室复刻与增强实现。它将原生 Swift/AppKit macOS 菜单栏托管与多屏 Liquid Glass 悬浮叠加层，和流式行级操控 DSL、三层语义目标解析器、`DisplayFrameFence` 过期点击围栏、多轮问屏、应用快捷键策略库、MCP + Chrome/Arc CDP 通道以及 6-Tab Web 控制中心融为一体。
+**OpenDive (`opendive`)** 是一款开源跨平台桌面 AI 助手。它将零依赖 Swift/AppKit 原生 macOS 菜单栏与多屏 Liquid Glass 悬浮叠加层，和**可选全双工多模态 Live 实时陪伴**、**100% 本地 `0600` SQLite 个人桌面记忆**、**可编排多步工作流引擎**、**历史驱动自适应模型路由**、**技能包商店（`.opendive-pack.json`）** 以及全新 **Apple 瓷白浅色（默认）/ 深空黑曜石 / 跟随系统** 4-Tab 极简控制中心融为一体。
 
 ## 界面预览
 
 <p align="center">
-  <img src="docs/assets/overlay-preview.png" alt="OpenDive 液态玻璃浮窗、水墨标注与确认环预览" width="100%" />
+  <img src="docs/assets/console-preview.png" alt="OpenDive v1.0.0 Apple 瓷白浅色 4-Tab 控制中心" width="100%" />
 </p>
-<p align="center"><em>Liquid Glass 悬浮指令条（<code>Ctrl+Space</code> 全局呼出）、水墨高亮笔迹、可单点 <code>×</code> 消除的磨砂玻璃批注卡、AI 虚拟光标与原地径向确认环。</em></p>
+<p align="center"><em>v1.0.0 Apple 瓷白浅色 4-Tab 工作台：顶部 4/4 权限绿胶囊、Live 流体光球舞台、智能选模路由与近期活动。</em></p>
 
-| 6-Tab 控制中心与 4 项隐私权限体检 | App 快捷键策略、外部 MCP 工具与 CDP 通道（`v0.3.0`） |
+| 活动与洞察 · 通道加速效率与多模型评测榜单 | 自动化 · 技能包商店（`.opendive-pack.json`）与工作流 |
 | :---: | :---: |
-| <img src="docs/assets/console-preview.png" alt="OpenDive 6-Tab 控制中心" width="100%" /> | <img src="docs/assets/tools-preview.png" alt="OpenDive 工具与策略面板" width="100%" /> |
+| <img src="docs/assets/benchmark-preview.png" alt="OpenDive 场景路由画像、通道加速效率与多模型横向评测榜单" width="100%" /> | <img src="docs/assets/tools-preview.png" alt="OpenDive 技能包商店与工作流" width="100%" /> |
 
-<p align="center">
-  <img src="docs/assets/settings-preview.png" alt="OpenDive 5 大来源模型选择器、动态执行模式与三档批准策略设置" width="78%" />
-</p>
-<p align="center"><em>5 大来源动态模型选择器、动态执行模式按钮与三档批准策略卡片。</em></p>
+| 设置弹窗 · 外观三选一、智能路由与零泄漏密钥占位 | 原生多屏 Liquid Glass 悬浮窗、水墨标注与确认环 |
+| :---: | :---: |
+| <img src="docs/assets/settings-preview.png" alt="OpenDive 浅色设置弹窗" width="100%" /> | <img src="docs/assets/overlay-preview.png" alt="OpenDive 液态玻璃浮窗、水墨标注与确认环预览" width="100%" /> |
 
 ---
 
-## v0.3.0 全新能力
+## v1.0.0 全新旗舰能力
 
-- **3-Tier Semantic Target Resolver（三层语义定位解析器）**：按 **L1** 本地 AX 模糊匹配（零模型耗时）→ **L2** 纯文本 Decider 推理精简控件树 → **L3** 视觉 SoM (`#N`) + 2× 局部放大兜底三层递进解析 `click_target` / `type_target`，兼顾速度与准确率。
-- **`DisplayFrameFence` 过期点击围栏**：基于 `pgrid1` 感知分块指纹（自动跳过顶部菜单栏时钟），在切窗、弹窗关闭或页面跳转时精准熔断过期点击，杜绝误点。
-- **AX 精简增量 Diff + `diff_box` / 多轮删旧图**：多轮交互仅发送增量 AX 控件变化与区域变更提示，并自动裁剪历史旧截图，大幅降低多轮 Token 消耗与延迟，杜绝表单重复输入。
-- **App Playbooks 快捷键常识库 + 动作后极速轻校验（`focused-state`）**：内置高频通讯、浏览器、编辑器与访达快捷键常识库，动作执行后通过极速轻量级 `focused-state` 核验焦点与窗口状态。
-- **MCP Client 外部工具挂载 + Chrome/Arc CDP 极速无焦点 DOM 通道**：支持挂载外部 stdio/SSE MCP 工具服务（密钥全程脱敏保护），并通过 Chrome / Arc CDP 通道实现无焦点网页 DOM 直连感知与操作。
-- **Ask Screen 多轮追问 + 一键「转为执行」**：在悬浮 `AskResultPanel` 卡片内围绕当前屏幕上下文连续追问，随时一键将回答转化为桌面执行指令。
-- **演示录制参数化宏（Record by Demonstration）**：真实桌面键鼠操作录制自动抽取 `{{参数}}` 占位符，留空自动智能命名，支持 `/宏名 参数` 0ms 秒跑回放。
-- **多屏拼图与跟随 + 可选语音纠偏后自动发 + `eval/` 量化评测基准**：悬浮条与叠加层智能跟随活动屏幕并支持副屏拼图采集，支持语音停顿纠偏后可选自动发送，并内置 16 场景中英文桌面操控量化评测套件（`npm run eval`，详见 [docs/ROADMAP_v0.3.md](docs/ROADMAP_v0.3.md)）。
+- **Apple 瓷白浅色（默认）+ 深空黑曜石 + 跟随系统**：全端统一多主题视觉系统，覆盖 Web 控制中心与 macOS 原生悬浮 HUD（`GlassComposer`、`AskResultPanel`、`ConfirmRingPanel` 及顶部灵动岛胶囊），本地持久化并跨端实时同步。
+- **4-Tab 极简控制中心 & 10 行 Apple 原生 macOS 菜单栏**：精简重组为 **工作台**、**自动化**（斜杠宏 / 工作流 / 技能包）、**记忆与安全**（个人桌面记忆 / 应用护栏 / 策略与 MCP & CDP）与 **活动与洞察**（任务历史 / 效能与评测榜单），搭配仅 10 行的 Apple 原生风格状态栏菜单。
+- **可选全双工 Live 实时陪伴（Beta）**：原生支持 **Qwen3.8-Omni Realtime**、**Gemini Live** 与 **OpenAI Realtime** 全双工音视频陪伴，内置 Web 流体光球舞台与 macOS 顶部灵动岛胶囊，严守**仅手动开启·零隐式开麦**，支持高清看屏（`inspect_screen_hd`）并将复杂桌面动作异步委派给后台主力引擎（`delegate_desktop_task`）。
+- **100% 本地 `0600` SQLite 个人桌面记忆**：零 C++ 依赖 `node:sqlite` 本地记忆库（`memory.sqlite3`，严格 `0600` 权限），自动沉淀联系人别名、常用目录、应用偏好与操作习惯，内置 API 密钥/私钥正则拦截与**无痕模式隔离**。
+- **可编排多步工作流引擎**：支持 **7 种执行器**（`ask_screen`、`browser_cdp`、`mcp_tool`、`macro`、`dsl_batch`、`desktop_prompt`、`confirm_gate` + `notify`）串联编排，具备条件分支、重试策略、`confirm_gate` 确认门熔断与 `Esc` 急停。
+- **历史驱动自适应模型路由 & 进程内多模型评测榜单**：按任务类型与**均衡 / 极速 / 省钱 / 高精度**策略自动选择最优模型与加速通道；内置进程内 16 场景 / 48 矩阵评测引擎（`POST /api/eval/run`，零外部进程依赖）。
+- **技能包商店（`.opendive-pack.json`）**：内置 3 套精选效率包（**开发者效率包**、**浏览器研究包**、**安全消息包**），支持一键无损导出（Playbooks + Macros + Workflows）及导入前安全预检（`dryRun` 预览 + 密钥/Shell 注入拦截）。
+- **应用内 SHA-256 强校验更新 & GitHub Actions 自动发版流水线**：原生 Swift `InAppUpdater` 使用 `CryptoKit` 逐字节核验 `SHA256SUMS.txt` 后热更新 `/Applications/OpenDive.app`，并与 `.github/workflows/release.yml` 及 `packaging/homebrew/publish-tap.sh` 形成完整发版闭环。
 
 ---
 
 ## 核心能力
 
 ### 1. 原生 macOS Liquid Glass HUD 与多屏体验
-- **零依赖独立菜单栏 App（`OpenDive.app`）**：内置 `arm64` Node.js 运行时、已构建的 6-Tab 控制台与服务端，以及原生 `opendive-mac-bridge`（`ScreenCaptureKit` + `AXUIElement` + `CGEvent`）；内建 `LocalServerSupervisor` 崩溃自拉起、开机自启、菜单栏分组切模型与**一键检查更新**。
-- **纯图标菜单栏 & 零隐式开麦**：极简菜单栏图标仅在主动语音聆听时亮起红点提示，绝不在后台隐式激活麦克风。
-- **多显示器智能跟随、副屏拼图 & 30 秒新手引导**：`Control + Space` 悬浮指令条与叠加层自动跟随当前活动窗口所在显示器，支持多屏拼图上下文感知；首次启动提供 30 秒 3 步新手引导卡。
-- **原地圆形 Confirm 确认环 & 三档批准策略**：在高危操作坐标原地弹出径向 `ConfirmRingPanel` 倒计时确认环，并支持三档安全策略：**请求批准**、**帮我批准** *（默认）*、**完全访问权限**。
-- **平滑 AI 虚拟光标、可单条清除标注卡 & 实时进度胶囊**：带实时动作胶囊的平滑 `AgentCursorPanel`、支持悬停单点 `×` 清除并连带清理水墨引线的磨砂标注卡，以及执行态迷你进度胶囊（支持**暂停 / 继续 / 中途改口令 Steer**）。
+- **零依赖独立菜单栏 App（`OpenDive.app`）**：内置 `arm64` Node.js 运行时、已构建 4-Tab 控制中心与服务端，以及原生 `opendive-mac-bridge`（`ScreenCaptureKit` + `AXUIElement` + `CGEvent`）；支持 `LocalServerSupervisor` 崩溃自拉起、开机自启、菜单栏分组切模型与 SHA-256 校验更新。
+- **多屏定向看屏（`builtin` / `external` / `all`）**：悬浮指令条与叠加层自动跟随活动窗口所在显示器，支持指定内置屏/外接屏/拼图采集上下文。
+- **零隐式开麦 & 三档安全批准策略**：麦克风严格按需手动触发；高危操作坐标原地弹出径向 `ConfirmRingPanel` 倒计时确认环，支持**请求批准**、**帮我批准** *（默认）*、**完全访问权限**三档策略。
+- **平滑 AI 虚拟光标、可单条清除标注卡 & 执行态进度胶囊**：带实时动作胶囊的平滑 `AgentCursorPanel`、可单点 `×` 消除的磨砂标注卡，以及支持**暂停 / 继续 / 中途改口令 Steer** 的进度胶囊。
 
-### 2. 零快捷键语音与指令输入体验
-- **高效键盘流与补全**：`↑` / `↓` 翻阅历史指令、`Tab` 一键采纳幽灵灰字「猜你想问」建议、`/` 触发斜杠宏与参数化宏（`/宏名 参数`）自动补全。
-- **手动改字 + 语音增量混编 & 停顿纠偏可选自动发送**：支持文字编辑与语音口述无缝叠加，停顿间自动完成口语纠偏（例如 *「帮我打开备忘录，不不不，还是打开日历吧」* → 自动整理为 *「打开日历」*），并支持按需开启「停顿纠偏后自动发送」。
-- **脱敏剪贴板感知**：按需读取剪贴板上下文，并自动对密钥/Token 等高敏片段做脱敏处理。
+### 2. 操控准确率、速度引擎与安全护栏
+- **三层语义目标解析器（`click_target` / `type_target`）**：**L1** 本地 AX 模糊匹配（0ms、零模型开销）→ **L2** 纯文本 Decider 推理精简控件树 → **L3** 视觉 SoM (`#N`) + 2× 局部放大兜底。
+- **`DisplayFrameFence` + AX 增量 Diff + `focused-state` 轻校验**：基于 `pgrid1` 感知分块指纹在切窗时自动熔断过期点击，裁剪旧截图降低 Token 消耗，并在动作后以 <10ms 核验焦点状态。
+- **Chrome / Arc CDP 极速无焦点通道 & App Playbooks**：通过 CDP 直连网页 DOM 而不抢占窗口焦点，结合内置应用快捷键常识库、外部 stdio/SSE MCP 工具与独立 `CGEvent` 修饰键隔离。
+- **抓屏前前置隐私护栏 & 防 CSRF 本地服务**：密码管理器、无痕窗口与自定义屏蔽应用会在**截图发生前**前置拦截；本地 HTTP/WebSocket 接口强制校验 `Host`/`Origin` 防跨站 CSRF。
 
-### 3. 多轮只读问屏（`? ...` / `问：...`）
-- 在指令前加上 `? `、`问：`、`/ask ` 或 `ask: `，即可在不移动鼠标、不干扰当前窗口的情况下直接看屏回答。
-- 支持在悬浮 `AskResultPanel` 卡片内连续多轮追问、一键复制回答，或点击**「转为执行」**直接发起桌面动作。
-
-### 4. 操控准确率、速度引擎与安全护栏
-- **三层语义解析 + `DisplayFrameFence` + AX 增量 Diff**：结合 L1 本地 AX 模糊匹配、L2 纯文本 Decider、L3 SoM (`#N`) + 2× 局部放大精定位、`pgrid1` 过期点击围栏与 `focused-state` 动作后轻校验。
-- **双通道无焦点浏览器 & 应用快捷键策略库**：同时支持 Chrome / Arc CDP 极速无焦点 DOM 通道与 AppleEvents 轻通道（Chrome / Arc / Safari），结合 App Playbooks 快捷键策略、外部 MCP 工具及 `CGEvent` 独立修饰键隔离（彻底避免 Cmd/Shift 粘连）。
-- **抓屏前前置屏蔽护栏 & 防 CSRF 本地服务**：密码管理器、无痕窗口与自定义屏蔽应用会在**截图发生前**前置拦截，本地 HTTP/WebSocket 接口强制校验来源防跨站 CSRF。
-
-### 5. 本地零依赖 SQLite 历史、录制器与看板
-- **内置 `node:sqlite` 零 C++ 依赖历史库**：落库记录全部任务与 320px 步骤缩略图时间线回放，支持**无痕会话开关**与按关键词定向清理历史。
-- **演示录制参数化宏 & 轻量定时调度**：支持直接录制真实桌面操作并自动抽取 `{{参数}}`（留空自动命名），或将历史任务一键存为 0ms 本地回放宏，配合 `/` 斜杠别名与定时周期调度。
-- **真实 Token、通道与评测看板**：在 **Stats** 标签页直观对比各模型实际延迟、Token 消耗、加速通道占比与最近一次 `eval/` 评测结果。
+### 3. 多轮只读问屏、演示录宏与零依赖 SQLite 存储
+- **多轮只读问屏（`? ...` / `问：...`）**：零鼠标移动查看当前屏幕并在悬浮 `AskResultPanel` 卡片内连续追问，随时点击**「转为执行」**转化为桌面操控。
+- **演示录制参数化宏（Record by Demonstration）**：真实操作录屏自动抽取 `{{参数}}` 占位符，留空自动智能命名，支持 `/宏名 参数` 0ms 本地秒跑回放。
+- **内置 `node:sqlite` 任务历史与个人记忆**：零 C++ 依赖保存带 320px 步骤缩略图的时间线（`history.sqlite3`）与个人桌面记忆（`memory.sqlite3`），全量 `0600` 权限保护并支持**无痕模式**与关键词定向清理。
 
 ---
 
-## 量化评测基准（`eval/`）
+## 量化评测基准与榜单（`eval/`）
 
-OpenDive v0.3.0 内置 16 场景中英文桌面操控标准化评测基准（`eval/scenarios.ts`、`eval/runner.ts`），覆盖 `messaging`、`browser`、`form`、`safety`、`ask`、`voice`、`macro`、`resilience` 共 8 大类别：
+OpenDive v1.0.0 内置 16 场景中英文桌面操控评测（`npm run eval`）与 48 项跨模型矩阵榜单（`npm run eval:matrix`），覆盖 `messaging`、`browser`、`form`、`safety`、`ask`、`voice`、`macro`、`resilience` 共 8 大类别，并支持在控制台 **活动与洞察 → 效能与评测** 中进程内直接跑分：
 
 ```bash
-# 运行离线确定性回归基准（< 2 秒，零费用）
+# 运行离线确定性 16 场景回归基准（< 2 秒，零费用）
 npm run eval
+
+# 运行 3 模型 × 16 场景 = 48 项横向评测榜单
+npm run eval:matrix
 
 # 使用真实模型横向对比跑分
 npx tsx eval/runner.ts --provider openai:gpt-4o --provider anthropic:claude-sonnet-4-20250514
 ```
 
-| 模型 | 模式 | 通过率 | 首轮一次通过率 | 平均轮次 | 平均耗时 | P95 耗时 | 加速通路占比 | 零轮次直达率 |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `demo:opendive` | 离线基准 | **16/16 (100%)** | **16/16 (100%)** | 0.81 | 81.1ms | 416.1ms | 40.7% | 43.8% |
+| 模型 | 模式 | 通过率 | 首轮一次通过率 | 平均轮次 | P50 耗时 | P95 耗时 | 总 Token | 预估成本 | 综合得分 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `demo:fast` | 离线基准 | **16/16 (100%)** | **16/16 (100%)** | 0.81 | 10.3ms | 427.6ms | 18,167 | $0.0365 | 91.5 |
+| `demo:balanced` | 离线基准 | **16/16 (100%)** | **16/16 (100%)** | 0.81 | 10.6ms | 416.8ms | 18,167 | $0.0365 | 90.0 |
+| `demo:accurate` | 离线基准 | **16/16 (100%)** | **16/16 (100%)** | 0.81 | 13.3ms | 416.7ms | 18,167 | $0.0365 | 76.5 |
 
-完整可靠性目标、分类指标与阶段演进设计请参阅 [docs/ROADMAP_v0.3.md](docs/ROADMAP_v0.3.md)。
+*v1.0.0 实测质量门禁全绿：`npm run typecheck` ✅ · `npm run build` ✅ · `npm test`（34 测试文件 / 286 单测）✅ · `npm run test:smoke`（7/7 E2E 冒烟）✅ · `npm run eval`（16/16）✅ · `npm run eval:matrix`（48/48）✅ · `swiftc -O -warnings-as-errors`（0 警告）✅。*
 
 ---
 
@@ -116,18 +110,16 @@ npx tsx eval/runner.ts --provider openai:gpt-4o --provider anthropic:claude-sonn
 
 ### 方式一：直接下载 `.dmg`（推荐，无需 Xcode 和 Node.js）
 
-1. 前往 **[GitHub Releases](https://github.com/tony-sha/opendive/releases/latest)** 下载 **`OpenDive-v0.3.0-arm64.dmg`**（或最新 Release，支持 Apple Silicon `arm64`，macOS 14+）。
-2. 双击打开 `.dmg`，将 **`OpenDive.app`** 拖入 **`Applications`（应用程序）** 文件夹。
-3. **首次打开 Gatekeeper 放行说明（重要）**：
-   > **提示：** 当前版本使用本地证书签名，尚未经过 Apple 公证（Notarization）。从浏览器下载后首次打开时，macOS Gatekeeper 可能会拦截并提示「无法验证开发者」或「已损坏」。
-   >
-   > 请在「终端（Terminal）」中执行一次以下命令解除隔离属性后再打开：
+1. 前往 **[GitHub Releases](https://github.com/tony-sha/opendive/releases/latest)** 下载 **`OpenDive-v1.0.0-arm64.dmg`**（支持 Apple Silicon `arm64`，macOS 14+）。
+2. 可选对照 `SHA256SUMS.txt` 校验哈希，双击打开 `.dmg` 并将 **`OpenDive.app`** 拖入 **`Applications`（应用程序）**。
+3. **首次打开 Gatekeeper 放行说明**：
+   > **提示：** 本地签名构建尚未经过 Apple 公证（Notarization）。从浏览器下载后首次打开时，如 macOS Gatekeeper 拦截提示「无法验证开发者」或「已损坏」，请在终端执行一次解除隔离属性：
    > ```bash
    > xattr -cr /Applications/OpenDive.app
    > ```
-4. 双击打开 **`/Applications/OpenDive.app`**，在控制中心（`http://127.0.0.1:8765`）权限向导指引下前往 **「系统设置 → 隐私与安全性」** 授予权限：
-   - **录屏与系统录音**、**辅助功能** *（实时桌面视觉感知与键鼠操控必需）*
-   - **麦克风**、**语音识别** *（可选，用于悬浮条实时语音指令）*
+4. 打开 **`/Applications/OpenDive.app`**，在控制中心（`http://127.0.0.1:8765`）指引下前往 **「系统设置 → 隐私与安全性」** 授予权限：
+   - **录屏与系统录音**、**辅助功能** *（实时视觉感知与键鼠操控必需）*
+   - **麦克风**、**语音识别** *（可选，用于手动语音指令与 Live 实时陪伴）*
 
 ### 方式二：Homebrew Cask 安装
 
@@ -141,19 +133,20 @@ xattr -cr /Applications/OpenDive.app
 
 ### 方式三：从源码编译
 
-在 macOS 上编译全自包含 `.app` 与 `.dmg` 仅需 **Xcode 命令行工具**（`xcode-select --install`，**无需安装完整版 `Xcode.app`**）和 **Node.js 22+**（或 20+）：
+在 macOS 上编译全自包含 `.app` 与 `.dmg` 仅需 **Xcode 命令行工具**（`xcode-select --install`，**无需安装完整版 `Xcode.app`**）和 **Node.js 22+**：
 
 ```bash
 git clone https://github.com/tony-sha/opendive.git
 cd opendive
 npm install
+npm run typecheck
 npm run build
 npm test
 npm run test:smoke
 npm run eval
+npm run eval:matrix
 
-# 打包全自包含 OpenDive.app 与 native/macos/build/OpenDive-v0.3.0-arm64.dmg
-# 加上 OPENDIVE_INSTALL_APP=1 可同时自动安装到 /Applications/OpenDive.app
+# 编译安装全自包含 OpenDive.app 并生成 native/macos/build/OpenDive-v1.0.0-arm64.dmg
 OPENDIVE_INSTALL_APP=1 npm run mac:dmg
 ```
 
@@ -174,39 +167,29 @@ npm run mac:dmg
 
 ---
 
-## CLI、MCP Server 与 Homebrew
+## CLI、MCP Server 与快捷键
 
-除原生 macOS 应用外，OpenDive 还内置交互式虚拟桌面沙箱、Linux X11 / Windows 适配器、`doctor --fix` 自检自愈、E2E 冒烟套件、16 场景 `eval` 基准以及 **12 项工具的 JSON-RPC 2.0 MCP Server**：
+除原生 macOS 应用外，OpenDive 还提供交互式虚拟桌面沙箱、Linux X11 / Windows 适配器、`doctor --fix` 自检自愈及 **12 项工具的 JSON-RPC 2.0 Stdio MCP Server**：
 
 ```bash
-# 零密钥运行 CLI 沙箱演示
+# 零密钥运行交互式 CLI 沙箱演示
 npm run demo
 
-# 启动 6-Tab Web 控制中心与 /realtime/od 实时服务
+# 启动完整 4-Tab Web 控制中心与 /realtime/od 实时服务
 npm start
-# 浏览器访问 http://127.0.0.1:8765
 
 # 体检本机环境、模型来源、0600 密钥文件权限与失效 socket（支持自动修复）
 npx opendive doctor
 npx opendive doctor --fix
 
-# 运行自动化 E2E 冒烟验证（7/7）与 16 场景桌面操控评测（16/16）
-npm run test:smoke
-npm run eval
-
 # 启动 12 项工具的 JSON-RPC 2.0 Stdio MCP Server
 npx opendive mcp
 ```
 
-**内置 MCP 工具（`opendive mcp`）**：`opendive_observe`、`opendive_prompt`、`opendive_execute_dsl`、`opendive_annotate`、`opendive_clear_annotations`、`opendive_stop`、`opendive_som_inspect`、`opendive_ask_screen`、`opendive_list_macros`、`opendive_run_macro`、`opendive_history_query`、`opendive_browser_tabs`。
-
----
-
-## 快捷键与架构文档
-
-- **`Control + Space`**：全局呼出 / 隐藏 Liquid Glass 悬浮指令条。
-- **`↑` / `↓`**、**`Tab`**、**`/`**：翻阅历史指令、采纳幽灵灰字补全、呼出斜杠宏与参数化宏（`/宏名 参数`）。
-- **`? ...` / `问：...`**：零鼠标干扰多轮只读问屏，支持一键**「转为执行」**。
-- **`Esc`**：一键清除桌面上的水墨标注。
-- **连按两次 `Esc`**（1 秒内）或 **物理移动鼠标**：硬件级优先急停 / 让权。
-- **路线图与逆向协议文档**：请参阅 [docs/ROADMAP_v0.3.md](docs/ROADMAP_v0.3.md) 了解 v0.3.0 可靠性规划，以及 [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md) 了解 `/realtime/od` 事件总线与 `settings.sock` NDJSON 协议细节。
+- **内置 MCP 工具（`opendive mcp`）**：`opendive_observe`、`opendive_prompt`、`opendive_execute_dsl`、`opendive_annotate`、`opendive_clear_annotations`、`opendive_stop`、`opendive_som_inspect`、`opendive_ask_screen`、`opendive_list_macros`、`opendive_run_macro`、`opendive_history_query`、`opendive_browser_tabs`。
+- **全局快捷键**：
+  - **`Control + Space`**：全局呼出 / 隐藏 Liquid Glass 悬浮指令条。
+  - **`↑` / `↓`** · **`Tab`** · **`/`**：翻阅历史指令、采纳幽灵灰字补全、呼出斜杠宏与参数化宏（`/宏名 参数`）。
+  - **`? ...` / `问：...`**：零鼠标干扰多轮只读问屏，支持一键**「转为执行」**。
+  - **`Esc`** / **连按两次 `Esc`**：单按清除水墨标注，连按两次 `Esc` 或物理移动鼠标立即硬件级急停。
+- **架构文档**：请参阅 [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md) 了解 `/realtime/od` 事件总线与 `settings.sock` NDJSON 协议细节。

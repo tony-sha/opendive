@@ -9,8 +9,9 @@ import {
   normalizeMacroTriggers,
   sanitizeMacroCommands
 } from "./macros.js";
-import type {
-  HistoryEntry,
+import {
+  normalizeTheme,
+  type HistoryEntry,
   MacroParamEntry,
   OpenDiveMacro,
   OpenDiveSettings,
@@ -25,6 +26,7 @@ const PROVIDER_KEY_VENDORS: ReadonlyArray<keyof ProviderKeys> = [
   "anthropic",
   "gemini",
   "deepseek",
+  "dashscope",
   "custom"
 ];
 
@@ -89,10 +91,14 @@ function sanitizePersistedSettings(settings?: Partial<OpenDiveSettings>): Partia
     ...rest
   } = settings;
   const cleanKeys = mergeProviderKeys(undefined, rawKeys);
+  const normalizedRest =
+    "theme" in rest && rest.theme !== undefined
+      ? { ...rest, theme: normalizeTheme(rest.theme, "light") }
+      : rest;
   if (cleanKeys) {
-    return { ...rest, providerKeys: cleanKeys };
+    return { ...normalizedRest, providerKeys: cleanKeys };
   }
-  return rest;
+  return normalizedRest;
 }
 
 export interface SaveMacroInput {

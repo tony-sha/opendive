@@ -3,9 +3,30 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
     <link rel="icon" type="image/png" href="/favicon.png" />
     <link rel="apple-touch-icon" href="/favicon.png" />
     <title>OpenDive — Real-Time Computer Use at the Speed of Thought</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem("opendive.theme.v1");
+          var pref = saved === "dark" || saved === "system" || saved === "light" ? saved : "light";
+          var resolved =
+            pref === "system"
+              ? window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+                ? "dark"
+                : "light"
+              : pref;
+          document.documentElement.dataset.theme = resolved;
+          document.documentElement.dataset.themeMode = pref;
+          document.documentElement.style.colorScheme = resolved;
+        } catch (e) {
+          document.documentElement.dataset.theme = "light";
+          document.documentElement.dataset.themeMode = "light";
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

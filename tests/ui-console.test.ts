@@ -3,7 +3,8 @@ import path from "node:path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_OPENDIVE_SETTINGS, type OpenDiveMacro, type OpenDiveTask } from "../src/core/types.js";
+import { DEFAULT_OPENDIVE_SETTINGS, normalizeTheme, type OpenDiveMacro, type OpenDiveTask } from "../src/core/types.js";
+import { nextCycleTheme, resolveTheme } from "../src/ui/theme.js";
 import {
   BenchmarkPanel,
   aggregateTasksFallback,
@@ -11,7 +12,10 @@ import {
   formatDurationMs,
   formatTokens,
   formatUsd,
-  normalizeBenchmarkResponse
+  normalizeBenchmarkResponse,
+  normalizeLeaderboardPayload,
+  normalizeRouterConfigPayload,
+  normalizeRouterProfilePayload
 } from "../src/ui/components/BenchmarkPanel.js";
 import {
   GlassComposer,
@@ -34,7 +38,32 @@ import {
   pruneRunningStepsCache,
   type HistoryStepWithThumbnail
 } from "../src/ui/components/HistoryPanel.js";
-import { MacControlConsole, type ConsoleTabKey } from "../src/ui/components/MacControlConsole.js";
+import {
+  MacControlConsole,
+  resolveConsoleNavFromHash,
+  resolveConsoleTabFromHash,
+  type ConsoleTabKey,
+  type LegacyConsoleTabKey
+} from "../src/ui/components/MacControlConsole.js";
+import {
+  LiveCompanionCard,
+  getDefaultLiveProviders,
+  normalizeLiveProviders,
+  normalizeLiveStatus
+} from "../src/ui/components/LiveCompanionCard.js";
+import {
+  MemoryAndWorkflowsPanel,
+  getDefaultPreviewWorkflows,
+  normalizeMemoriesPayload,
+  normalizeWorkflowRunResult,
+  normalizeWorkflowsPayload
+} from "../src/ui/components/MemoryAndWorkflowsPanel.js";
+import {
+  SkillPacksPanel,
+  getDefaultBuiltinPacks,
+  normalizeBuiltinPacksPayload,
+  parseSkillPackPreview
+} from "../src/ui/components/SkillPacksPanel.js";
 import { SettingsModal } from "../src/ui/components/SettingsModal.js";
 import {
   MacrosPanel,
@@ -211,7 +240,8 @@ describe("Web Control Console UI Upgrade (Wave 1 · Track 5)", () => {
         initialData: normalized
       })
     );
-    expect(populatedHtml).toContain("openai:gpt-4o");
+    expect(populatedHtml).toContain("GPT-4o");
+    expect(populatedHtml).not.toContain("openai:gpt-4o");
     expect(populatedHtml).toContain("90%");
     expect(populatedHtml).toContain("15.2k");
     expect(populatedHtml).toContain("快路径 40%");
@@ -360,10 +390,10 @@ describe("Web Control Console UI Upgrade (Wave 1 · Track 5)", () => {
     expect(normalizedHtml).toContain(UI_TEXT["en-US"].macrosScheduleBtn);
   });
 
-  it("renders MacControlConsole cleanly across all 6 segmented tabs in zh-CN and en-US", () => {
+  it("renders MacControlConsole cleanly across all 4 primary tabs, secondary sub-tabs, and 4/4 permission header pill", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      const tabKeys: ConsoleTabKey[] = ["overview", "history", "macros", "tools", "guardrails", "stats"];
+      const tabKeys: ConsoleTabKey[] = ["overview", "automation", "safety", "activity"];
 
       for (const tab of tabKeys) {
         const htmlZh = renderToStaticMarkup(
@@ -389,48 +419,15 @@ describe("Web Control Console UI Upgrade (Wave 1 · Track 5)", () => {
             initialTab: tab
           })
         );
-        expect(htmlZh).toContain(UI_TEXT["zh-CN"].consoleTabOverview);
-        expect(htmlZh).toContain(UI_TEXT["zh-CN"].consoleTabHistory);
-        expect(htmlZh).toContain(UI_TEXT["zh-CN"].consoleTabMacros);
-        expect(htmlZh).toContain(UI_TEXT["zh-CN"].consoleTabTools);
-        expect(htmlZh).toContain(UI_TEXT["zh-CN"].consoleTabGuardrails);
-        expect(htmlZh).toContain(UI_TEXT["zh-CN"].consoleTabStats);
+        expect(htmlZh).toContain(UI_TEXT["zh-CN"].consoleTabWorkspace);
+        expect(htmlZh).toContain(UI_TEXT["zh-CN"].consoleTabAutomation);
+        expect(htmlZh).toContain(UI_TEXT["zh-CN"].consoleTabMemorySafety);
+        expect(htmlZh).toContain(UI_TEXT["zh-CN"].consoleTabActivityInsights);
       }
 
-      // Overview remains uncluttered and does not mount Guardrails/Benchmark panels simultaneously
-      const overviewHtml = renderToStaticMarkup(
-        React.createElement(MacControlConsole, {
-          lang: "en-US",
-          onChangeLang: () => {},
-          settings: DEFAULT_OPENDIVE_SETTINGS,
-          providers: [],
-          tasks: [],
-          macros: [],
-          history: [],
-          telemetry: null,
-          pendingConfirm: null,
-          permissions: null,
-          permissionsLoading: false,
-          openingPermission: null,
-          onRefreshPermissions: () => {},
-          onOpenPermission: () => {},
-          onUpdateSettings: () => {},
-          onOpenSettings: () => {},
-          onApproveConfirm: () => {},
-          onCancelConfirm: () => {},
-          initialTab: "overview"
-        })
-      );
-      const normalizedOverview = overviewHtml.replace(/&amp;/g, "&");
-      expect(normalizedOverview).toContain(UI_TEXT["en-US"].modelCardTitle);
-      expect(normalizedOverview).toContain(UI_TEXT["en-US"].overviewRecentTasksTitle);
-      expect(normalizedOverview).not.toContain(UI_TEXT["en-US"].guardrailsSensitiveTitle);
-      expect(normalizedOverview).not.toContain(UI_TEXT["en-US"].benchmarkEmptyTitle);
-      expect(normalizedOverview).toContain(UI_TEXT["en-US"].consoleTitle);
-      expect(normalizedOverview).not.toContain("Nested desktop preview");
-      expect(normalizedOverview).not.toContain("console-lead");
-
-      const zhOverviewHtml = renderToStaticMarkup(
+      // Secondary sub-tabs appear inside their respective primary tabs
+      const legacyTargets: LegacyConsoleTabKey[] = ["macros", "workflows", "packs", "memory", "guardrails", "tools", "history", "stats"];
+      const automationHtml = renderToStaticMarkup(
         React.createElement(MacControlConsole, {
           lang: "zh-CN",
           onChangeLang: () => {},
@@ -450,12 +447,120 @@ describe("Web Control Console UI Upgrade (Wave 1 · Track 5)", () => {
           onOpenSettings: () => {},
           onApproveConfirm: () => {},
           onCancelConfirm: () => {},
+          initialTab: legacyTargets[2] // "packs" -> automation sub-tab packs
+        })
+      );
+      expect(automationHtml).toContain(UI_TEXT["zh-CN"].subTabMacros);
+      expect(automationHtml).toContain(UI_TEXT["zh-CN"].subTabWorkflows);
+      expect(automationHtml).toContain(UI_TEXT["zh-CN"].subTabPacks);
+      expect(automationHtml).toContain(UI_TEXT["zh-CN"].packsTitle);
+
+      // Overview renders SmartRouterControl, collapses 4/4 permissions into green header pill, and omits old bottom quick-links
+      const makePermItem = (
+        key: "screenRecording" | "accessibility" | "microphone" | "speechRecognition",
+        status: "granted" | "denied",
+        critical: boolean
+      ) => ({
+        key,
+        status,
+        critical,
+        name: { "zh-CN": key, "en-US": key },
+        description: { "zh-CN": key, "en-US": key },
+        settingsUrl: "x-apple.systempreferences:com.apple.preference.security"
+      });
+      const allGrantedPerms: Parameters<typeof MacControlConsole>[0]["permissions"] = {
+        platform: "macos",
+        osPlatform: "darwin",
+        supported: true,
+        allGranted: true,
+        criticalGranted: true,
+        ready: true,
+        source: "native_app",
+        reportedAt: Date.now(),
+        reportedBy: "test",
+        permissions: [
+          makePermItem("screenRecording", "granted", true),
+          makePermItem("accessibility", "granted", true),
+          makePermItem("microphone", "granted", false),
+          makePermItem("speechRecognition", "granted", false)
+        ]
+      };
+      const overviewHtml = renderToStaticMarkup(
+        React.createElement(MacControlConsole, {
+          lang: "en-US",
+          onChangeLang: () => {},
+          settings: DEFAULT_OPENDIVE_SETTINGS,
+          providers: [],
+          tasks: [],
+          macros: [],
+          history: [],
+          telemetry: null,
+          pendingConfirm: null,
+          permissions: allGrantedPerms,
+          permissionsLoading: false,
+          openingPermission: null,
+          onRefreshPermissions: () => {},
+          onOpenPermission: () => {},
+          onUpdateSettings: () => {},
+          onOpenSettings: () => {},
+          onApproveConfirm: () => {},
+          onCancelConfirm: () => {},
           initialTab: "overview"
         })
       );
-      expect(zhOverviewHtml).toContain(UI_TEXT["zh-CN"].consoleTitle);
-      expect(zhOverviewHtml).not.toContain("已移除冗余桌面预览画中画");
-      expect(zhOverviewHtml).not.toContain("console-lead");
+      const normalizedOverview = overviewHtml.replace(/&amp;/g, "&");
+      expect(normalizedOverview).toContain(UI_TEXT["en-US"].modelCardTitle);
+      expect(normalizedOverview).toContain(UI_TEXT["en-US"].routerSectionTitle);
+      expect(normalizedOverview).toContain(UI_TEXT["en-US"].permsReadyCompactPill);
+      expect(normalizedOverview).toContain(UI_TEXT["en-US"].overviewRecentTasksTitle);
+      expect(normalizedOverview).not.toContain(UI_TEXT["en-US"].guardrailsSensitiveTitle);
+      expect(normalizedOverview).not.toContain(UI_TEXT["en-US"].benchmarkEmptyTitle);
+      expect(normalizedOverview).not.toContain("overview-quick-grid");
+      expect(normalizedOverview).toContain(UI_TEXT["en-US"].consoleTitle);
+
+      // Missing permissions (< 4/4) renders the top permissions guidance card
+      const missingPerms: Parameters<typeof MacControlConsole>[0]["permissions"] = {
+        platform: "macos",
+        osPlatform: "darwin",
+        supported: true,
+        allGranted: false,
+        criticalGranted: false,
+        ready: false,
+        source: "native_app",
+        reportedAt: Date.now(),
+        reportedBy: "test",
+        permissions: [
+          makePermItem("screenRecording", "granted", true),
+          makePermItem("accessibility", "denied", true),
+          makePermItem("microphone", "granted", false),
+          makePermItem("speechRecognition", "granted", false)
+        ]
+      };
+      const missingPermsHtml = renderToStaticMarkup(
+        React.createElement(MacControlConsole, {
+          lang: "zh-CN",
+          onChangeLang: () => {},
+          settings: DEFAULT_OPENDIVE_SETTINGS,
+          providers: [],
+          tasks: [],
+          macros: [],
+          history: [],
+          telemetry: null,
+          pendingConfirm: null,
+          permissions: missingPerms,
+          permissionsLoading: false,
+          openingPermission: null,
+          onRefreshPermissions: () => {},
+          onOpenPermission: () => {},
+          onUpdateSettings: () => {},
+          onOpenSettings: () => {},
+          onApproveConfirm: () => {},
+          onCancelConfirm: () => {},
+          initialTab: "overview"
+        })
+      );
+      expect(missingPermsHtml).toContain(UI_TEXT["zh-CN"].permsTitle);
+      expect(missingPermsHtml).not.toContain("overview-quick-grid");
       expect(errorSpy).not.toHaveBeenCalled();
     } finally {
       errorSpy.mockRestore();
@@ -479,6 +584,7 @@ describe("Web Control Console UI Upgrade (Wave 1 · Track 5)", () => {
         );
         expect(html).toContain(copy.executionModeLabels[mode]);
         expect(html).toContain(copy.executionModeHints[mode]);
+        expect(html).toContain(UI_TEXT[lang].routerSectionTitle);
         for (const other of ["drive", "guide", "background", "dry-run"] as const) {
           if (other !== mode) {
             expect(html).not.toContain(copy.executionModeHints[other]);
@@ -654,10 +760,17 @@ describe("Web Control Console UI Upgrade (Wave 1 · Track 5)", () => {
       "/api/mcp-clients",
       "/api/cdp/status",
       "/api/recorder",
+      "/api/live",
+      "/api/memory",
+      "/api/workflows",
+      "/api/packs",
+      "/api/router",
+      "/api/eval",
       "/schedule",
       "等待挂载",
       "SQLite",
       "autoEscalate",
+      "bargeIn",
       "fallbackProvider",
       "somEnabled",
       "focusWindowCrop",
@@ -759,6 +872,50 @@ describe("Web Control Console UI Upgrade (Wave 1 · Track 5)", () => {
           macros: [],
           tasks: [],
           initialRecorderState: { recording: false, stepCount: 0 }
+        })
+      ),
+      renderToStaticMarkup(
+        React.createElement(LiveCompanionCard, {
+          lang: "zh-CN",
+          initialPreviewMode: true,
+          initialProviders: getDefaultLiveProviders("zh-CN")
+        })
+      ),
+      renderToStaticMarkup(
+        React.createElement(LiveCompanionCard, {
+          lang: "en-US",
+          initialPreviewMode: true,
+          initialProviders: getDefaultLiveProviders("en-US")
+        })
+      ),
+      renderToStaticMarkup(
+        React.createElement(MemoryAndWorkflowsPanel, {
+          lang: "zh-CN",
+          initialPreviewMode: true,
+          initialMemories: [],
+          initialWorkflows: getDefaultPreviewWorkflows("zh-CN")
+        })
+      ),
+      renderToStaticMarkup(
+        React.createElement(MemoryAndWorkflowsPanel, {
+          lang: "en-US",
+          initialPreviewMode: true,
+          initialMemories: [],
+          initialWorkflows: getDefaultPreviewWorkflows("en-US")
+        })
+      ),
+      renderToStaticMarkup(
+        React.createElement(SkillPacksPanel, {
+          lang: "zh-CN",
+          initialPreviewMode: true,
+          initialPacks: getDefaultBuiltinPacks("zh-CN")
+        })
+      ),
+      renderToStaticMarkup(
+        React.createElement(SkillPacksPanel, {
+          lang: "en-US",
+          initialPreviewMode: true,
+          initialPacks: getDefaultBuiltinPacks("en-US")
         })
       )
     ].join("\n");
@@ -957,6 +1114,437 @@ describe("Web Control Console UI Upgrade (Wave 1 · Track 5)", () => {
       })
     );
     expect(emptyEvalHtml).toContain(UI_TEXT["en-US"].benchmarkEvalEmptyHint);
+  });
+
+  it("renders LiveCompanionCard with 3 realtime channels, manual-only guarantee, and active barge-in/stop controls (v1.0 Track 6)", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const normalizedProv = normalizeLiveProviders(
+        {
+          providers: [
+            { id: "gemini-live", ready: true },
+            { id: "qwen-omni-realtime", ready: true },
+            { id: "openai-realtime", ready: false }
+          ]
+        },
+        "zh-CN"
+      );
+      expect(normalizedProv).toHaveLength(3);
+      expect(normalizedProv[1].label).toBe("Qwen Omni");
+      expect(normalizedProv[2].ready).toBe(false);
+
+      const status = normalizeLiveStatus({ active: true, state: "speaking", provider: "gemini-live" });
+      expect(status.active).toBe(true);
+      expect(status.phase).toBe("active");
+      expect(status.provider).toBe("gemini-live");
+
+      const idleZh = renderToStaticMarkup(
+        React.createElement(LiveCompanionCard, {
+          lang: "zh-CN",
+          initialPreviewMode: true,
+          initialProviders: normalizedProv,
+          initialStatus: { active: false, phase: "idle", provider: "gemini-live", ready: true }
+        })
+      );
+      expect(idleZh).toContain("Gemini Live");
+      expect(idleZh).toContain("Qwen Omni");
+      expect(idleZh).toContain("OpenAI Live");
+      expect(idleZh).toContain("live-orb state-standby");
+      expect(idleZh).toContain("live-beta-badge");
+      expect(idleZh).toContain(UI_TEXT["zh-CN"].liveSubtitle);
+      expect(idleZh).toContain(UI_TEXT["zh-CN"].liveManualOnlyNote);
+      expect(idleZh).toContain(UI_TEXT["zh-CN"].liveStartBtn);
+
+      const activeEn = renderToStaticMarkup(
+        React.createElement(LiveCompanionCard, {
+          lang: "en-US",
+          initialProviders: getDefaultLiveProviders("en-US"),
+          initialStatus: { active: true, phase: "active", provider: "openai-realtime", ready: true }
+        })
+      );
+      expect(activeEn).toContain("live-orb state-watching");
+      expect(activeEn).toContain(UI_TEXT["en-US"].liveStageWatching);
+      expect(activeEn).toContain(UI_TEXT["en-US"].liveStarter2);
+      expect(activeEn).toContain(UI_TEXT["en-US"].liveStarter3);
+      expect(activeEn).toContain(UI_TEXT["en-US"].liveBargeInBtn);
+      expect(activeEn).toContain(UI_TEXT["en-US"].liveStopBtn);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("renders MemoryAndWorkflowsPanel with local-only notice, 4 categories, two-step clear confirmation, and workflow step chain (v1.0 Track 6)", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const memories = normalizeMemoriesPayload({
+        memories: [
+          { id: "m1", category: "contact", key: "设计组小王", value: "飞书 @wangwei" },
+          { id: "m2", category: "path", key: "周报目录", value: "~/Documents/Weekly" },
+          { id: "m3", category: "app", key: "默认浏览器", value: "Arc" },
+          { id: "m4", category: "habit", key: "汇报风格", value: "先结论后数据" }
+        ]
+      });
+      expect(memories.map((m) => m.category)).toEqual(["contact", "path", "app", "habit"]);
+
+      const workflows = normalizeWorkflowsPayload(
+        {
+          workflows: [
+            {
+              id: "wf1",
+              name: "每日巡检汇总",
+              steps: [
+                { id: "s1", kind: "browser", label: "浏览器" },
+                { id: "s2", kind: "ask", label: "问屏总结" },
+                { id: "s3", kind: "confirm", label: "人工确认" },
+                { id: "s4", kind: "notify", label: "通知" }
+              ]
+            }
+          ]
+        },
+        "zh-CN"
+      );
+      const runSummary = normalizeWorkflowRunResult(
+        {
+          ok: true,
+          steps: [
+            { stepId: "s1", kind: "browser", label: "浏览器", status: "completed", durationMs: 120 },
+            { stepId: "s2", kind: "ask", label: "问屏总结", status: "completed", durationMs: 310 }
+          ]
+        },
+        workflows[0],
+        "zh-CN"
+      );
+
+      const htmlZh = renderToStaticMarkup(
+        React.createElement(MemoryAndWorkflowsPanel, {
+          lang: "zh-CN",
+          incognito: true,
+          initialMemories: memories,
+          initialWorkflows: workflows,
+          initialConfirmClearAll: true,
+          initialRunResults: { wf1: runSummary }
+        })
+      );
+
+      expect(htmlZh).toContain("100% 存本机、无痕模式下自动暂停读写");
+      expect(htmlZh).toContain(UI_TEXT["zh-CN"].memoryIncognitoPausedBanner);
+      expect(htmlZh).toContain(UI_TEXT["zh-CN"].memoryCatContact);
+      expect(htmlZh).toContain(UI_TEXT["zh-CN"].memoryCatPath);
+      expect(htmlZh).toContain(UI_TEXT["zh-CN"].memoryCatApp);
+      expect(htmlZh).toContain(UI_TEXT["zh-CN"].memoryCatHabit);
+      expect(htmlZh).toContain(UI_TEXT["zh-CN"].memoryClearAllConfirm);
+      expect(htmlZh).toContain(UI_TEXT["zh-CN"].memoryClearAllConfirmBtn);
+      expect(htmlZh).toContain("每日巡检汇总");
+      expect(htmlZh).toContain("浏览器");
+      expect(htmlZh).toContain("问屏总结");
+      expect(htmlZh).toContain("人工确认");
+      expect(htmlZh).toContain("通知");
+      expect(htmlZh).toContain("120ms");
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("renders SkillPacksPanel with 3 built-in packs, .opendive-pack.json export, and safe import preview (v1.0 Track 6)", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const defaultsZh = getDefaultBuiltinPacks("zh-CN");
+      expect(defaultsZh).toHaveLength(3);
+
+      const normalizedPacks = normalizeBuiltinPacksPayload(null, "zh-CN");
+      expect(normalizedPacks).toHaveLength(3);
+
+      const parsedValid = parseSkillPackPreview(
+        JSON.stringify({
+          name: "Team Efficiency Pack",
+          version: "1.0.0",
+          playbooks: [{ id: "p1" }, { id: "p2" }],
+          macros: [{ id: "m1" }],
+          workflows: [{ id: "w1" }, { id: "w2" }, { id: "w3" }]
+        })
+      );
+      expect(parsedValid).not.toBeNull();
+      expect(parsedValid!.counts).toEqual({ playbooks: 2, macros: 1, workflows: 3, rules: 0 });
+      expect(parseSkillPackPreview("not valid json")).toBeNull();
+      expect(parseSkillPackPreview("{}")).toBeNull();
+
+      const htmlZh = renderToStaticMarkup(
+        React.createElement(SkillPacksPanel, {
+          lang: "zh-CN",
+          initialPreviewMode: true,
+          initialPacks: defaultsZh,
+          initialImportPreview: parsedValid
+        })
+      );
+      expect(htmlZh).toContain(defaultsZh[0].name);
+      expect(htmlZh).toContain(defaultsZh[1].name);
+      expect(htmlZh).toContain(defaultsZh[2].name);
+      expect(htmlZh).toContain(".opendive-pack.json");
+      expect(htmlZh).toContain("Team Efficiency Pack");
+      expect(htmlZh).toContain(`2 ${UI_TEXT["zh-CN"].packsPlaybooksUnit}`);
+      expect(htmlZh).toContain(`1 ${UI_TEXT["zh-CN"].packsMacrosUnit}`);
+      expect(htmlZh).toContain(`3 ${UI_TEXT["zh-CN"].packsWorkflowsUnit}`);
+      expect(htmlZh).toContain(UI_TEXT["zh-CN"].packsConfirmImportBtn);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("upgrades BenchmarkPanel with Smart Model Routing and Multi-Model Eval Leaderboard (v1.0 Track 6)", () => {
+    const routerCfg = normalizeRouterConfigPayload({ enabled: true, strategy: "accuracy" });
+    expect(routerCfg).toEqual({ enabled: true, strategy: "accuracy" });
+
+    const profiles = normalizeRouterProfilePayload({
+      profiles: [{ scene: "Browser Research", recommendedModel: "claude-sonnet-4" }]
+    });
+    expect(profiles).toEqual([{ scene: "Browser Research", recommendedModel: "claude-sonnet-4" }]);
+
+    const leaderboard = normalizeLeaderboardPayload({
+      leaderboard: [
+        {
+          model: "claude-sonnet-4",
+          firstPassRate: 0.92,
+          avgTurns: 2.1,
+          p50LatencyMs: 1450,
+          estimatedCostUsd: 0.018
+        },
+        {
+          model: "demo:balanced",
+          firstPassRate: 0.88,
+          avgTurns: 2.4,
+          p50LatencyMs: 1200,
+          estimatedCostUsd: 0.012
+        }
+      ]
+    });
+    expect(leaderboard[0].firstPassRate).toBe(92);
+
+    const htmlZh = renderToStaticMarkup(
+      React.createElement(BenchmarkPanel, {
+        lang: "zh-CN",
+        initialData: {
+          models: [],
+          summary: { totalTasks: 0, completedTasks: 0, successRate: 0, totalTokens: 0, estimatedCostUsd: 0 }
+        },
+        initialRouterConfig: routerCfg,
+        initialRouterProfile: profiles,
+        initialLeaderboard: leaderboard,
+        onAdjustRouting: () => {}
+      })
+    );
+
+    // Pure observability: displays profile, friendly baseline names, and "Adjust Routing ->" CTA (no strategy editor buttons here)
+    expect(htmlZh).toContain(UI_TEXT["zh-CN"].routerProfileTitle);
+    expect(htmlZh).toContain(UI_TEXT["zh-CN"].routerAdjustStrategyBtn);
+    expect(htmlZh).toContain("Browser Research");
+    expect(htmlZh).toContain("Claude-Sonnet-4");
+    expect(htmlZh).toContain("离线基准 · 均衡档");
+    expect(htmlZh).not.toContain("demo:balanced");
+    expect(htmlZh).not.toContain("router-strategy-group");
+    expect(htmlZh).toContain(UI_TEXT["zh-CN"].leaderboardSectionTitle);
+    expect(htmlZh).toContain(UI_TEXT["zh-CN"].leaderboardRunEvalBtn);
+    expect(htmlZh).toContain("92%");
+    expect(htmlZh).toContain("2.1");
+    expect(htmlZh).toContain("1.4s");
+    expect(htmlZh).toContain("$0.02");
+  });
+
+  it("resolves all current and legacy URL hashes to 4-tab ConsoleNavTarget cleanly", () => {
+    expect(resolveConsoleNavFromHash("#overview")).toEqual({ tab: "overview", canonicalHash: "#overview" });
+    expect(resolveConsoleNavFromHash("#live")).toEqual({ tab: "overview", canonicalHash: "#overview" });
+    expect(resolveConsoleNavFromHash("#automation")).toEqual({
+      tab: "automation",
+      automationSub: "macros",
+      canonicalHash: "#macros"
+    });
+    expect(resolveConsoleNavFromHash("#macros")).toEqual({
+      tab: "automation",
+      automationSub: "macros",
+      canonicalHash: "#macros"
+    });
+    expect(resolveConsoleNavFromHash("#workflows")).toEqual({
+      tab: "automation",
+      automationSub: "workflows",
+      canonicalHash: "#workflows"
+    });
+    expect(resolveConsoleNavFromHash("#packs")).toEqual({
+      tab: "automation",
+      automationSub: "packs",
+      canonicalHash: "#packs"
+    });
+    expect(resolveConsoleNavFromHash("#skills")).toEqual({
+      tab: "automation",
+      automationSub: "packs",
+      canonicalHash: "#packs"
+    });
+    expect(resolveConsoleNavFromHash("#memory")).toEqual({
+      tab: "safety",
+      safetySub: "memory",
+      canonicalHash: "#memory"
+    });
+    expect(resolveConsoleNavFromHash("#guardrails")).toEqual({
+      tab: "safety",
+      safetySub: "guardrails",
+      canonicalHash: "#guardrails"
+    });
+    expect(resolveConsoleNavFromHash("#tools")).toEqual({
+      tab: "safety",
+      safetySub: "tools",
+      canonicalHash: "#tools"
+    });
+    expect(resolveConsoleNavFromHash("#history")).toEqual({
+      tab: "activity",
+      activitySub: "history",
+      canonicalHash: "#history"
+    });
+    expect(resolveConsoleNavFromHash("#benchmark")).toEqual({
+      tab: "activity",
+      activitySub: "benchmark",
+      canonicalHash: "#benchmark"
+    });
+    expect(resolveConsoleNavFromHash("#leaderboard")).toEqual({
+      tab: "activity",
+      activitySub: "benchmark",
+      canonicalHash: "#benchmark"
+    });
+
+    expect(resolveConsoleTabFromHash("#memory")).toBe("safety");
+    expect(resolveConsoleTabFromHash("#workflows")).toBe("automation");
+    expect(resolveConsoleTabFromHash("#packs")).toBe("automation");
+    expect(resolveConsoleTabFromHash("#live")).toBe("overview");
+    expect(resolveConsoleTabFromHash("#leaderboard")).toBe("activity");
+    expect(resolveConsoleTabFromHash("#/tab=packs")).toBe("automation");
+    expect(resolveConsoleTabFromHash("#tab=memory")).toBe("safety");
+    expect(resolveConsoleTabFromHash("#unknown-section")).toBeNull();
+  });
+
+  it("enforces P0/P1/P2 audit polish in UI components and zh-CN terminology", () => {
+    const zhCopy = Object.values(UI_TEXT["zh-CN"]).join("\n");
+    expect(zhCopy).not.toContain(".opendive-pack.json");
+    expect(zhCopy).not.toContain("Live Provider");
+    expect(zhCopy).not.toContain("Provider Key");
+    expect(zhCopy).not.toContain("Barge-in");
+
+    const normalizedWf = normalizeWorkflowsPayload(
+      {
+        workflows: [
+          {
+            id: "audit-wf",
+            name: "Mixed Steps",
+            steps: [
+              { id: "s1", kind: "mcp_tool", serverId: "fs", toolName: "read_file" },
+              { id: "s2", kind: "macro", macroId: "m-1" },
+              { id: "s3", kind: "dsl_batch", commands: ["sleep 10", "done ok"] },
+              { id: "s4", kind: "ask_screen", question: "Summarize screen" }
+            ]
+          }
+        ]
+      },
+      "zh-CN"
+    );
+    expect(normalizedWf[0].steps.map((s) => s.kind)).toEqual(["mcp", "macro", "dsl", "ask"]);
+    expect(normalizedWf[0].steps[0].prompt).toBe("fs:read_file");
+    expect(normalizedWf[0].steps[1].prompt).toBe("m-1");
+    expect(normalizedWf[0].steps[2].prompt).toBe("sleep 10 · done ok");
+    expect(normalizedWf[0].steps[3].prompt).toBe("Summarize screen");
+
+    const localizedProfile = normalizeRouterProfilePayload({
+      routes: [{ sceneKey: "ask", scene: "Ask Screen", recommendedModel: "demo:opendive" }]
+    });
+    const benchHtml = renderToStaticMarkup(
+      React.createElement(BenchmarkPanel, {
+        lang: "zh-CN",
+        initialData: {
+          models: [],
+          summary: { totalTasks: 0, completedTasks: 0, successRate: 0, totalTokens: 0, estimatedCostUsd: 0 }
+        },
+        initialRouterProfile: localizedProfile
+      })
+    );
+    expect(benchHtml).toContain(UI_TEXT["zh-CN"].routerSceneAsk);
+
+    const unconfiguredLiveHtml = renderToStaticMarkup(
+      React.createElement(LiveCompanionCard, {
+        lang: "zh-CN",
+        initialPreviewMode: false,
+        initialProviders: [
+          {
+            id: "qwen-omni-realtime",
+            label: UI_TEXT["zh-CN"].liveChannelQwen,
+            ready: false
+          }
+        ],
+        initialStatus: {
+          active: false,
+          phase: "idle",
+          provider: "qwen-omni-realtime",
+          ready: false
+        }
+      })
+    );
+    expect(unconfiguredLiveHtml).toContain(UI_TEXT["zh-CN"].liveMissingKeyHint);
+    expect(unconfiguredLiveHtml).toContain(UI_TEXT["zh-CN"].liveSaveKeyBtn);
+  });
+
+  it("supports Light (default), Dark, and System themes across SettingsModal, theme helpers, index.html, and styles.css", () => {
+    expect(DEFAULT_OPENDIVE_SETTINGS.theme).toBe("light");
+    expect(normalizeTheme(undefined, "light")).toBe("light");
+    expect(normalizeTheme("unknown", "light")).toBe("light");
+    expect(normalizeTheme("dark")).toBe("dark");
+    expect(normalizeTheme("system")).toBe("system");
+
+    expect(resolveTheme("light")).toBe("light");
+    expect(resolveTheme("dark")).toBe("dark");
+    expect(nextCycleTheme("light")).toBe("dark");
+    expect(nextCycleTheme("dark")).toBe("system");
+    expect(nextCycleTheme("system")).toBe("light");
+
+    const zhCopy = getUiCopy("zh-CN");
+    const enCopy = getUiCopy("en-US");
+    const zhSettings = renderToStaticMarkup(
+      React.createElement(SettingsModal, {
+        open: true,
+        settings: { ...DEFAULT_OPENDIVE_SETTINGS, language: "zh-CN", theme: "light" },
+        providers: [],
+        providerCatalog: null,
+        onRefreshProviders: () => {},
+        onUpdate: () => {},
+        onClose: () => {}
+      })
+    );
+    expect(zhSettings).toContain(zhCopy.themeLabel);
+    expect(zhSettings).toContain(zhCopy.themeLight);
+    expect(zhSettings).toContain(zhCopy.themeDark);
+    expect(zhSettings).toContain(zhCopy.themeSystem);
+    expect(zhSettings).toContain('role="radiogroup"');
+
+    const enDarkSettings = renderToStaticMarkup(
+      React.createElement(SettingsModal, {
+        open: true,
+        settings: { ...DEFAULT_OPENDIVE_SETTINGS, language: "en-US", theme: "dark" },
+        providers: [],
+        providerCatalog: null,
+        onRefreshProviders: () => {},
+        onUpdate: () => {},
+        onClose: () => {}
+      })
+    );
+    expect(enDarkSettings).toContain(enCopy.themeLabel);
+    expect(enDarkSettings).toContain(enCopy.themeLight);
+    expect(enDarkSettings).toContain(enCopy.themeDark);
+    expect(enDarkSettings).toContain(enCopy.themeSystem);
+
+    const indexHtml = fs.readFileSync(path.join(process.cwd(), "index.html"), "utf8");
+    expect(indexHtml).toContain("opendive.theme.v1");
+    expect(indexHtml).toContain("dataset.theme");
+
+    const stylesCss = fs.readFileSync(path.join(process.cwd(), "src/ui/styles.css"), "utf8");
+    expect(stylesCss).toContain(':root[data-theme="light"]');
+    expect(stylesCss).toContain(':root[data-theme="dark"]');
+    expect(stylesCss).toContain(".theme-segmented");
   });
 });
 

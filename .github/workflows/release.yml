@@ -1,0 +1,249 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional override version (e.g. 1.0.0; defaults to package.json version)"
+        required: false
+        type: string
+      publish_release:
+        description: "Create/update a GitHub Release on workflow_dispatch"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Run E2E smoke suite
+        run: npm run test:smoke
+
+      - name: Run offline desktop control benchmark
+        run: npm run eval
+
+  build-macos-dmg:
+    name: build-macos-dmg
+    needs: verify
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Resolve release version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            RAW_VER="${GITHUB_REF_NAME#v}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            RAW_VER="${{ inputs.version }}"
+            RAW_VER="${RAW_VER#v}"
+          else
+            RAW_VER="$(node -p 'require("./package.json").version')"
+          fi
+          if [[ -z "$RAW_VER" ]]; then
+            echo "Failed to resolve release version" >&2
+            exit 1
+          fi
+          echo "version=$RAW_VER" >> "$GITHUB_OUTPUT"
+          echo "OPENDIVE_VERSION=$RAW_VER" >> "$GITHUB_ENV"
+          echo "Resolved OpenDive release version: $RAW_VER"
+
+      - name: Configure optional Apple Developer ID signing and notarization
+        id: signing
+        shell: bash
+        env:
+          APPLE_DEVELOPER_CERT_P12: ${{ secrets.APPLE_DEVELOPER_CERT_P12 }}
+          APPLE_DEVELOPER_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_CERT_PASSWORD }}
+          APPLE_CODESIGN_IDENTITY: ${{ secrets.APPLE_CODESIGN_IDENTITY }}
+          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          APPLE_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${APPLE_DEVELOPER_CERT_P12:-}" || -z "${APPLE_DEVELOPER_CERT_PASSWORD:-}" ]]; then
+            echo "Developer ID certificate secrets not configured; falling back to ad-hoc macOS build."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "notarized=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          KEYCHAIN_PATH="$RUNNER_TEMP/opendive-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+          CERT_P12_PATH="$RUNNER_TEMP/opendive-cert.p12"
+
+          printf '%s' "$APPLE_DEVELOPER_CERT_P12" | base64 --decode > "$CERT_P12_PATH"
+          chmod 600 "$CERT_P12_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_P12_PATH" \
+            -P "$APPLE_DEVELOPER_CERT_PASSWORD" \
+            -A \
+            -t cert \
+            -f pkcs12 \
+            -k "$KEYCHAIN_PATH"
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASS" \
+            "$KEYCHAIN_PATH"
+
+          EXISTING_KEYCHAINS=()
+          while IFS= read -r kc; do
+            kc="${kc#"${kc%%[![:space:]]*}"}"
+            kc="${kc#\"}"
+            kc="${kc%\"}"
+            if [[ -n "$kc" ]]; then
+              EXISTING_KEYCHAINS+=("$kc")
+            fi
+          done < <(security list-keychains -d user || true)
+          if [[ ${#EXISTING_KEYCHAINS[@]} -gt 0 ]]; then
+            security list-keychains -d user -s "$KEYCHAIN_PATH" "${EXISTING_KEYCHAINS[@]}"
+          else
+            security list-keychains -d user -s "$KEYCHAIN_PATH"
+          fi
+
+          rm -f "$CERT_P12_PATH"
+
+          if [[ -n "${APPLE_CODESIGN_IDENTITY:-}" ]]; then
+            echo "OPENDIVE_CODESIGN_IDENTITY=$APPLE_CODESIGN_IDENTITY" >> "$GITHUB_ENV"
+          fi
+          echo "OPENDIVE_KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+          if [[ -n "${APPLE_NOTARY_APPLE_ID:-}" && -n "${APPLE_NOTARY_TEAM_ID:-}" && -n "${APPLE_NOTARY_PASSWORD:-}" ]]; then
+            NOTARY_PROFILE="opendive-notary"
+            xcrun notarytool store-credentials "$NOTARY_PROFILE" \
+              --apple-id "$APPLE_NOTARY_APPLE_ID" \
+              --team-id "$APPLE_NOTARY_TEAM_ID" \
+              --password "$APPLE_NOTARY_PASSWORD" \
+              --keychain "$KEYCHAIN_PATH"
+            echo "OPENDIVE_NOTARIZE_PROFILE=$NOTARY_PROFILE" >> "$GITHUB_ENV"
+            echo "notarized=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Notarization secrets not fully configured; skipping xcrun notarytool."
+            echo "notarized=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build macOS DMG
+        run: npm run mac:dmg
+
+      - name: Sign and notarize DMG (when Developer ID & Notary secrets are configured)
+        if: steps.signing.outputs.signed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          DMG_FILE="$(find native/macos/build -maxdepth 1 -name 'OpenDive-*.dmg' | head -n 1)"
+          if [[ -z "$DMG_FILE" || ! -f "$DMG_FILE" ]]; then
+            echo "DMG artifact not found in native/macos/build" >&2
+            exit 1
+          fi
+
+          SIGN_ID="${OPENDIVE_CODESIGN_IDENTITY:-}"
+          if [[ -z "$SIGN_ID" ]]; then
+            SIGN_ID="$(security find-identity -v -p codesigning | grep -E '"Developer ID Application:' | head -n 1 | sed -E 's/^[[:space:]]*[0-9]+\)[[:space:]]+([0-9A-Fa-f]{40}).*$/\1/' || true)"
+          fi
+          if [[ -n "$SIGN_ID" ]]; then
+            codesign --force --timestamp --sign "$SIGN_ID" "$DMG_FILE"
+            codesign --verify --verbose=2 "$DMG_FILE"
+          fi
+
+          if [[ -n "${OPENDIVE_NOTARIZE_PROFILE:-}" ]]; then
+            xcrun notarytool submit "$DMG_FILE" \
+              --keychain-profile "$OPENDIVE_NOTARIZE_PROFILE" \
+              --wait
+            xcrun stapler staple "$DMG_FILE"
+            xcrun stapler validate "$DMG_FILE"
+          fi
+
+      - name: Generate SHA256SUMS.txt and release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd native/macos/build
+          shasum -a 256 OpenDive-*.dmg > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          {
+            echo "### SHA-256 Checksums"
+            echo ""
+            echo '```text'
+            cat SHA256SUMS.txt
+            echo '```'
+          } > release-notes.md
+
+      - name: Clean up temporary signing keychain
+        if: always()
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/opendive-cert.p12"
+          if [[ -n "${OPENDIVE_KEYCHAIN_PATH:-}" && -f "${OPENDIVE_KEYCHAIN_PATH:-}" ]]; then
+            security delete-keychain "$OPENDIVE_KEYCHAIN_PATH" || true
+          fi
+
+      - name: Upload DMG and checksums as workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: opendive-macos-dmg-v${{ steps.version.outputs.version }}
+          path: |
+            native/macos/build/OpenDive-*.dmg
+            native/macos/build/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', steps.version.outputs.version) }}
+          name: OpenDive v${{ steps.version.outputs.version }}
+          body_path: native/macos/build/release-notes.md
+          generate_release_notes: true
+          files: |
+            native/macos/build/OpenDive-*.dmg
+            native/macos/build/SHA256SUMS.txt

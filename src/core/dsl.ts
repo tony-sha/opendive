@@ -73,7 +73,7 @@ export function parseOpenDiveLine(
   holdState?: InputHoldState,
   bounds?: { width: number; height: number }
 ): ParseResult {
-  const line = rawLine.trim();
+  const line = stripModelProtocolArtifacts(rawLine);
   if (!line || line.startsWith("#") || line.startsWith("//") || line.startsWith("```")) {
     return { ignored: true };
   }
@@ -720,14 +720,31 @@ export function applyHoldTransition(state: InputHoldState, cmd: OpenDiveCommand)
   }
 }
 
+const DSML_PROTOCOL_TAG_RE = /<\/?[｜|]+\s*DSML\s*[｜|]+[^>]*>/gi;
+const DSML_UNCLOSED_TAIL_RE = /<\/?[｜|]+\s*DSML\s*[｜|]+.*$/gi;
+const MODEL_SPECIAL_TOKEN_RE = /<[｜|][^>\n｜|]+[｜|]>/g;
+
+/**
+ * Strips leaked DeepSeek/model internal markup such as `</｜DSML｜ parameter>`
+ * or `<｜DSML｜function_calls>` from streamed DSL lines cleanly.
+ */
+export function stripModelProtocolArtifacts(rawLine: string): string {
+  return rawLine
+    .replace(DSML_PROTOCOL_TAG_RE, "")
+    .replace(DSML_UNCLOSED_TAIL_RE, "")
+    .replace(MODEL_SPECIAL_TOKEN_RE, "")
+    .trim();
+}
+
 /**
  * Normalizes a streamed DSL line:
+ * - Strips leaked DeepSeek DSML / model special tags (e.g. `continue</｜｜DSML｜｜ parameter>`)
  * - Drops empty lines, comments, and markdown code fences
  * - Collapses glued `continuecontinue` / `donedone` into `continue` / `done`
  * - Splits terminal `continue`/`done` glued onto non-text commands (e.g. `sleep 300continue`)
  */
 export function normalizeStreamedDslLine(rawLine: string): string[] {
-  const line = rawLine.trim();
+  const line = stripModelProtocolArtifacts(rawLine);
   if (!line || line.startsWith("#") || line.startsWith("//") || line.startsWith("```")) {
     return [];
   }

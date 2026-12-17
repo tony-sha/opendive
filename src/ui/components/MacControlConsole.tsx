@@ -5,12 +5,14 @@ import {
   Activity,
   AlertTriangle,
   BarChart3,
+  Brain,
   CheckCircle2,
   Cpu,
   ExternalLink,
   Globe,
   History,
   LayoutGrid,
+  Package,
   PanelRight,
   Settings,
   Shield,
@@ -20,27 +22,105 @@ import {
   Wrench,
   Zap
 } from "lucide-react";
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import type { TelemetrySummary } from "../../core/telemetry";
 import type {
   ConfirmPrompt,
   ExecutionMode,
   HistoryEntry,
   OpenDiveMacro,
+  OpenDiveEnvelope,
   OpenDiveSettings,
   OpenDiveTask
 } from "../../core/types";
 import type { ProviderDescriptor } from "../../providers/index";
 import type { PermissionKey, PermissionsStateResponse } from "../../server/permissions";
 import { getUiCopy, UI_TEXT, type UILanguage } from "../i18n";
+import { formatCleanDisplayModelName } from "../model-display";
 import { BenchmarkPanel } from "./BenchmarkPanel";
 import { GuardrailsPanel } from "./GuardrailsPanel";
 import { HistoryPanel } from "./HistoryPanel";
+import { LiveCompanionCard } from "./LiveCompanionCard";
 import { MacrosPanel, type RecorderStatusState } from "./MacrosPanel";
+import { MemoryAndWorkflowsPanel } from "./MemoryAndWorkflowsPanel";
 import { PermissionsPanel } from "./PermissionsPanel";
 import { PlaybooksAndToolsPanel } from "./PlaybooksAndToolsPanel";
+import { SkillPacksPanel } from "./SkillPacksPanel";
+import { SmartRouterControl } from "./SmartRouterControl";
 
-export type ConsoleTabKey = "overview" | "history" | "macros" | "tools" | "guardrails" | "stats";
+export type ConsoleTabKey = "overview" | "automation" | "safety" | "activity";
+export type AutomationSubTab = "macros" | "workflows" | "packs";
+export type SafetySubTab = "memory" | "guardrails" | "tools";
+export type ActivitySubTab = "history" | "benchmark";
+
+export type LegacyConsoleTabKey =
+  | ConsoleTabKey
+  | "memory"
+  | "workflows"
+  | "macros"
+  | "packs"
+  | "tools"
+  | "guardrails"
+  | "history"
+  | "stats";
+
+export interface ConsoleNavTarget {
+  tab: ConsoleTabKey;
+  automationSub?: AutomationSubTab;
+  safetySub?: SafetySubTab;
+  activitySub?: ActivitySubTab;
+  canonicalHash: string;
+}
+
+export { formatCleanDisplayModelName };
+
+export function resolveConsoleNavFromHash(rawHash: string): ConsoleNavTarget | null {
+  const cleaned = rawHash
+    .trim()
+    .replace(/^#/, "")
+    .replace(/^\/+/, "")
+    .replace(/^tab=/i, "")
+    .toLowerCase();
+  if (!cleaned) return null;
+  if (cleaned === "overview" || cleaned === "control" || cleaned === "live") {
+    return { tab: "overview", canonicalHash: "#overview" };
+  }
+  if (cleaned === "automation" || cleaned === "macros") {
+    return { tab: "automation", automationSub: "macros", canonicalHash: "#macros" };
+  }
+  if (cleaned === "workflows" || cleaned === "flows") {
+    return { tab: "automation", automationSub: "workflows", canonicalHash: "#workflows" };
+  }
+  if (cleaned === "packs" || cleaned === "skills" || cleaned === "skill-packs") {
+    return { tab: "automation", automationSub: "packs", canonicalHash: "#packs" };
+  }
+  if (cleaned === "safety" || cleaned === "memory") {
+    return { tab: "safety", safetySub: "memory", canonicalHash: "#memory" };
+  }
+  if (cleaned === "guardrails") {
+    return { tab: "safety", safetySub: "guardrails", canonicalHash: "#guardrails" };
+  }
+  if (cleaned === "tools" || cleaned === "playbooks" || cleaned === "mcp") {
+    return { tab: "safety", safetySub: "tools", canonicalHash: "#tools" };
+  }
+  if (cleaned === "activity" || cleaned === "history") {
+    return { tab: "activity", activitySub: "history", canonicalHash: "#history" };
+  }
+  if (
+    cleaned === "stats" ||
+    cleaned === "benchmark" ||
+    cleaned === "leaderboard" ||
+    cleaned === "eval" ||
+    cleaned === "router"
+  ) {
+    return { tab: "activity", activitySub: "benchmark", canonicalHash: "#benchmark" };
+  }
+  return null;
+}
+
+export function resolveConsoleTabFromHash(rawHash: string): ConsoleTabKey | null {
+  return resolveConsoleNavFromHash(rawHash)?.tab ?? null;
+}
 
 interface MacControlConsoleProps {
   lang: UILanguage;
@@ -64,7 +144,9 @@ interface MacControlConsoleProps {
   onOpenSettings: () => void;
   onApproveConfirm: () => void;
   onCancelConfirm: () => void;
-  initialTab?: ConsoleTabKey;
+  onSubscribeLiveEvents?: (listener: (env: OpenDiveEnvelope) => void) => () => void;
+  onSendWs?: (type: string, data?: Record<string, unknown>) => void;
+  initialTab?: LegacyConsoleTabKey;
 }
 
 export const MacControlConsole: React.FC<MacControlConsoleProps> = ({
@@ -89,10 +171,85 @@ export const MacControlConsole: React.FC<MacControlConsoleProps> = ({
   onOpenSettings,
   onApproveConfirm,
   onCancelConfirm,
-  initialTab = "overview"
+  onSubscribeLiveEvents,
+  onSendWs,
+  initialTab
 }) => {
   const t = UI_TEXT[lang];
-  const [activeTab, setActiveTab] = useState<ConsoleTabKey>(initialTab);
+  const initialNav = useMemo<ConsoleNavTarget>(() => {
+    if (initialTab) {
+      return resolveConsoleNavFromHash(`#${initialTab}`) ?? { tab: "overview", canonicalHash: "#overview" };
+    }
+    if (typeof window !== "undefined") {
+      return resolveConsoleNavFromHash(window.location.hash) ?? { tab: "overview", canonicalHash: "#overview" };
+    }
+    return { tab: "overview", canonicalHash: "#overview" };
+  }, [initialTab]);
+
+  const [activeTab, setActiveTab] = useState<ConsoleTabKey>(initialNav.tab);
+  const [automationSub, setAutomationSub] = useState<AutomationSubTab>(
+    initialNav.automationSub ?? "macros"
+  );
+  const [safetySub, setSafetySub] = useState<SafetySubTab>(initialNav.safetySub ?? "memory");
+  const [activitySub, setActivitySub] = useState<ActivitySubTab>(
+    initialNav.activitySub ?? "history"
+  );
+  const [permsDetailsOpen, setPermsDetailsOpen] = useState(false);
+
+  const replaceLocationHash = (hash: string) => {
+    if (typeof window !== "undefined" && typeof window.history?.replaceState === "function") {
+      try {
+        window.history.replaceState(null, "", hash);
+      } catch {
+        // Ignore security/history errors
+      }
+    }
+  };
+
+  const applyNavTarget = (nav: ConsoleNavTarget, syncHash = true) => {
+    setActiveTab(nav.tab);
+    if (nav.automationSub) setAutomationSub(nav.automationSub);
+    if (nav.safetySub) setSafetySub(nav.safetySub);
+    if (nav.activitySub) setActivitySub(nav.activitySub);
+    if (syncHash) {
+      replaceLocationHash(nav.canonicalHash);
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncFromHash = () => {
+      const resolved = resolveConsoleNavFromHash(window.location.hash);
+      if (resolved) applyNavTarget(resolved, false);
+    };
+    window.addEventListener("hashchange", syncFromHash);
+    return () => window.removeEventListener("hashchange", syncFromHash);
+  }, []);
+
+  const selectTab = (tab: ConsoleTabKey) => {
+    if (tab === "overview") {
+      applyNavTarget({ tab: "overview", canonicalHash: "#overview" });
+    } else if (tab === "automation") {
+      const hash =
+        automationSub === "workflows"
+          ? "#workflows"
+          : automationSub === "packs"
+            ? "#packs"
+            : "#macros";
+      applyNavTarget({ tab: "automation", automationSub, canonicalHash: hash });
+    } else if (tab === "safety") {
+      const hash =
+        safetySub === "guardrails"
+          ? "#guardrails"
+          : safetySub === "tools"
+            ? "#tools"
+            : "#memory";
+      applyNavTarget({ tab: "safety", safetySub, canonicalHash: hash });
+    } else {
+      const hash = activitySub === "benchmark" ? "#benchmark" : "#history";
+      applyNavTarget({ tab: "activity", activitySub, canonicalHash: hash });
+    }
+  };
 
   const activeProvider = useMemo(
     () => providers.find((p) => p.spec === settings.provider),
@@ -132,18 +289,18 @@ export const MacControlConsole: React.FC<MacControlConsoleProps> = ({
     }
   };
 
+  const allPermsReady = Boolean(permissions?.supported && permissions.allGranted);
+
   const tabs: Array<{ key: ConsoleTabKey; label: string; icon: React.ReactNode; badge?: number }> = [
-    { key: "overview", label: t.consoleTabOverview, icon: <LayoutGrid size={13} /> },
-    { key: "history", label: t.consoleTabHistory, icon: <History size={13} /> },
+    { key: "overview", label: t.consoleTabWorkspace, icon: <LayoutGrid size={13} /> },
     {
-      key: "macros",
-      label: t.consoleTabMacros,
+      key: "automation",
+      label: t.consoleTabAutomation,
       icon: <Zap size={13} />,
       badge: macros.length > 0 ? macros.length : undefined
     },
-    { key: "tools", label: t.consoleTabTools, icon: <Wrench size={13} /> },
-    { key: "guardrails", label: t.consoleTabGuardrails, icon: <ShieldCheck size={13} /> },
-    { key: "stats", label: t.consoleTabStats, icon: <BarChart3 size={13} /> }
+    { key: "safety", label: t.consoleTabMemorySafety, icon: <ShieldCheck size={13} /> },
+    { key: "activity", label: t.consoleTabActivityInsights, icon: <BarChart3 size={13} /> }
   ];
 
   return (
@@ -202,10 +359,25 @@ export const MacControlConsole: React.FC<MacControlConsoleProps> = ({
           </div>
         )}
 
-        {/* Console Hero Header + Compact Segmented Tab Strip */}
+        {/* Console Hero Header + Compact 4-Tab Primary Strip */}
         <div className="console-hero">
-          <div>
-            <span className="console-eyebrow">{t.consoleBadge}</span>
+          <div className="console-hero-title-area">
+            <div className="console-eyebrow-row">
+              <span className="console-eyebrow">{t.consoleBadge}</span>
+              {allPermsReady && (
+                <button
+                  type="button"
+                  className={`perms-header-pill ready ${permsDetailsOpen ? "open" : ""}`}
+                  aria-expanded={permsDetailsOpen}
+                  onClick={() => setPermsDetailsOpen((v) => !v)}
+                  title={t.permsAllReady}
+                >
+                  <span className="perms-header-dot" />
+                  <ShieldCheck size={11} />
+                  <span>{t.permsReadyCompactPill}</span>
+                </button>
+              )}
+            </div>
             <h1 className="console-heading">{t.consoleTitle}</h1>
           </div>
 
@@ -219,7 +391,7 @@ export const MacControlConsole: React.FC<MacControlConsoleProps> = ({
                   role="tab"
                   aria-selected={active}
                   className={`console-seg-tab ${active ? "active" : ""}`}
-                  onClick={() => setActiveTab(tab.key)}
+                  onClick={() => selectTab(tab.key)}
                 >
                   {tab.icon}
                   <span>{tab.label}</span>
@@ -232,16 +404,26 @@ export const MacControlConsole: React.FC<MacControlConsoleProps> = ({
           </nav>
         </div>
 
-        {/* Tab 1: Overview (Default Clean Landing Screen) */}
+        {/* Tab 1: Workspace (Overview) */}
         {activeTab === "overview" && (
           <>
-            <PermissionsPanel
+            {(!allPermsReady || permsDetailsOpen) && (
+              <PermissionsPanel
+                lang={lang}
+                data={permissions}
+                loading={permissionsLoading}
+                openingKey={openingPermission}
+                forceExpanded={allPermsReady && permsDetailsOpen}
+                onCollapse={() => setPermsDetailsOpen(false)}
+                onRefresh={onRefreshPermissions}
+                onOpenPermission={onOpenPermission}
+              />
+            )}
+
+            <LiveCompanionCard
               lang={lang}
-              data={permissions}
-              loading={permissionsLoading}
-              openingKey={openingPermission}
-              onRefresh={onRefreshPermissions}
-              onOpenPermission={onOpenPermission}
+              onSubscribeLiveEvents={onSubscribeLiveEvents}
+              onSendWs={onSendWs}
             />
 
             <div className="console-grid">
@@ -260,9 +442,13 @@ export const MacControlConsole: React.FC<MacControlConsoleProps> = ({
 
                 <div className="model-summary-box">
                   <div className="model-summary-label">{t.activeModel}</div>
-                  <div className="model-summary-name">{activeProvider?.label ?? settings.provider}</div>
+                  <div className="model-summary-name" title={settings.provider}>
+                    {formatCleanDisplayModelName(settings.provider) || activeProvider?.label || settings.provider}
+                  </div>
                   <div className="model-summary-meta">
-                    <span className="console-pill info">{settings.provider}</span>
+                    <span className="console-pill info" title={settings.provider}>
+                      {formatCleanDisplayModelName(settings.provider) || settings.provider}
+                    </span>
                     <span className="console-pill muted">
                       {t.modelSpeed}: {getUiCopy(lang).modelSpeedLabels[settings.modelSpeed]}
                     </span>
@@ -284,6 +470,8 @@ export const MacControlConsole: React.FC<MacControlConsoleProps> = ({
                     ))}
                   </div>
                 </div>
+
+                <SmartRouterControl lang={lang} variant="compact" />
 
                 <div className="console-toggles-grid">
                   <div className="console-mini-control">
@@ -376,7 +564,13 @@ export const MacControlConsole: React.FC<MacControlConsoleProps> = ({
                   <button
                     type="button"
                     className="console-btn ghost"
-                    onClick={() => setActiveTab("history")}
+                    onClick={() =>
+                      applyNavTarget({
+                        tab: "activity",
+                        activitySub: "history",
+                        canonicalHash: "#history"
+                      })
+                    }
                   >
                     {t.overviewViewAllHistory}
                   </button>
@@ -418,89 +612,155 @@ export const MacControlConsole: React.FC<MacControlConsoleProps> = ({
                     })}
                   </div>
                 )}
-
-                <div className="overview-quick-links">
-                  <button
-                    type="button"
-                    className="overview-quick-link"
-                    onClick={() => setActiveTab("macros")}
-                  >
-                    <Zap size={13} color="#38bdf8" />
-                    <span>{t.overviewOpenMacros}</span>
-                    <span className="console-pill muted">
-                      {macros.length} {t.overviewMacrosCount}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className="overview-quick-link"
-                    onClick={() => setActiveTab("tools")}
-                  >
-                    <Wrench size={13} color="#38bdf8" />
-                    <span>{t.overviewOpenTools}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="overview-quick-link"
-                    onClick={() => setActiveTab("guardrails")}
-                  >
-                    <ShieldCheck size={13} color="#10b981" />
-                    <span>{t.overviewOpenGuardrails}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="overview-quick-link"
-                    onClick={() => setActiveTab("stats")}
-                  >
-                    <BarChart3 size={13} color="#a855f7" />
-                    <span>{t.overviewOpenStats}</span>
-                  </button>
-                </div>
               </section>
             </div>
           </>
         )}
 
-        {/* Tab 2: History (Incognito Toggle, Search Cleanup, Step Thumbnail Timeline) */}
-        {activeTab === "history" && (
-          <HistoryPanel
-            lang={lang}
-            refreshSignal={historyRefreshSignal}
-            incognito={isIncognito}
-            onToggleIncognito={(next) => {
-              onUpdateSettings({ incognitoMode: next });
-              void fetch("/api/history/incognito", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ incognito: next })
-              }).catch(() => {});
-            }}
-            onRefreshMacros={onRefreshMacros}
-          />
+        {/* Tab 2: Automation (Macros / Multi-Step Workflows / Skill Packs) */}
+        {activeTab === "automation" && (
+          <>
+            <div className="console-sub-tabs" role="tablist" aria-label={t.consoleTabAutomation}>
+              {(
+                [
+                  ["macros", t.subTabMacros, <Zap size={12} key="m" />, "#macros"],
+                  ["workflows", t.subTabWorkflows, <Brain size={12} key="w" />, "#workflows"],
+                  ["packs", t.subTabPacks, <Package size={12} key="p" />, "#packs"]
+                ] as const
+              ).map(([sub, label, icon, hash]) => (
+                <button
+                  key={sub}
+                  type="button"
+                  role="tab"
+                  aria-selected={automationSub === sub}
+                  className={`console-sub-tab ${automationSub === sub ? "active" : ""}`}
+                  onClick={() =>
+                    applyNavTarget({
+                      tab: "automation",
+                      automationSub: sub,
+                      canonicalHash: hash
+                    })
+                  }
+                >
+                  {icon}
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+
+            {automationSub === "macros" && (
+              <section className="console-card">
+                <MacrosPanel
+                  lang={lang}
+                  macros={macros}
+                  tasks={tasks}
+                  recorderState={recorderState}
+                  onRefresh={onRefreshMacros}
+                />
+              </section>
+            )}
+            {automationSub === "workflows" && (
+              <MemoryAndWorkflowsPanel lang={lang} incognito={isIncognito} section="workflows" />
+            )}
+            {automationSub === "packs" && (
+              <SkillPacksPanel lang={lang} onPackInstalled={onRefreshMacros} />
+            )}
+          </>
         )}
 
-        {/* Tab 3: Macros (Slash Alias, Shortcut Tag, Lightweight Schedule) */}
-        {activeTab === "macros" && (
-          <section className="console-card">
-            <MacrosPanel
-              lang={lang}
-              macros={macros}
-              tasks={tasks}
-              recorderState={recorderState}
-              onRefresh={onRefreshMacros}
-            />
-          </section>
+        {/* Tab 3: Memory & Safety (Personal Memory / App Guardrails / External Tools) */}
+        {activeTab === "safety" && (
+          <>
+            <div className="console-sub-tabs" role="tablist" aria-label={t.consoleTabMemorySafety}>
+              {(
+                [
+                  ["memory", t.subTabMemory, <Brain size={12} key="mem" />, "#memory"],
+                  ["guardrails", t.subTabGuardrails, <ShieldCheck size={12} key="grd" />, "#guardrails"],
+                  ["tools", t.subTabTools, <Wrench size={12} key="tls" />, "#tools"]
+                ] as const
+              ).map(([sub, label, icon, hash]) => (
+                <button
+                  key={sub}
+                  type="button"
+                  role="tab"
+                  aria-selected={safetySub === sub}
+                  className={`console-sub-tab ${safetySub === sub ? "active" : ""}`}
+                  onClick={() =>
+                    applyNavTarget({
+                      tab: "safety",
+                      safetySub: sub,
+                      canonicalHash: hash
+                    })
+                  }
+                >
+                  {icon}
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+
+            {safetySub === "memory" && (
+              <MemoryAndWorkflowsPanel lang={lang} incognito={isIncognito} section="memory" />
+            )}
+            {safetySub === "guardrails" && <GuardrailsPanel lang={lang} />}
+            {safetySub === "tools" && <PlaybooksAndToolsPanel lang={lang} />}
+          </>
         )}
 
-        {/* Tab 4: Playbooks & External Tools (CDP + Playbooks + MCP) */}
-        {activeTab === "tools" && <PlaybooksAndToolsPanel lang={lang} />}
+        {/* Tab 4: Activity & Insights (Execution History / Performance & Eval) */}
+        {activeTab === "activity" && (
+          <>
+            <div className="console-sub-tabs" role="tablist" aria-label={t.consoleTabActivityInsights}>
+              {(
+                [
+                  ["history", t.subTabHistory, <History size={12} key="his" />, "#history"],
+                  ["benchmark", t.subTabBenchmark, <BarChart3 size={12} key="bm" />, "#benchmark"]
+                ] as const
+              ).map(([sub, label, icon, hash]) => (
+                <button
+                  key={sub}
+                  type="button"
+                  role="tab"
+                  aria-selected={activitySub === sub}
+                  className={`console-sub-tab ${activitySub === sub ? "active" : ""}`}
+                  onClick={() =>
+                    applyNavTarget({
+                      tab: "activity",
+                      activitySub: sub,
+                      canonicalHash: hash
+                    })
+                  }
+                >
+                  {icon}
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
 
-        {/* Tab 5: Guardrails (Sensitive Confirmation + Privacy Blocked Apps) */}
-        {activeTab === "guardrails" && <GuardrailsPanel lang={lang} />}
-
-        {/* Tab 6: Model Benchmark Stats */}
-        {activeTab === "stats" && (
-          <BenchmarkPanel lang={lang} refreshSignal={historyRefreshSignal} />
+            {activitySub === "history" && (
+              <HistoryPanel
+                lang={lang}
+                refreshSignal={historyRefreshSignal}
+                incognito={isIncognito}
+                onToggleIncognito={(next) => {
+                  onUpdateSettings({ incognitoMode: next });
+                  void fetch("/api/history/incognito", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ incognito: next })
+                  }).catch(() => {});
+                }}
+                onRefreshMacros={onRefreshMacros}
+              />
+            )}
+            {activitySub === "benchmark" && (
+              <BenchmarkPanel
+                lang={lang}
+                refreshSignal={historyRefreshSignal}
+                onAdjustRouting={onOpenSettings}
+              />
+            )}
+          </>
         )}
       </div>
     </div>

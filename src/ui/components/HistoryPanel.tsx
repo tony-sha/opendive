@@ -357,13 +357,13 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
   const channelColor = (channel: HistoryStepChannel): { bg: string; fg: string } => {
     switch (channel) {
       case "ax_direct":
-        return { bg: "rgba(16, 185, 129, 0.18)", fg: "#6ee7b7" };
+        return { bg: "var(--od-success-bg)", fg: "var(--od-success-text)" };
       case "instant":
       case "macro":
-        return { bg: "rgba(56, 189, 248, 0.18)", fg: "#7dd3fc" };
+        return { bg: "var(--od-accent-bg)", fg: "var(--od-accent-text)" };
       case "vision":
       default:
-        return { bg: "rgba(168, 85, 247, 0.18)", fg: "#d8b4fe" };
+        return { bg: "rgba(168, 85, 247, 0.14)", fg: "var(--od-indigo-text)" };
     }
   };
 
@@ -548,9 +548,9 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
           style={{
             padding: "6px 10px",
             borderRadius: 8,
-            background: "rgba(244,63,94,0.16)",
-            border: "1px solid rgba(244,63,94,0.4)",
-            color: "#fda4af",
+            background: "var(--od-danger-bg)",
+            border: "1px solid var(--od-danger-border)",
+            color: "var(--od-danger-text)",
             fontSize: 11.5
           }}
         >

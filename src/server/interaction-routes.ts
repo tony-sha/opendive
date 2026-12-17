@@ -17,7 +17,7 @@
 //   POST   /api/recorder/stop
 
 import type http from "node:http";
-import type { DesktopAdapter } from "../adapters/types.js";
+import type { CaptureSnapshotOptions, DesktopAdapter } from "../adapters/types.js";
 import {
   evaluateAppGuardrail,
   loadAppGuardrails,
@@ -29,6 +29,8 @@ import {
   buildActionPromptFromAsk,
   defaultAskConversationStore,
   detectAskIntent,
+  inferDisplayTargetFromQuestion,
+  normalizeDisplayTarget,
   runAskScreen,
   type AskConversation
 } from "../core/ask-screen.js";
@@ -58,7 +60,7 @@ import type { PlannerProvider } from "../providers/types.js";
 import type { ReadJsonBodyFn, SendJsonFn } from "./macros-routes.js";
 
 export interface InteractionRouteSessionLike {
-  observe(): Promise<DesktopSnapshot>;
+  observe(overrideOptions?: Partial<CaptureSnapshotOptions>): Promise<DesktopSnapshot>;
   getLastSnapshot?(): DesktopSnapshot | null;
   getSettings(): OpenDiveSettings;
   getAdapter?(): DesktopAdapter;
@@ -347,16 +349,27 @@ export async function handleInteractionRequest(
     res.on("close", onResClose);
 
     try {
+      const requestedDisplayTarget =
+        normalizeDisplayTarget(body.displayTarget) ?? inferDisplayTargetFromQuestion(cleanQuestion);
+      const observeOverrides: Partial<CaptureSnapshotOptions> | undefined = requestedDisplayTarget
+        ? {
+            displayTarget: requestedDisplayTarget,
+            ...(requestedDisplayTarget === "all" ? { includeSecondaryDisplays: true } : {}),
+            ...(requestedDisplayTarget !== "active" ? { focusWindowCrop: false } : {})
+          }
+        : undefined;
+
       const snapshot =
         deps.snapshot ??
         (deps.session
-          ? await deps.session.observe()
+          ? await deps.session.observe(observeOverrides)
           : deps.adapter
             ? await deps.adapter.captureSnapshot(false, {
                 maxImageEdge: 1440,
                 jpegQuality: 0.72,
                 somEnabled: false,
-                focusWindowCrop: effectiveSettings.focusWindowCrop ?? true
+                focusWindowCrop: effectiveSettings.focusWindowCrop ?? true,
+                ...observeOverrides
               })
             : undefined);
 
@@ -382,6 +395,7 @@ export async function handleInteractionRequest(
         provider,
         settings: effectiveSettings,
         guardrails,
+        displayTarget: requestedDisplayTarget,
         includeClipboard: body.includeClipboard !== false,
         clipboardOptions: deps.clipboardOptions,
         selectionText: typeof body.selectionText === "string" ? body.selectionText : undefined,

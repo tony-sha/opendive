@@ -28,6 +28,8 @@ interface PermissionsPanelProps {
   data: PermissionsStateResponse | null;
   loading: boolean;
   openingKey: PermissionKey | null;
+  forceExpanded?: boolean;
+  onCollapse?: () => void;
   onRefresh: () => void;
   onOpenPermission: (key: PermissionKey) => void;
 }
@@ -63,6 +65,8 @@ export const PermissionsPanel: React.FC<PermissionsPanelProps> = ({
   data,
   loading,
   openingKey,
+  forceExpanded = false,
+  onCollapse,
   onRefresh,
   onOpenPermission
 }) => {
@@ -73,10 +77,10 @@ export const PermissionsPanel: React.FC<PermissionsPanelProps> = ({
     return (
       <section className="console-card perms-compact-bar non-mac">
         <div className="perms-compact-left">
-          <ShieldCheck size={16} color="#94a3b8" />
+          <ShieldCheck size={16} color="var(--od-text-muted)" />
           <div>
-            <div style={{ fontSize: 13, fontWeight: 600, color: "#e2e8f0" }}>{t.permsNonMacTitle}</div>
-            <div style={{ fontSize: 11.5, color: "#94a3b8" }}>{t.permsNonMacDesc}</div>
+            <div style={{ fontSize: 13, fontWeight: 600, color: "var(--od-text)" }}>{t.permsNonMacTitle}</div>
+            <div style={{ fontSize: 11.5, color: "var(--od-text-muted)" }}>{t.permsNonMacDesc}</div>
           </div>
         </div>
         <span className="console-pill muted">{t.permsSourceNonMac}</span>
@@ -85,7 +89,7 @@ export const PermissionsPanel: React.FC<PermissionsPanelProps> = ({
   }
 
   // All 4 granted -> compact single-line status bar unless user explicitly expands
-  if (data?.allGranted && !expandedWhenReady) {
+  if (data?.allGranted && !expandedWhenReady && !forceExpanded) {
     return (
       <section className="console-card perms-compact-bar ready">
         <div className="perms-compact-left">
@@ -163,7 +167,10 @@ export const PermissionsPanel: React.FC<PermissionsPanelProps> = ({
             <button
               type="button"
               className="console-btn ghost"
-              onClick={() => setExpandedWhenReady(false)}
+              onClick={() => {
+                setExpandedWhenReady(false);
+                onCollapse?.();
+              }}
             >
               <ChevronUp size={13} />
               {t.permsCollapse}

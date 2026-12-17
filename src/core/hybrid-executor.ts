@@ -162,7 +162,7 @@ export const NON_AX_PRESS_ROLES = new Set<string>([
 ]);
 
 const ELECTRON_OR_BROWSER_APP_RE =
-  /(?:electron|chromium|chrome|arc|edge|brave|firefox|webkit|safari|lark|feishu|slack|discord|vscode|visual studio code|cursor|wechat|weixin|xinwechat|wework|wecom|dingtalk|obsidian|notion|figma|spotify|whatsapp|telegram)/i;
+  /(?:electron|chromium|chrome|arc|edge|brave|firefox|webkit|safari|lark|feishu|飞书|slack|discord|vscode|visual studio code|cursor|wechat|weixin|xinwechat|微信|wework|wecom|企业微信|dingtalk|钉钉|obsidian|notion|figma|spotify|whatsapp|telegram)/i;
 
 const MULTI_STEP_INTENT_PATTERN =
   /[,，、；;。！!？?\n]|\.\s+|\b(?:and|then|to|for|with|in|on|at|search|find|login|sign\s*in|check|review|price|email|delete|duplicate|send|buy|pay|create|new|make|write|edit|compose|reply|read|run|test|build|start|install|download|upload|summarize|annotate)\b|帮我|请帮|给我|然后|并且|接着|之后|再去|顺便|查看|搜索|查找|检查|登录|删除|删掉|移除|购买|支付|发送|发给|发消息|新建|创建|建立|运行|跑一下|执行|总结|标注|圈出|整理|回复|一个|一份|一下|一篇/;
@@ -217,9 +217,16 @@ export const MACOS_APP_ALIASES: Record<string, string[]> = {
   "邮件": ["Mail"],
   mail: ["Mail"],
   "提醒事项": ["Reminders"],
+  reminders: ["Reminders"],
   "计算器": ["Calculator"],
+  calculator: ["Calculator"],
   "预览": ["Preview"],
+  preview: ["Preview"],
   "活动监视器": ["Activity Monitor"],
+  "activity monitor": ["Activity Monitor"],
+  arc: ["Arc"],
+  edge: ["Microsoft Edge"],
+  "microsoft edge": ["Microsoft Edge"],
   slack: ["Slack"],
   discord: ["Discord"],
   vscode: ["Visual Studio Code"],
@@ -231,13 +238,60 @@ export const MACOS_APP_ALIASES: Record<string, string[]> = {
   figma: ["Figma"]
 };
 
+const APP_SUFFIX_CN_RE = /(?:应用|软件|客户端|程序|桌面版|窗口)$/;
+const APP_SUFFIX_EN_RE = /(?:^|\s|[^a-z0-9])(\.app|application|client|desktop|app)$/i;
+
+/**
+ * Strips generic Chinese/English trailing suffixes (`应用`, `软件`, `客户端`, `app`, `client`, etc.)
+ * repeatedly so `"飞书应用"` normalizes to `"飞书"` and `"Chrome app"` normalizes to `"Chrome"`.
+ */
+export function stripMacOSAppSuffixes(appName: string): string {
+  let clean = appName
+    .trim()
+    .replace(/^["'“”‘’「」『』]+|["'“”‘’「」『』。，,!！？?]+$/g, "")
+    .trim();
+
+  while (clean.length > 0) {
+    let stripped = false;
+    const cnMatch = clean.match(APP_SUFFIX_CN_RE);
+    if (cnMatch && clean.length > cnMatch[0].length) {
+      clean = clean.slice(0, -cnMatch[0].length).trim();
+      stripped = true;
+    } else if (/\.app$/i.test(clean) && clean.length > 4) {
+      clean = clean.slice(0, -4).trim();
+      stripped = true;
+    } else {
+      const enMatch = clean.match(APP_SUFFIX_EN_RE);
+      if (enMatch && enMatch[1]) {
+        const suffixLen = enMatch[1].length;
+        const candidate = clean.slice(0, clean.length - suffixLen).trim();
+        if (candidate.length > 0) {
+          clean = candidate;
+          stripped = true;
+        }
+      }
+    }
+    if (!stripped) break;
+  }
+  return clean || appName.trim();
+}
+
 export function resolveMacOSAppCandidates(appName: string): string[] {
   const trimmed = appName.trim();
-  const mapped = MACOS_APP_ALIASES[trimmed.toLowerCase()];
-  if (mapped) {
-    return Array.from(new Set([...mapped, trimmed]));
+  const stripped = stripMacOSAppSuffixes(trimmed);
+  const keys = Array.from(new Set([stripped.toLowerCase(), trimmed.toLowerCase()].filter(Boolean)));
+  const out: string[] = [];
+  for (const key of keys) {
+    const mapped = MACOS_APP_ALIASES[key];
+    if (mapped) {
+      out.push(...mapped);
+    }
   }
-  return [trimmed];
+  if (stripped) out.push(stripped);
+  if (trimmed && trimmed !== stripped && out.length === 0) {
+    out.push(trimmed);
+  }
+  return Array.from(new Set(out));
 }
 
 const SORTED_KNOWN_APP_KEYS = Object.keys(MACOS_APP_ALIASES).sort((a, b) => b.length - a.length);
@@ -276,7 +330,7 @@ export function extractLeadingAppLaunchTarget(input: string): string | null {
   // Fallback for unknown pure app names followed by clause punctuation ("打开 Notion，新建...")
   const sepMatch = rest.match(/^([a-zA-Z0-9\u4e00-\u9fa5 ._-]{1,28}?)(?:[,，、；;。.!！?？\n]|\s+(?:and|then|to|for|with|并|然后|并且|去|在|里|给|帮我))/i);
   if (sepMatch) {
-    const candidate = sepMatch[1].trim();
+    const candidate = stripMacOSAppSuffixes(sepMatch[1].trim());
     if (candidate && !normalizeUrlTarget(candidate) && isPureAppLaunchTarget(candidate)) {
       return candidate;
     }
@@ -306,6 +360,25 @@ export function isElectronOrBrowserWindow(
   const app = frontmost.app ?? "";
   const bundleId = frontmost.bundleId ?? "";
   return ELECTRON_OR_BROWSER_APP_RE.test(app) || ELECTRON_OR_BROWSER_APP_RE.test(bundleId);
+}
+
+const NATIVE_AX_INPUT_ROLES = new Set(["textfield", "textarea", "searchfield", "combobox"]);
+
+/**
+ * Only genuine macOS AppKit text fields outside Electron/Chromium/WebArea should
+ * use `axSetValue`. Electron/browser rich-text editors (e.g. Feishu/ProseMirror)
+ * frequently accept AX writes partially while failing AX read-back verification,
+ * causing fallback paste to write the same text/emoji a second time (`😊😊`).
+ */
+export function shouldUseNativeAxSetValue(
+  element?: AxElement | null,
+  frontmost?: { app?: string; bundleId?: string } | null
+): boolean {
+  if (isElectronOrBrowserWindow(frontmost)) return false;
+  if (!element) return true;
+  if (element.secure) return false;
+  const role = element.role.toLowerCase();
+  return NATIVE_AX_INPUT_ROLES.has(role);
 }
 
 /**
@@ -651,10 +724,14 @@ export class HybridExecutor {
     const zhOpenMatch = raw.match(/^(?:打开|启动|切换到|切到)\s*([a-zA-Z0-9\u4e00-\u9fa5 ._-]{1,36})$/);
     if (zhOpenMatch) {
       const target = zhOpenMatch[1].trim();
-      if (isPureAppLaunchTarget(target) && target.split(/\s+/).length <= 2) {
+      const normalizedTarget = stripMacOSAppSuffixes(target);
+      if (
+        isPureAppLaunchTarget(normalizedTarget) &&
+        normalizedTarget.split(/\s+/).length <= 2
+      ) {
         return {
-          commands: [`open ${target}`],
-          label: `Opening ${target}`,
+          commands: [`open ${normalizedTarget}`],
+          label: `Opening ${normalizedTarget}`,
           zeroScreenshot: true,
           category: "app"
         };
@@ -664,10 +741,14 @@ export class HybridExecutor {
     const enOpenMatch = raw.match(/^(?:open|launch|switch\s+to|focus)\s+([a-zA-Z0-9 ._-]{1,36})$/i);
     if (enOpenMatch) {
       const target = enOpenMatch[1].trim();
-      if (isPureAppLaunchTarget(target) && target.split(/\s+/).length <= 3) {
+      const normalizedTarget = stripMacOSAppSuffixes(target);
+      if (
+        isPureAppLaunchTarget(normalizedTarget) &&
+        normalizedTarget.split(/\s+/).length <= 3
+      ) {
         return {
-          commands: [`open ${target}`],
-          label: `Opening ${target}`,
+          commands: [`open ${normalizedTarget}`],
+          label: `Opening ${normalizedTarget}`,
           zeroScreenshot: true,
           category: "app"
         };
@@ -1077,10 +1158,16 @@ export class HybridExecutor {
           : undefined);
 
     const hasInputElementInFocus = snapshot.elements.some((el) => isInputAxElement(el));
+    const hasWebArea = snapshot.elements.some((el) => el.role.toLowerCase() === "webarea");
+    const isElectronOrBrowser = isElectronOrBrowserWindow(snapshot.frontmostWindow);
     const canTryAx =
       !options?.forceCgEvent &&
+      !isElectronOrBrowser &&
+      !hasWebArea &&
       Boolean(adapter.axSetValue) &&
-      (cmd.somId !== undefined || isInputAxElement(hitElement) || hasInputElementInFocus || snapshot.elements.length === 0);
+      (hitElement
+        ? shouldUseNativeAxSetValue(hitElement, snapshot.frontmostWindow)
+        : cmd.somId !== undefined || hasInputElementInFocus || snapshot.elements.length === 0);
 
     if (canTryAx && adapter.axSetValue) {
       const axRes = await adapter.axSetValue(cmd.content, {

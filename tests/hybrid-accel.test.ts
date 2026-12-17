@@ -706,4 +706,104 @@ rl.on("line", (line) => {
     expect(out.escalationsUsed).toBe(1);
     expect(out.modelsUsed).toContain("smart:model");
   });
+
+  it("bypasses axSetValue completely on Electron/Feishu/browser inputs so emojis like '😊' never double-paste", async () => {
+    const axSetValueMock = vi.fn(async () => ({
+      ok: false,
+      fallbackNeeded: true,
+      reason: "should not be called"
+    }));
+    const typeMock = vi.fn(async () => {});
+    const feishuSnapshot = {
+      ...makeSnapshot(),
+      frontmostWindow: { id: "win_feishu", app: "飞书", bundleId: "com.electron.lark", title: "Chat", pid: 99, focused: true, x: 0, y: 0, width: 1440, height: 900 },
+      elements: [
+        { id: "ax_web", somId: 1, role: "webarea", label: "DOM", x: 0, y: 0, width: 1440, height: 900, focused: true },
+        { id: "ax_23", somId: 23, role: "textarea", label: "Message", x: 500, y: 760, width: 400, height: 40, focused: true }
+      ]
+    };
+
+    const adapter: DesktopAdapter = {
+      platform: "macos",
+      captureSnapshot: vi.fn(async () => feishuSnapshot),
+      move: vi.fn(async () => {}),
+      click: vi.fn(async () => {}),
+      mouseDown: vi.fn(async () => {}),
+      mouseUp: vi.fn(async () => {}),
+      drag: vi.fn(async () => {}),
+      scroll: vi.fn(async () => {}),
+      typeText: typeMock,
+      pressKey: vi.fn(async () => {}),
+      keyDown: vi.fn(async () => {}),
+      keyUp: vi.fn(async () => {}),
+      releaseAll: vi.fn(async () => {}),
+      openApp: vi.fn(async () => {}),
+      axPress: vi.fn(async () => ({ ok: true })),
+      axSetValue: axSetValueMock
+    };
+
+    const executor = new HybridExecutor();
+    const res = await executor.dispatchText(
+      adapter,
+      { kind: "text", raw: "text 😊", content: "😊", somId: 23 },
+      feishuSnapshot,
+      0
+    );
+    expect(res.method).toBe("paste-type");
+    expect(axSetValueMock).not.toHaveBeenCalled();
+    expect(typeMock).toHaveBeenCalledTimes(1);
+    expect(typeMock).toHaveBeenCalledWith("😊", 0, expect.objectContaining({ somId: 23, skipAx: true }));
+
+    // MacOSDesktopAdapter.typeText also bypasses ax-set-value RPC when frontmost is Electron/Feishu
+    const dir = makeSafeTempDirSync("opendive-electron-type-");
+    tmpDirs.push(dir);
+    const logPath = path.join(dir, "rpc.log");
+    const bridgePath = path.join(dir, "mock-electron-bridge.mjs");
+    fs.writeFileSync(
+      bridgePath,
+      `#!/usr/bin/env node
+import fs from "node:fs";
+import readline from "node:readline";
+process.stdout.write(JSON.stringify({ ready: true, capture: "mock", fps: 20 }) + "\\n");
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const req = JSON.parse(line);
+  fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(req) + "\\n");
+  if (req.op === "snapshot") {
+    process.stdout.write(JSON.stringify({
+      id: req.id,
+      ok: true,
+      data: {
+        width: 1440,
+        height: 900,
+        scaleFactor: 2,
+        frontmost: { app: "Lark", bundleId: "com.electron.lark", title: "Chat", pid: 99 },
+        elements: [
+          { id: "ax_23", somId: 23, role: "textarea", label: "Input", x: 500, y: 760, width: 400, height: 40, secure: false }
+        ]
+      }
+    }) + "\\n");
+    return;
+  }
+  process.stdout.write(JSON.stringify({ id: req.id, ok: true }) + "\\n");
+});
+`,
+      { mode: 0o755 }
+    );
+
+    const macAdapter = new MacOSDesktopAdapter(bridgePath);
+    try {
+      await macAdapter.captureSnapshot(false);
+      await macAdapter.typeText("😊", 0, { somId: 23, x: 520, y: 775 });
+      const ops = fs
+        .readFileSync(logPath, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as { op: string; text?: string });
+      expect(ops.map((o) => o.op)).toEqual(["snapshot", "type"]);
+      expect(ops[1].text).toBe("😊");
+    } finally {
+      macAdapter.dispose();
+    }
+  });
 });

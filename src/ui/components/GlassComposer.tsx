@@ -740,7 +740,7 @@ export const GlassComposer: React.FC<GlassComposerProps> = ({
           <div
             style={{
               fontSize: 10.5,
-              color: voiceNotice ? "#fcd34d" : refiningVoice ? "#7dd3fc" : "#94a3b8",
+              color: voiceNotice ? "var(--od-warn-text)" : refiningVoice ? "var(--od-accent-text)" : "var(--od-text-muted)",
               whiteSpace: "nowrap",
               overflow: "hidden",
               textOverflow: "ellipsis"

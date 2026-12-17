@@ -4,6 +4,7 @@ import type {
   AxElement,
   CropRegion,
   DesktopSnapshot,
+  DisplayTargetMode,
   MouseButton,
   PlatformName,
   Point,
@@ -16,9 +17,13 @@ export interface CaptureSnapshotOptions {
   somEnabled?: boolean;
   focusWindowCrop?: boolean;
   includeSecondaryDisplays?: boolean;
+  displayTarget?: DisplayTargetMode;
   cropRegion?: CropRegion;
   privacyShield?: boolean;
   guardrails?: AppGuardrailsConfig | null;
+  maxBase64Chars?: number;
+  skipAxElements?: boolean;
+  liveFrame?: boolean;
 }
 
 export interface AxPressTarget {

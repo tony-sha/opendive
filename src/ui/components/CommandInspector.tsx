@@ -63,7 +63,7 @@ export const CommandInspector: React.FC<CommandInspectorProps> = ({
       <div className="inspector-content">
         {tab === "dsl" && (
           <>
-            <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 600 }}>
+            <div style={{ fontSize: 11, color: "var(--od-text-muted)", fontWeight: 600 }}>
               {copy.dslConsoleTitle}
             </div>
             <textarea
@@ -74,9 +74,9 @@ export const CommandInspector: React.FC<CommandInspectorProps> = ({
                 width: "100%",
                 padding: 8,
                 borderRadius: 8,
-                background: "rgba(2,6,23,0.7)",
-                border: "1px solid rgba(255,255,255,0.12)",
-                color: "#e2e8f0",
+                background: "var(--od-surface-input)",
+                border: "1px solid var(--od-border-strong)",
+                color: "var(--od-text)",
                 fontFamily: "var(--font-mono)",
                 fontSize: 11,
                 resize: "vertical"
@@ -88,9 +88,9 @@ export const CommandInspector: React.FC<CommandInspectorProps> = ({
               style={{
                 padding: "6px 10px",
                 borderRadius: 8,
-                border: "none",
-                background: "rgba(56,189,248,0.22)",
-                color: "#7dd3fc",
+                border: "1px solid var(--od-accent-border)",
+                background: "var(--od-accent-bg)",
+                color: "var(--od-accent-text)",
                 fontWeight: 600,
                 fontSize: 11.5,
                 cursor: "pointer",
@@ -103,12 +103,12 @@ export const CommandInspector: React.FC<CommandInspectorProps> = ({
               <Play size={12} /> {copy.runDslBatch}
             </button>
 
-            <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 600, marginTop: 6 }}>
+            <div style={{ fontSize: 11, color: "var(--od-text-muted)", fontWeight: 600, marginTop: 6 }}>
               {copy.liveCommandsTitle} ({dslHistory.length})
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               {dslHistory.length === 0 ? (
-                <div style={{ fontSize: 11.5, color: "#64748b" }}>
+                <div style={{ fontSize: 11.5, color: "var(--od-text-muted)" }}>
                   {copy.noCommandsYet}
                 </div>
               ) : (
@@ -121,8 +121,8 @@ export const CommandInspector: React.FC<CommandInspectorProps> = ({
                       style={{
                         padding: "5px 8px",
                         borderRadius: 7,
-                        background: "rgba(255,255,255,0.04)",
-                        border: "1px solid rgba(255,255,255,0.06)",
+                        background: "var(--od-surface-subtle)",
+                        border: "1px solid var(--od-border)",
                         fontFamily: "var(--font-mono)",
                         fontSize: 11,
                         wordBreak: "break-word"
@@ -130,14 +130,14 @@ export const CommandInspector: React.FC<CommandInspectorProps> = ({
                     >
                       <span
                         style={{
-                          color: item.source === "instant" ? "#34d399" : "#38bdf8",
+                          color: item.source === "instant" ? "var(--od-success-text)" : "var(--od-accent)",
                           marginRight: 6,
                           fontWeight: 700
                         }}
                       >
                         [{item.source}]
                       </span>
-                      <span style={{ color: "#f1f5f9" }}>{item.line}</span>
+                      <span style={{ color: "var(--od-text)" }}>{item.line}</span>
                     </div>
                   ))
               )}
@@ -147,7 +147,7 @@ export const CommandInspector: React.FC<CommandInspectorProps> = ({
 
         {tab === "wire" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-            <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 600 }}>
+            <div style={{ fontSize: 11, color: "var(--od-text-muted)", fontWeight: 600 }}>
               {copy.wireStreamTitle}
             </div>
             {events
@@ -159,19 +159,19 @@ export const CommandInspector: React.FC<CommandInspectorProps> = ({
                   style={{
                     padding: "6px 8px",
                     borderRadius: 7,
-                    background: "rgba(255,255,255,0.035)",
-                    border: "1px solid rgba(255,255,255,0.07)",
+                    background: "var(--od-surface-subtle)",
+                    border: "1px solid var(--od-border)",
                     fontFamily: "var(--font-mono)",
                     fontSize: 10.5
                   }}
                 >
                   <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 2 }}>
-                    <span style={{ color: ev.type.includes("nack") ? "#fb7185" : ev.type.includes("safety") ? "#fbbf24" : "#38bdf8", fontWeight: 700 }}>
+                    <span style={{ color: ev.type.includes("nack") ? "var(--od-danger-text)" : ev.type.includes("safety") ? "var(--od-warn-text)" : "var(--od-accent)", fontWeight: 700 }}>
                       {ev.type}
                     </span>
-                    <span style={{ color: "#64748b" }}>{new Date(ev.ts).toLocaleTimeString()}</span>
+                    <span style={{ color: "var(--od-text-muted)" }}>{new Date(ev.ts).toLocaleTimeString()}</span>
                   </div>
-                  <div style={{ color: "#94a3b8", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <div style={{ color: "var(--od-text-subtle)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {JSON.stringify(ev.data).slice(0, 120)}
                   </div>
                 </div>
@@ -181,18 +181,18 @@ export const CommandInspector: React.FC<CommandInspectorProps> = ({
 
         {tab === "clocks" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 600 }}>
+            <div style={{ fontSize: 11, color: "var(--od-text-muted)", fontWeight: 600 }}>
               {copy.clocksTitle}
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              <MetricBox label={copy.avgLatency} value={`${telemetry?.avgTotalMs ?? 0} ms`} color="#38bdf8" />
-              <MetricBox label={copy.p95Latency} value={`${telemetry?.p95TotalMs ?? 0} ms`} color="#a855f7" />
-              <MetricBox label={copy.actionsPerMin} value={`${telemetry?.actionsPerMinute ?? 0}`} color="#34d399" />
-              <MetricBox label={copy.videoFeed} value={`${telemetry?.currentFps ?? 30} FPS`} color="#fbbf24" />
+              <MetricBox label={copy.avgLatency} value={`${telemetry?.avgTotalMs ?? 0} ms`} color="var(--od-accent)" />
+              <MetricBox label={copy.p95Latency} value={`${telemetry?.p95TotalMs ?? 0} ms`} color="#8b5cf6" />
+              <MetricBox label={copy.actionsPerMin} value={`${telemetry?.actionsPerMinute ?? 0}`} color="var(--od-success-text)" />
+              <MetricBox label={copy.videoFeed} value={`${telemetry?.currentFps ?? 30} FPS`} color="var(--od-warn-text)" />
             </div>
-            <div style={{ fontSize: 11, color: "#94a3b8" }}>
-              {copy.framesSentLabel}: <strong style={{ color: "#f8fafc" }}>{telemetry?.framesSent ?? 0}</strong> ·{" "}
-              <strong style={{ color: "#34d399" }}>{telemetry?.framesSkippedChangeGate ?? 0}</strong> {copy.framesSkippedLabel}
+            <div style={{ fontSize: 11, color: "var(--od-text-muted)" }}>
+              {copy.framesSentLabel}: <strong style={{ color: "var(--od-text)" }}>{telemetry?.framesSent ?? 0}</strong> ·{" "}
+              <strong style={{ color: "var(--od-success-text)" }}>{telemetry?.framesSkippedChangeGate ?? 0}</strong> {copy.framesSkippedLabel}
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
               {(telemetry?.recent ?? []).slice(-12).reverse().map((s) => (
@@ -201,18 +201,18 @@ export const CommandInspector: React.FC<CommandInspectorProps> = ({
                   style={{
                     padding: "6px 8px",
                     borderRadius: 7,
-                    background: "rgba(255,255,255,0.04)",
+                    background: "var(--od-surface-subtle)",
                     fontSize: 10.5,
                     fontFamily: "var(--font-mono)"
                   }}
                 >
-                  <div style={{ display: "flex", justifyContent: "space-between", color: "#f8fafc" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", color: "var(--od-text)" }}>
                     <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 210 }}>
                       {s.commandRaw}
                     </span>
-                    <span style={{ color: "#38bdf8" }}>{s.totalMs}ms</span>
+                    <span style={{ color: "var(--od-accent)" }}>{s.totalMs}ms</span>
                   </div>
-                  <div style={{ color: "#64748b", marginTop: 2 }}>
+                  <div style={{ color: "var(--od-text-muted)", marginTop: 2 }}>
                     obs:{s.observationMs} · inf:{s.inferenceMs} · dsp:{s.dispatchMs} · fb:{s.feedbackMs}
                   </div>
                 </div>
@@ -223,7 +223,7 @@ export const CommandInspector: React.FC<CommandInspectorProps> = ({
 
         {tab === "memory" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 600 }}>
+            <div style={{ fontSize: 11, color: "var(--od-text-muted)", fontWeight: 600 }}>
               {copy.vfsNotesTitle} ({notes.length})
             </div>
             {notes.map((n) => (
@@ -232,14 +232,14 @@ export const CommandInspector: React.FC<CommandInspectorProps> = ({
                 style={{
                   padding: 8,
                   borderRadius: 8,
-                  background: "rgba(255,255,255,0.04)",
-                  border: "1px solid rgba(255,255,255,0.08)"
+                  background: "var(--od-surface-subtle)",
+                  border: "1px solid var(--od-border)"
                 }}
               >
-                <div style={{ fontSize: 11.5, fontWeight: 700, color: "#7dd3fc", fontFamily: "var(--font-mono)" }}>
+                <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--od-accent-text)", fontFamily: "var(--font-mono)" }}>
                   {n.path}
                 </div>
-                <pre style={{ marginTop: 4, fontSize: 11, color: "#cbd5e1", whiteSpace: "pre-wrap", fontFamily: "var(--font-mono)" }}>
+                <pre style={{ marginTop: 4, fontSize: 11, color: "var(--od-text-subtle)", whiteSpace: "pre-wrap", fontFamily: "var(--font-mono)" }}>
                   {n.contents}
                 </pre>
               </div>
@@ -263,11 +263,11 @@ const MetricBox: React.FC<{ label: string; value: string; color: string }> = ({ 
     style={{
       padding: 10,
       borderRadius: 10,
-      background: "rgba(255,255,255,0.04)",
-      border: "1px solid rgba(255,255,255,0.08)"
+      background: "var(--od-surface-subtle)",
+      border: "1px solid var(--od-border)"
     }}
   >
-    <div style={{ fontSize: 10.5, color: "#94a3b8" }}>{label}</div>
+    <div style={{ fontSize: 10.5, color: "var(--od-text-muted)" }}>{label}</div>
     <div style={{ fontSize: 16, fontWeight: 700, color, marginTop: 2, fontFamily: "var(--font-mono)" }}>
       {value}
     </div>

@@ -731,8 +731,8 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       {/* Header */}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700, color: "#e2e8f0" }}>
-          <Zap size={14} color="#38bdf8" />
+        <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700, color: "var(--od-text)" }}>
+          <Zap size={14} color="var(--od-accent)" />
           <span>
             {t.macrosHeaderTitle} ({effectiveMacros.length})
           </span>
@@ -772,9 +772,9 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
             style={{
               padding: "4px 10px",
               borderRadius: 8,
-              border: "1px solid rgba(56,189,248,0.4)",
-              background: creating ? "rgba(56,189,248,0.22)" : "rgba(56,189,248,0.12)",
-              color: "#7dd3fc",
+              border: "1px solid var(--od-accent-border)",
+              background: creating ? "var(--od-accent-bg)" : "var(--od-surface-subtle)",
+              color: "var(--od-accent-text)",
               fontSize: 11,
               fontWeight: 600,
               cursor: "pointer",
@@ -821,9 +821,9 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
           style={{
             padding: "8px 10px",
             borderRadius: 8,
-            background: "rgba(244,63,94,0.18)",
-            border: "1px solid rgba(244,63,94,0.48)",
-            color: "#fda4af",
+            background: "var(--od-danger-bg)",
+            border: "1px solid var(--od-danger-border)",
+            color: "var(--od-danger-text)",
             fontSize: 11.5,
             fontWeight: 500
           }}
@@ -839,8 +839,8 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
           style={{
             padding: 10,
             borderRadius: 10,
-            background: "rgba(255,255,255,0.04)",
-            border: "1px solid rgba(56,189,248,0.3)",
+            background: "var(--od-surface-subtle)",
+            border: "1px solid var(--od-accent-border)",
             display: "flex",
             flexDirection: "column",
             gap: 6
@@ -900,10 +900,10 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
             style={{
               padding: 12,
               borderRadius: 9,
-              background: "rgba(255,255,255,0.03)",
-              border: "1px dashed rgba(255,255,255,0.1)",
+              background: "var(--od-surface-subtle)",
+              border: "1px dashed var(--od-border-strong)",
               fontSize: 11.5,
-              color: "#64748b"
+              color: "var(--od-text-muted)"
             }}
           >
             {t.macrosEmptyHint}
@@ -923,8 +923,8 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
                 style={{
                   padding: "9px 10px",
                   borderRadius: 10,
-                  background: "rgba(255,255,255,0.04)",
-                  border: "1px solid rgba(255,255,255,0.09)",
+                  background: "var(--od-surface-subtle)",
+                  border: "1px solid var(--od-border)",
                   display: "flex",
                   flexDirection: "column",
                   gap: 6
@@ -937,7 +937,7 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
                     style={{
                       background: "transparent",
                       border: "none",
-                      color: "#f8fafc",
+                      color: "var(--od-text)",
                       fontSize: 12.5,
                       fontWeight: 600,
                       cursor: "pointer",
@@ -1006,9 +1006,9 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
                       style={{
                         padding: "4px 6px",
                         borderRadius: 6,
-                        border: "1px solid rgba(255,255,255,0.1)",
-                        background: "rgba(244,63,94,0.12)",
-                        color: "#fda4af",
+                        border: "1px solid var(--od-danger-border)",
+                        background: "var(--od-danger-bg)",
+                        color: "var(--od-danger-text)",
                         cursor: "pointer",
                         display: "inline-flex",
                         alignItems: "center"
@@ -1055,8 +1055,8 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
                         fontSize: 10,
                         padding: "1px 6px",
                         borderRadius: 5,
-                        background: "rgba(255,255,255,0.06)",
-                        color: "#94a3b8"
+                        background: "var(--od-surface-subtle)",
+                        color: "var(--od-text-muted)"
                       }}
                     >
                       「{tr}」
@@ -1208,7 +1208,7 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
                               }
                               style={{ ...inputStyle, width: 76 }}
                             />
-                            <span style={{ fontSize: 11, color: "#94a3b8" }}>
+                            <span style={{ fontSize: 11, color: "var(--od-text-muted)" }}>
                               {t.macrosIntervalMinutesUnit}
                             </span>
                           </div>
@@ -1251,16 +1251,16 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
                     style={{
                       padding: 7,
                       borderRadius: 7,
-                      background: "rgba(2,6,23,0.7)",
+                      background: "var(--od-surface-input)",
                       fontFamily: "var(--font-mono)",
                       fontSize: 10.5,
-                      color: "#cbd5e1",
+                      color: "var(--od-text-subtle)",
                       whiteSpace: "pre-wrap",
                       wordBreak: "break-word"
                     }}
                   >
                     {macro.description && (
-                      <div style={{ color: "#94a3b8", marginBottom: 4, fontFamily: "var(--font-sans)" }}>
+                      <div style={{ color: "var(--od-text-muted)", marginBottom: 4, fontFamily: "var(--font-sans)" }}>
                         {macro.description}
                       </div>
                     )}
@@ -1276,7 +1276,7 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
       {/* Recent Completed Tasks -> Save as Macro */}
       {completedTasks.length > 0 && (
         <div style={{ display: "flex", flexDirection: "column", gap: 5, marginTop: 4 }}>
-          <div style={{ fontSize: 10.5, fontWeight: 700, color: "#94a3b8" }}>{t.macrosRecentTasksTitle}</div>
+          <div style={{ fontSize: 10.5, fontWeight: 700, color: "var(--od-text-muted)" }}>{t.macrosRecentTasksTitle}</div>
           {completedTasks.map((task) => {
             const cmdLen = task.lastCommands?.length ?? task.commandCount;
             return (
@@ -1285,8 +1285,8 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
                 style={{
                   padding: "6px 8px",
                   borderRadius: 7,
-                  background: "rgba(255,255,255,0.03)",
-                  border: "1px solid rgba(255,255,255,0.06)",
+                  background: "var(--od-surface-subtle)",
+                  border: "1px solid var(--od-border)",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "space-between",
@@ -1296,7 +1296,7 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
                 <span
                   style={{
                     fontSize: 11,
-                    color: "#cbd5e1",
+                    color: "var(--od-text-subtle)",
                     overflow: "hidden",
                     textOverflow: "ellipsis",
                     whiteSpace: "nowrap",
@@ -1312,9 +1312,9 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
                   style={{
                     padding: "3px 7px",
                     borderRadius: 6,
-                    border: "1px solid rgba(56,189,248,0.35)",
-                    background: "rgba(56,189,248,0.14)",
-                    color: "#7dd3fc",
+                    border: "1px solid var(--od-accent-border)",
+                    background: "var(--od-accent-bg)",
+                    color: "var(--od-accent-text)",
                     fontSize: 10.5,
                     fontWeight: 600,
                     cursor: "pointer",
@@ -1339,8 +1339,8 @@ const inputStyle: React.CSSProperties = {
   width: "100%",
   padding: "6px 8px",
   borderRadius: 7,
-  background: "rgba(2,6,23,0.75)",
-  border: "1px solid rgba(255,255,255,0.14)",
-  color: "#f8fafc",
+  background: "var(--od-surface-input)",
+  border: "1px solid var(--od-border-strong)",
+  color: "var(--od-text)",
   fontSize: 11.5
 };

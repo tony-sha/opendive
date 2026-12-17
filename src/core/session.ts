@@ -13,7 +13,12 @@ import type { CdpBridgeOptions } from "../adapters/cdp-bridge.js";
 import type { CaptureSnapshotOptions, DesktopAdapter } from "../adapters/types.js";
 import type { McpClientManager } from "../mcp/client.js";
 import { DemoOpenDiveProvider } from "../providers/demo.js";
+import type { ProviderDescriptor } from "../providers/discovery.js";
+import type { LiveCompanionAgent } from "../providers/live/live-agent.js";
 import type { PlannerProvider, PlanUsage } from "../providers/types.js";
+import { AdaptiveModelRouter } from "./adaptive-router.js";
+import { DesktopMemoryStore } from "./desktop-memory.js";
+import { WorkflowEngine } from "./workflow-engine.js";
 import {
   evaluateAppGuardrailDetail,
   loadAppGuardrails,
@@ -114,6 +119,7 @@ import { mergeProviderKeys, OpenDiveMemoryStore } from "./store.js";
 import { SixClockProfiler } from "./telemetry.js";
 import {
   DEFAULT_OPENDIVE_SETTINGS,
+  normalizeTheme,
   type AccelHits,
   type AxElement,
   type CommandResult,
@@ -165,6 +171,11 @@ export class DesktopSession extends EventEmitter {
   private stallTracker: StallRecoveryTracker;
   private frameFence: DisplayFrameFence;
   private mcpManager?: McpClientManager;
+  private memoryStore: DesktopMemoryStore;
+  private workflowEngine?: WorkflowEngine;
+  private adaptiveRouter: AdaptiveModelRouter;
+  private availableProvidersResolver?: () => Array<string | ProviderDescriptor>;
+  private liveAgent?: LiveCompanionAgent;
   private inMemoryGuardrails: AppGuardrailsConfig | null = null;
   private readonly browserBridgeOptions?: BrowserBridgeOptions;
   private readonly cdpOptions?: CdpBridgeOptions;
@@ -207,6 +218,11 @@ export class DesktopSession extends EventEmitter {
     cdpOptions?: CdpBridgeOptions;
     clipboardOptions?: ReadClipboardContextOptions;
     mcpManager?: McpClientManager;
+    memoryStore?: DesktopMemoryStore;
+    workflowEngine?: WorkflowEngine;
+    adaptiveRouter?: AdaptiveModelRouter;
+    availableProvidersResolver?: () => Array<string | ProviderDescriptor>;
+    liveAgent?: LiveCompanionAgent;
   }) {
     super();
     this.sessionId = `od_${crypto.randomBytes(6).toString("hex")}`;
@@ -216,6 +232,9 @@ export class DesktopSession extends EventEmitter {
     this.cdpOptions = options.cdpOptions;
     this.clipboardOptions = options.clipboardOptions;
     this.mcpManager = options.mcpManager;
+    this.availableProvidersResolver = options.availableProvidersResolver;
+    this.liveAgent = options.liveAgent;
+    this.workflowEngine = options.workflowEngine;
     this.frameFence = new DisplayFrameFence();
     this.store = options.store ?? new OpenDiveMemoryStore();
     this.historyDb =
@@ -228,9 +247,25 @@ export class DesktopSession extends EventEmitter {
     };
     this.settings.approvalPolicy = resolveApprovalPolicy(this.settings);
     this.settings.autoReview = this.settings.approvalPolicy !== "full_access";
+    this.settings.theme = normalizeTheme(this.settings.theme, "light");
     if (this.settings.incognitoMode) {
       this.historyDb.setIncognito(true);
     }
+    const persistPath = this.store.getPersistPath();
+    this.memoryStore =
+      options.memoryStore ??
+      new DesktopMemoryStore({
+        persistPath,
+        incognito: Boolean(this.settings.incognitoMode)
+      });
+    this.memoryStore.setIncognito(Boolean(this.settings.incognitoMode));
+    this.adaptiveRouter =
+      options.adaptiveRouter ??
+      new AdaptiveModelRouter({
+        historyDb: this.historyDb,
+        configPathOptions: { persistPath },
+        leaderboardPathOptions: { persistPath }
+      });
     this.profiler = new SixClockProfiler();
     this.instantMatcher = new InstantCommandMatcher();
     this.hybridExecutor = new HybridExecutor();
@@ -277,6 +312,7 @@ export class DesktopSession extends EventEmitter {
         anthropic: Boolean(rawKeys?.anthropic?.trim()),
         gemini: Boolean(rawKeys?.gemini?.trim()),
         deepseek: Boolean(rawKeys?.deepseek?.trim()),
+        dashscope: Boolean(rawKeys?.dashscope?.trim()),
         custom: Boolean((rawKeys?.custom ?? this.settings.customApiKey)?.trim())
       }
     };
@@ -331,6 +367,10 @@ export class DesktopSession extends EventEmitter {
       }
     }
 
+    if ("theme" in patch) {
+      next.theme = normalizeTheme(patch.theme, this.settings.theme ?? "light");
+    }
+
     if ("approvalPolicy" in patch && patch.approvalPolicy) {
       next.approvalPolicy = resolveApprovalPolicy({ ...next, approvalPolicy: patch.approvalPolicy });
       next.autoReview = next.approvalPolicy !== "full_access";
@@ -343,6 +383,7 @@ export class DesktopSession extends EventEmitter {
     this.settings = next;
     if ("incognitoMode" in patch) {
       this.historyDb.setIncognito(Boolean(next.incognitoMode));
+      this.memoryStore.setIncognito(Boolean(next.incognitoMode));
     }
     if (patch.language && patch.language !== prevLang && this.launcherState === "visible") {
       this.currentLabel = this.readyLabel();
@@ -374,6 +415,76 @@ export class DesktopSession extends EventEmitter {
 
   getMcpManager(): McpClientManager | undefined {
     return this.mcpManager;
+  }
+
+  getMemoryStore(): DesktopMemoryStore {
+    return this.memoryStore;
+  }
+
+  getWorkflowEngine(): WorkflowEngine | undefined {
+    return this.workflowEngine;
+  }
+
+  setWorkflowEngine(engine: WorkflowEngine): void {
+    this.workflowEngine = engine;
+  }
+
+  getAdaptiveRouter(): AdaptiveModelRouter {
+    return this.adaptiveRouter;
+  }
+
+  getLiveAgent(): LiveCompanionAgent | undefined {
+    return this.liveAgent;
+  }
+
+  setLiveAgent(agent: LiveCompanionAgent): void {
+    this.liveAgent = agent;
+  }
+
+  async requestConfirmation(options: {
+    reason: string;
+    title?: string;
+    commandRaw?: string;
+    timeoutMs?: number;
+    x?: number;
+    y?: number;
+    signal?: AbortSignal;
+  }): Promise<boolean> {
+    if (options.signal?.aborted || this.pendingConfirm) {
+      return false;
+    }
+    const policy = resolveApprovalPolicy(this.settings);
+    if (policy === "full_access") {
+      return true;
+    }
+    const localAbort = new AbortController();
+    const onExternalAbort = () => localAbort.abort(options.signal?.reason);
+    if (options.signal) {
+      options.signal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+    try {
+      const timeoutMs =
+        typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+          ? Math.round(options.timeoutMs)
+          : 15000;
+      return await this.awaitConfirmation(
+        {
+          id: `cfm_${crypto.randomBytes(4).toString("hex")}`,
+          x: options.x ?? this.lastCursor.x,
+          y: options.y ?? this.lastCursor.y,
+          durationMs: timeoutMs,
+          timeoutMs,
+          startedAt: Date.now(),
+          reason: options.title ? `${options.title}: ${options.reason}` : options.reason,
+          commandRaw: options.commandRaw ?? "workflow:confirm_gate"
+        },
+        localAbort.signal
+      );
+    } finally {
+      if (options.signal) {
+        options.signal.removeEventListener("abort", onExternalAbort);
+      }
+    }
   }
 
   getHistory(limit = 12): import("./types.js").HistoryEntry[] {
@@ -684,6 +795,15 @@ export class DesktopSession extends EventEmitter {
       this.activeAbort.abort(new Error(reason));
       this.activeAbort = null;
     }
+    this.workflowEngine?.cancelActiveRuns(reason);
+    if (this.liveAgent?.getStatus().active) {
+      void this.liveAgent.stop(scope).catch(() => {});
+      this.emitEvent("live.stopped", {
+        active: false,
+        scope,
+        reason
+      });
+    }
     this.steerController.finishRun(reason);
     if (this.pendingConfirm) {
       this.resolveConfirm(false, scope);
@@ -864,6 +984,36 @@ export class DesktopSession extends EventEmitter {
       observationMs = Math.round((performance.now() - tObsStart) * 10) / 10;
     }
 
+    const availProviders: Array<string | ProviderDescriptor> = this.availableProvidersResolver
+      ? this.availableProvidersResolver()
+      : [
+          this.settings.provider,
+          ...(this.settings.fallbackProvider?.trim() ? [this.settings.fallbackProvider.trim()] : [])
+        ];
+    const routerCfg = this.adaptiveRouter.getConfig();
+    let routedPrimarySpec = this.settings.provider;
+    let routedReason: string | undefined;
+    if (!fastMatch && routerCfg.enabled) {
+      const rec = this.adaptiveRouter.recommendModel({
+        instruction: trimmed,
+        foregroundApp: snapshot.frontmostWindow?.app ?? null,
+        availableProviders: availProviders,
+        currentProvider: this.settings.provider,
+        fallbackProvider: this.settings.fallbackProvider?.trim() || undefined,
+        context: {
+          foregroundApp: snapshot.frontmostWindow?.app ?? null,
+          bundleId: snapshot.frontmostWindow?.bundleId ?? null,
+          windowTitle: snapshot.frontmostWindow?.title ?? null,
+          mode: this.settings.mode,
+          elementCount: snapshot.elements.length
+        }
+      });
+      if (rec.selectedProvider) {
+        routedPrimarySpec = rec.selectedProvider;
+        routedReason = rec.reason;
+      }
+    }
+
     const task = this.store.createTask(trimmed);
     const tTaskStart = performance.now();
     let historyTaskId: string | null = null;
@@ -871,7 +1021,7 @@ export class DesktopSession extends EventEmitter {
       historyTaskId = this.historyDb.startTask({
         instruction: trimmed,
         mode: this.settings.mode,
-        provider: fastMatch ? "instant:fast-path" : this.settings.provider
+        provider: fastMatch ? "instant:fast-path" : routedPrimarySpec
       });
     } catch {
       historyTaskId = null;
@@ -1045,14 +1195,38 @@ export class DesktopSession extends EventEmitter {
             results.push(...macroResults);
           }
         } else {
-          // 3. Closed-loop multi-turn streaming planner with Fast + Smart Dual-Model Auto Escalation
-          const primarySpec = this.settings.provider;
+          // 3. Closed-loop multi-turn streaming planner with Adaptive Model Routing & Auto Escalation
+          const primarySpec = routedPrimarySpec;
           const fallbackSpec = this.settings.fallbackProvider?.trim();
+          const canEscalateViaRouter = Boolean(routerCfg.enabled && routerCfg.autoEscalateOnStall);
+          const resolveEscalationTarget = (stallCount: number): string | null => {
+            if (canEscalateViaRouter) {
+              const esc = this.adaptiveRouter.selectEscalationModel({
+                currentProvider: primarySpec,
+                availableProviders: availProviders,
+                fallbackProvider: fallbackSpec || undefined,
+                stallCount
+              });
+              if (esc.changed && esc.selectedProvider && esc.selectedProvider !== primarySpec) {
+                return esc.selectedProvider;
+              }
+            }
+            if (this.settings.autoEscalate && fallbackSpec && fallbackSpec !== primarySpec) {
+              return fallbackSpec;
+            }
+            return null;
+          };
           const canUseFallback = Boolean(
-            this.settings.autoEscalate &&
-              fallbackSpec &&
-              fallbackSpec !== primarySpec
+            (this.settings.autoEscalate && fallbackSpec && fallbackSpec !== primarySpec) ||
+              canEscalateViaRouter
           );
+          if (routedReason && primarySpec !== this.settings.provider) {
+            this.setLabel(
+              this.isEnglish()
+                ? `Routed to ${primarySpec}: ${routedReason}`
+                : `智能路由已选择 ${primarySpec}：${routedReason}`
+            );
+          }
           const maxEscalations = 2;
           const maxTurns = Math.max(1, Math.min(20, this.settings.maxTurns ?? 8));
           this.steerController.startRun({ maxTurns, stepLabel: trimmed });
@@ -1109,6 +1283,23 @@ export class DesktopSession extends EventEmitter {
             }
           }
 
+          // On-demand Personal Desktop Memory injection (strictly skipped in incognito mode or privacyBlocked)
+          let desktopMemoryPrompt: string | undefined;
+          if (
+            !this.settings.incognitoMode &&
+            !snapshot.privacyBlocked &&
+            !this.memoryStore.isIncognito()
+          ) {
+            const memRes = this.memoryStore.resolveMemoryContextForPrompt(
+              trimmed,
+              snapshot.frontmostWindow?.app,
+              { language: this.settings.language }
+            );
+            if (!memRes.blockedByIncognito && memRes.promptText) {
+              desktopMemoryPrompt = memRes.promptText;
+            }
+          }
+
           let mcpToolsPrompt: string | undefined;
           if (this.mcpManager) {
             try {
@@ -1151,9 +1342,12 @@ export class DesktopSession extends EventEmitter {
               ? formatSteerPromptContext(pendingSteer, this.steerController.getState().steerHistory)
               : "";
 
-            const useFallbackThisTurn =
-              escalateNextTurn && canUseFallback && escalationsUsed < maxEscalations;
-            const activeSpec = useFallbackThisTurn ? fallbackSpec! : primarySpec;
+            const escalationTarget =
+              escalateNextTurn && canUseFallback && escalationsUsed < maxEscalations
+                ? resolveEscalationTarget(escalationsUsed + 1)
+                : null;
+            const useFallbackThisTurn = Boolean(escalationTarget);
+            const activeSpec = escalationTarget ?? primarySpec;
             let isEscalatedTurn = useFallbackThisTurn;
             escalateNextTurn = false;
 
@@ -1253,6 +1447,7 @@ export class DesktopSession extends EventEmitter {
               forceCgEvent: useForceCgEvent,
               expectedFrameEpoch: turnEpoch,
               playbookPrompt,
+              desktopMemoryPrompt,
               mcpToolsPrompt,
               axDiffPrompt,
               diffBoxPrompt: diffBoxPrompt || undefined,
@@ -1273,7 +1468,11 @@ export class DesktopSession extends EventEmitter {
               (Boolean(outcome.error) || outcome.validParsedCount === 0);
 
             if (primaryFailedHard) {
-              if (canUseFallback && escalationsUsed < maxEscalations && fallbackSpec) {
+              const hardFallbackTarget =
+                canUseFallback && escalationsUsed < maxEscalations
+                  ? resolveEscalationTarget(escalationsUsed + 1)
+                  : null;
+              if (hardFallbackTarget) {
                 const reasonEn = outcome.error
                   ? `model error: ${outcome.error.message}`
                   : outcome.streamedLines.length === 0
@@ -1302,14 +1501,14 @@ export class DesktopSession extends EventEmitter {
                   task.id,
                   turn,
                   primarySpec,
-                  fallbackSpec,
+                  hardFallbackTarget,
                   reasonEn,
                   reasonZh,
                   escalationsUsed
                 );
 
                 outcome = await this.runPlannerTurn({
-                  providerSpec: fallbackSpec,
+                  providerSpec: hardFallbackTarget,
                   escalated: true,
                   turn,
                   maxTurns,
@@ -1324,6 +1523,7 @@ export class DesktopSession extends EventEmitter {
                   forceCgEvent: useForceCgEvent,
                   expectedFrameEpoch: turnEpoch,
                   playbookPrompt,
+                  desktopMemoryPrompt,
                   mcpToolsPrompt,
                   axDiffPrompt,
                   diffBoxPrompt: diffBoxPrompt || undefined,
@@ -1445,7 +1645,13 @@ export class DesktopSession extends EventEmitter {
               consecutiveRepeatCount = 0;
             }
 
-            if (consecutiveRepeatCount >= 2 && (outcome.escalated || !canUseFallback || escalationsUsed >= maxEscalations)) {
+            if (
+              consecutiveRepeatCount >= 2 &&
+              (outcome.escalated ||
+                !canUseFallback ||
+                escalationsUsed >= maxEscalations ||
+                !resolveEscalationTarget(escalationsUsed + 1))
+            ) {
               const firstErr = outcome.results.find((r) => !r.ok && r.reason)?.reason;
               this.setLabel(
                 firstErr
@@ -2277,6 +2483,7 @@ export class DesktopSession extends EventEmitter {
     forceCgEvent?: boolean;
     expectedFrameEpoch?: number;
     playbookPrompt?: string;
+    desktopMemoryPrompt?: string;
     mcpToolsPrompt?: string;
     axDiffPrompt?: string;
     diffBoxPrompt?: string;
@@ -2447,6 +2654,7 @@ export class DesktopSession extends EventEmitter {
         settings: turnSettings,
         history: this.store.getHistoryPage(0, 12).entries,
         recentTaskMemories,
+        ...(params.desktopMemoryPrompt ? { desktopMemoryPrompt: params.desktopMemoryPrompt } : {}),
         ...(params.playbookPrompt ? { playbookPrompt: params.playbookPrompt } : {}),
         ...(params.mcpToolsPrompt ? { mcpToolsPrompt: params.mcpToolsPrompt } : {}),
         ...(params.axDiffPrompt ? { axDiffPrompt: params.axDiffPrompt } : {}),
