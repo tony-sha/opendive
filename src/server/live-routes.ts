@@ -75,6 +75,7 @@ export interface LiveRoutesDeps {
   wsFactory?: LiveWebSocketFactory;
   captureFrame?: LiveCaptureFrameFn;
   onDelegateTask?: LiveDelegateTaskFn;
+  hasNativeAudioClient?: () => boolean;
   readJsonBody?: ReadJsonBodyFn;
   sendJson?: SendJsonFn;
 }
@@ -354,7 +355,10 @@ export async function handleLiveRoutesRequest(
 
   if (pathname === "/api/live/status" && method === "GET") {
     const agent = resolveLiveCompanionAgent(deps);
-    sendJson(res, 200, agent.getStatus());
+    sendJson(res, 200, {
+      ...agent.getStatus(),
+      nativeAudioPlayback: deps.hasNativeAudioClient?.() ?? false
+    });
     return true;
   }
 
@@ -425,14 +429,18 @@ export async function handleLiveRoutesRequest(
         wsFactory: deps.wsFactory,
         adapter: deps.adapter
       });
-      deps.session?.emitEvent?.("live.state", { ...status });
-      sendJson(res, 200, { ok: true, status });
+      const nativeAudioPlayback = deps.hasNativeAudioClient?.() ?? false;
+      deps.session?.emitEvent?.("live.state", { ...status, nativeAudioPlayback });
+      sendJson(res, 200, { ok: true, status: { ...status, nativeAudioPlayback } });
     } catch (err) {
       const cleanErr = sanitizeLiveSecretText(
         err instanceof Error ? err.message : String(err),
         [apiKey]
       );
-      deps.session?.emitEvent?.("live.state", { ...agent.getStatus() });
+      deps.session?.emitEvent?.("live.state", {
+        ...agent.getStatus(),
+        nativeAudioPlayback: deps.hasNativeAudioClient?.() ?? false
+      });
       sendJson(res, 502, {
         ok: false,
         error: cleanErr,
@@ -445,9 +453,10 @@ export async function handleLiveRoutesRequest(
   if (pathname === "/api/live/stop" && method === "POST") {
     const agent = resolveLiveCompanionAgent(deps);
     const status = await agent.stop("stopped_via_api");
-    deps.session?.emitEvent?.("live.stopped", { ...status, active: false });
-    deps.session?.emitEvent?.("live.state", { ...status });
-    sendJson(res, 200, { ok: true, status });
+    const nativeAudioPlayback = deps.hasNativeAudioClient?.() ?? false;
+    deps.session?.emitEvent?.("live.stopped", { ...status, active: false, nativeAudioPlayback });
+    deps.session?.emitEvent?.("live.state", { ...status, nativeAudioPlayback });
+    sendJson(res, 200, { ok: true, status: { ...status, nativeAudioPlayback } });
     return true;
   }
 
@@ -463,8 +472,9 @@ export async function handleLiveRoutesRequest(
     }
     await agent.bargeIn();
     const status = agent.getStatus();
-    deps.session?.emitEvent?.("live.state", { ...status, bargeIn: true });
-    sendJson(res, 200, { ok: true, status });
+    const nativeAudioPlayback = deps.hasNativeAudioClient?.() ?? false;
+    deps.session?.emitEvent?.("live.state", { ...status, bargeIn: true, nativeAudioPlayback });
+    sendJson(res, 200, { ok: true, status: { ...status, nativeAudioPlayback } });
     return true;
   }
 
@@ -531,11 +541,13 @@ export async function handleLiveRoutesRequest(
     }
 
     const status = agent.setMicEnabled(body.enabled);
+    const nativeAudioPlayback = deps.hasNativeAudioClient?.() ?? false;
     deps.session?.emitEvent?.("live.state", {
       ...status,
+      nativeAudioPlayback,
       eventType: body.enabled ? "mic_started" : "mic_stopped"
     });
-    sendJson(res, 200, { ok: true, status });
+    sendJson(res, 200, { ok: true, status: { ...status, nativeAudioPlayback } });
     return true;
   }
 

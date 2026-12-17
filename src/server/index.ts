@@ -580,12 +580,16 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
     getAppGuardrails: () => session.getAppGuardrails(),
     privacyShieldEnabled: () => session.getSettings().privacyShield !== false
   });
+  const clients = new Set<WebSocket>();
+  const nativeAudioClients = new Set<WebSocket>();
+  const hasNativeAudioClient = (): boolean => nativeAudioClients.size > 0;
   session.setLiveAgent(liveAgent);
   const unsubscribeLiveEvents = liveAgent.onEvent((evt) => {
     const status = liveAgent.getStatus();
+    const nativeAudioPlayback = hasNativeAudioClient();
     if (evt.type === "closed") {
-      session.emitEvent("live.stopped", { ...status, active: false });
-      session.emitEvent("live.state", { ...status, eventType: evt.type });
+      session.emitEvent("live.stopped", { ...status, active: false, nativeAudioPlayback });
+      session.emitEvent("live.state", { ...status, eventType: evt.type, nativeAudioPlayback });
       return;
     }
     if (evt.type === "audio_out") {
@@ -623,7 +627,7 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
       });
     }
     if (evt.type === "connected" || evt.type === "error" || evt.type === "barge_in") {
-      session.emitEvent("live.state", { ...status, eventType: evt.type });
+      session.emitEvent("live.state", { ...status, eventType: evt.type, nativeAudioPlayback });
     }
   });
   const permissionsManager = new PermissionsManager({ platform: adapter.platform });
@@ -669,7 +673,6 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
     settingsAuthToken = info.authToken;
   }
 
-  const clients = new Set<WebSocket>();
   const broadcast = (envelope: OpenDiveEnvelope) => {
     const payload = JSON.stringify(envelope);
     for (const ws of clients) {
@@ -802,7 +805,8 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
           history: store.getHistoryPage(0, 40).entries,
           telemetry: session.getProfiler().getSummary(),
           providers: catalog.models,
-          providerCatalog: catalog
+          providerCatalog: catalog,
+          nativeAudioPlayback: hasNativeAudioClient()
         });
         return;
       }
@@ -1028,6 +1032,7 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
           urlObj,
           session,
           agent: liveAgent,
+          hasNativeAudioClient,
           readJsonBody,
           sendJson
         })
@@ -1145,10 +1150,28 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
     console.error("[opendive] WebSocketServer error:", err);
   });
 
-  wss.on("connection", async (ws) => {
+  wss.on("connection", async (ws, req) => {
     clients.add(ws);
+    const clientHeader = String(req.headers["x-opendive-client"] ?? "").toLowerCase();
+    if (clientHeader === "macos-native") {
+      const prevNative = hasNativeAudioClient();
+      nativeAudioClients.add(ws);
+      if (!prevNative) {
+        session.emitEvent("live.state", {
+          ...liveAgent.getStatus(),
+          nativeAudioPlayback: true
+        });
+      }
+    }
     ws.on("error", () => {
+      const wasNative = nativeAudioClients.delete(ws);
       clients.delete(ws);
+      if (wasNative && !hasNativeAudioClient()) {
+        session.emitEvent("live.state", {
+          ...liveAgent.getStatus(),
+          nativeAudioPlayback: false
+        });
+      }
     });
     const voiceBridge = new OpenAIRealtimeVoiceBridge(session, {
       onVoiceState: (st) => {
@@ -1206,7 +1229,8 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
           },
           telemetry: session.getProfiler().getSummary(),
           providers: catalog.models,
-          providerCatalog: catalog
+          providerCatalog: catalog,
+          nativeAudioPlayback: hasNativeAudioClient()
         }
       };
       if (ws.readyState === WebSocket.OPEN) {
@@ -1229,6 +1253,20 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
         const data = msg.data ?? {};
 
         switch (msg.type) {
+          case "client.hello": {
+            const isNativeMac = data.client === "macos-native" && data.audioPlayback !== false;
+            if (isNativeMac && !nativeAudioClients.has(ws)) {
+              const prevNative = hasNativeAudioClient();
+              nativeAudioClients.add(ws);
+              if (!prevNative) {
+                session.emitEvent("live.state", {
+                  ...liveAgent.getStatus(),
+                  nativeAudioPlayback: true
+                });
+              }
+            }
+            break;
+          }
           case "input.text.append": {
             const text = String(data.text ?? "");
             const source = data.source === "voice" ? "voice" : "text";
@@ -1396,7 +1434,14 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
 
     ws.on("close", () => {
       voiceBridge.stop();
+      const wasNative = nativeAudioClients.delete(ws);
       clients.delete(ws);
+      if (wasNative && !hasNativeAudioClient()) {
+        session.emitEvent("live.state", {
+          ...liveAgent.getStatus(),
+          nativeAudioPlayback: false
+        });
+      }
     });
   });
 

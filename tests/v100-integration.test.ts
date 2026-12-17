@@ -1411,4 +1411,97 @@ describe("OpenDive v1.0.0 Wave 2 Full Integration", () => {
     expect(updSys.status).toBe(200);
     expect(JSON.parse(updSys.body).settings.theme).toBe("system");
   });
+
+  it("tracks native macOS audio client presence for dual-client echo suppression", async () => {
+    const dir = createTempDir();
+    const srv = await startOpenDiveServer({
+      port: 0,
+      platform: "sandbox",
+      persistPath: path.join(dir, "state.json"),
+      historyDbPath: path.join(dir, "history.db"),
+      enableSettingsSocket: false
+    });
+    runningServers.push(srv);
+
+    const idleStatusRes = await httpRequestRaw({
+      port: srv.port,
+      method: "GET",
+      path: "/api/live/status"
+    });
+    expect(idleStatusRes.status).toBe(200);
+    expect(JSON.parse(idleStatusRes.body).nativeAudioPlayback).toBe(false);
+
+    const browserEvents: OpenDiveEnvelope[] = [];
+    const browserWs = new WebSocket(srv.wsUrl);
+    browserWs.on("message", (raw) => {
+      try {
+        browserEvents.push(JSON.parse(String(raw)) as OpenDiveEnvelope);
+      } catch {
+        // Ignore malformed
+      }
+    });
+    await new Promise<void>((resolve, reject) => {
+      browserWs.once("open", () => resolve());
+      browserWs.once("error", reject);
+    });
+
+    const waitForEvent = async (
+      pred: (e: OpenDiveEnvelope) => boolean,
+      timeoutMs = 2000
+    ): Promise<OpenDiveEnvelope | undefined> => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const hit = browserEvents.find(pred);
+        if (hit) return hit;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return undefined;
+    };
+
+    const bootEvt = await waitForEvent((e) => e.type === "session.created");
+    expect((bootEvt?.data as { nativeAudioPlayback?: boolean } | undefined)?.nativeAudioPlayback).toBe(
+      false
+    );
+
+    // Native macOS client connects with X-OpenDive-Client: macos-native
+    const nativeWs = new WebSocket(srv.wsUrl, {
+      headers: { "X-OpenDive-Client": "macos-native" }
+    });
+    await new Promise<void>((resolve, reject) => {
+      nativeWs.once("open", () => resolve());
+      nativeWs.once("error", reject);
+    });
+
+    const activeEvt = await waitForEvent(
+      (e) =>
+        e.type === "live.state" &&
+        (e.data as { nativeAudioPlayback?: boolean } | undefined)?.nativeAudioPlayback === true
+    );
+    expect(activeEvt).toBeDefined();
+
+    const activeStatusRes = await httpRequestRaw({
+      port: srv.port,
+      method: "GET",
+      path: "/api/live/status"
+    });
+    expect(JSON.parse(activeStatusRes.body).nativeAudioPlayback).toBe(true);
+
+    // Native client disconnects -> browser receives fallback nativeAudioPlayback: false
+    nativeWs.close();
+    const closedEvt = await waitForEvent(
+      (e) =>
+        e.type === "live.state" &&
+        (e.data as { nativeAudioPlayback?: boolean } | undefined)?.nativeAudioPlayback === false
+    );
+    expect(closedEvt).toBeDefined();
+
+    const afterCloseRes = await httpRequestRaw({
+      port: srv.port,
+      method: "GET",
+      path: "/api/live/status"
+    });
+    expect(JSON.parse(afterCloseRes.body).nativeAudioPlayback).toBe(false);
+
+    browserWs.close();
+  });
 });

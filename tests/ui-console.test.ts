@@ -49,7 +49,9 @@ import {
   LiveCompanionCard,
   getDefaultLiveProviders,
   normalizeLiveProviders,
-  normalizeLiveStatus
+  normalizeLiveStatus,
+  parseOutputAudioDeltaEvent,
+  shouldEnableWebLiveSpeaker
 } from "../src/ui/components/LiveCompanionCard.js";
 import {
   MemoryAndWorkflowsPanel,
@@ -1545,6 +1547,92 @@ describe("Web Control Console UI Upgrade (Wave 1 · Track 5)", () => {
     expect(stylesCss).toContain(':root[data-theme="light"]');
     expect(stylesCss).toContain(':root[data-theme="dark"]');
     expect(stylesCss).toContain(".theme-segmented");
+  });
+
+  it("parses output.audio.delta reliably and suppresses Web echo when native macOS app handles playback", () => {
+    expect(
+      parseOutputAudioDeltaEvent({
+        id: "e1",
+        session: "s1",
+        ts: 1,
+        type: "output.audio.delta",
+        data: { audio: "AQIDBA==", sampleRateHz: 24000, mimeType: "audio/pcm;rate=24000", live: true }
+      })
+    ).toEqual({
+      audio: "AQIDBA==",
+      sampleRateHz: 24000,
+      live: true
+    });
+
+    // Active live session fallback & invalid rate clamping
+    expect(
+      parseOutputAudioDeltaEvent(
+        {
+          id: "e2",
+          session: "s1",
+          ts: 2,
+          type: "output.audio.delta",
+          data: { audio: "AQIDBA==", sampleRateHz: 999999 }
+        },
+        true
+      )
+    ).toEqual({
+      audio: "AQIDBA==",
+      sampleRateHz: 24000,
+      live: true
+    });
+
+    // Non-live event when session is idle must not hijack Live playback
+    expect(
+      parseOutputAudioDeltaEvent(
+        {
+          id: "e3",
+          session: "s1",
+          ts: 3,
+          type: "output.audio.delta",
+          data: { audio: "AQIDBA==" }
+        },
+        false
+      )
+    ).toBeNull();
+
+    // Native macOS client connected -> Web defaults muted to prevent double-echo unless overridden
+    expect(shouldEnableWebLiveSpeaker({ platform: "macos", nativeAudioPlayback: true })).toBe(false);
+    expect(
+      shouldEnableWebLiveSpeaker({
+        platform: "macos",
+        nativeAudioPlayback: true,
+        userOverride: true
+      })
+    ).toBe(true);
+    // Headless macOS or non-macOS browser -> Web playback auto-enabled
+    expect(shouldEnableWebLiveSpeaker({ platform: "macos", nativeAudioPlayback: false })).toBe(true);
+    expect(shouldEnableWebLiveSpeaker({ platform: "sandbox", nativeAudioPlayback: false })).toBe(true);
+
+    const nativeHandledHtml = renderToStaticMarkup(
+      React.createElement(LiveCompanionCard, {
+        lang: "zh-CN",
+        platform: "macos",
+        nativeAudioPlayback: true,
+        initialProviders: getDefaultLiveProviders("zh-CN"),
+        initialStatus: { active: true, phase: "active", provider: "qwen-omni-realtime", ready: true }
+      })
+    );
+    expect(nativeHandledHtml).toContain("live-native-audio-pill");
+    expect(nativeHandledHtml).toContain(UI_TEXT["zh-CN"].liveSpeakerNativeShortBadge);
+    expect(nativeHandledHtml).toContain(UI_TEXT["zh-CN"].liveSpeakerNativeHandledTitle);
+
+    const browserFallbackHtml = renderToStaticMarkup(
+      React.createElement(LiveCompanionCard, {
+        lang: "zh-CN",
+        platform: "macos",
+        nativeAudioPlayback: false,
+        initialProviders: getDefaultLiveProviders("zh-CN"),
+        initialStatus: { active: true, phase: "active", provider: "qwen-omni-realtime", ready: true }
+      })
+    );
+    expect(browserFallbackHtml).toContain("speaker-on");
+    expect(browserFallbackHtml).not.toContain("live-native-audio-pill");
   });
 });
 

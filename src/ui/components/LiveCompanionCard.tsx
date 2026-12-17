@@ -15,8 +15,51 @@ import {
   Zap
 } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { OpenDiveEnvelope } from "../../core/types";
+import type { OpenDiveEnvelope, PlatformName } from "../../core/types";
 import { UI_TEXT, type UILanguage } from "../i18n";
+
+export function parseOutputAudioDeltaEvent(
+  env: OpenDiveEnvelope,
+  liveActive = false
+): { audio: string; sampleRateHz: number; live: boolean } | null {
+  if (env.type !== "output.audio.delta") return null;
+  const d = (env.data ?? {}) as Record<string, unknown>;
+  const top = env as unknown as Record<string, unknown>;
+  const audio =
+    typeof d.audio === "string"
+      ? d.audio
+      : typeof top.audio === "string"
+        ? top.audio
+        : "";
+  if (!audio) return null;
+  const live = Boolean(d.live ?? top.live ?? liveActive);
+  if (!live) return null;
+  const rawRate =
+    typeof d.sampleRateHz === "number"
+      ? d.sampleRateHz
+      : typeof top.sampleRateHz === "number"
+        ? top.sampleRateHz
+        : 24000;
+  const sampleRateHz =
+    Number.isFinite(rawRate) && rawRate >= 8000 && rawRate <= 48000
+      ? Math.round(rawRate)
+      : 24000;
+  return { audio, sampleRateHz, live };
+}
+
+export function shouldEnableWebLiveSpeaker(opts: {
+  platform?: PlatformName;
+  nativeAudioPlayback?: boolean;
+  userOverride?: boolean | null;
+}): boolean {
+  if (typeof opts.userOverride === "boolean") {
+    return opts.userOverride;
+  }
+  if (opts.nativeAudioPlayback === true) {
+    return false;
+  }
+  return true;
+}
 
 export type LiveProviderId = "gemini-live" | "qwen-omni-realtime" | "openai-realtime" | string;
 
@@ -55,6 +98,8 @@ export interface LiveCompanionStatus {
 
 export interface LiveCompanionCardProps {
   lang: UILanguage;
+  platform?: PlatformName;
+  nativeAudioPlayback?: boolean;
   initialProviders?: LiveProviderInfo[];
   initialStatus?: LiveCompanionStatus;
   initialTranscript?: LiveTranscriptItem[];
@@ -207,6 +252,8 @@ export function normalizeLiveStatus(raw: unknown, fallbackProvider = "gemini-liv
 
 export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
   lang,
+  platform,
+  nativeAudioPlayback,
   initialProviders,
   initialStatus,
   initialTranscript,
@@ -240,7 +287,15 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [transcript, setTranscript] = useState<LiveTranscriptItem[]>(() => initialTranscript ?? []);
   const [webMicActive, setWebMicActive] = useState(false);
-  const [speakerEnabled, setSpeakerEnabled] = useState(true);
+  const [nativeAudioActive, setNativeAudioActive] = useState(() => Boolean(nativeAudioPlayback));
+  const userSpeakerOverrideRef = useRef<boolean | null>(null);
+  const [speakerEnabled, setSpeakerEnabled] = useState(() =>
+    shouldEnableWebLiveSpeaker({
+      platform,
+      nativeAudioPlayback,
+      userOverride: null
+    })
+  );
   const [isSpeakingAudio, setIsSpeakingAudio] = useState(false);
 
   const streamContainerRef = useRef<HTMLDivElement | null>(null);
@@ -249,11 +304,14 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
   selectedProviderRef.current = selectedProvider;
   const speakerEnabledRef = useRef(speakerEnabled);
   speakerEnabledRef.current = speakerEnabled;
+  const liveActiveRef = useRef(status.active);
+  liveActiveRef.current = status.active;
 
   // Web Audio playback state (24kHz PCM16LE queue)
   const playAudioCtxRef = useRef<AudioContext | null>(null);
   const nextPlayTimeRef = useRef(0);
   const activeAudioNodesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
+  const playbackGenerationRef = useRef(0);
 
   // Browser microphone capture refs (zero implicit mic)
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -269,6 +327,7 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
   }, []);
 
   const flushWebAudioPlayback = useCallback(() => {
+    playbackGenerationRef.current += 1;
     for (const src of activeAudioNodesRef.current) {
       try {
         src.stop();
@@ -286,6 +345,39 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
     setIsSpeakingAudio(false);
   }, []);
 
+  const primePlaybackAudioContext = useCallback(() => {
+    if (!speakerEnabledRef.current || typeof window === "undefined") return;
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return;
+    if (!playAudioCtxRef.current) {
+      playAudioCtxRef.current = new Ctx();
+    }
+    if (playAudioCtxRef.current.state === "suspended") {
+      void playAudioCtxRef.current.resume().catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof nativeAudioPlayback === "boolean") {
+      setNativeAudioActive(nativeAudioPlayback);
+    }
+  }, [nativeAudioPlayback]);
+
+  useEffect(() => {
+    if (userSpeakerOverrideRef.current !== null) return;
+    const nextEnabled = shouldEnableWebLiveSpeaker({
+      platform,
+      nativeAudioPlayback: nativeAudioActive,
+      userOverride: null
+    });
+    setSpeakerEnabled(nextEnabled);
+    if (!nextEnabled) {
+      flushWebAudioPlayback();
+    }
+  }, [flushWebAudioPlayback, nativeAudioActive, platform]);
+
   const enqueuePcm16Playback = useCallback((b64: string, sampleRateHz = 24000) => {
     if (!speakerEnabledRef.current || typeof window === "undefined") return;
     const Ctx =
@@ -296,13 +388,19 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
       playAudioCtxRef.current = new Ctx();
     }
     const ctx = playAudioCtxRef.current;
-    if (ctx.state === "suspended") {
-      void ctx.resume().catch(() => {});
+    let raw: string;
+    try {
+      raw = atob(b64);
+    } catch {
+      return;
     }
-    const raw = atob(b64);
     const sampleCount = Math.floor(raw.length / 2);
     if (sampleCount < 1) return;
-    const buf = ctx.createBuffer(1, sampleCount, sampleRateHz);
+    const rate =
+      Number.isFinite(sampleRateHz) && sampleRateHz >= 8000 && sampleRateHz <= 48000
+        ? Math.round(sampleRateHz)
+        : 24000;
+    const buf = ctx.createBuffer(1, sampleCount, rate);
     const ch = buf.getChannelData(0);
     for (let i = 0; i < sampleCount; i += 1) {
       const lo = raw.charCodeAt(i * 2);
@@ -311,20 +409,35 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
       const signed = val >= 0x8000 ? val - 0x10000 : val;
       ch[i] = signed / 32768;
     }
-    const source = ctx.createBufferSource();
-    source.buffer = buf;
-    source.connect(ctx.destination);
-    const startAt = Math.max(ctx.currentTime + 0.01, nextPlayTimeRef.current);
-    nextPlayTimeRef.current = startAt + buf.duration;
-    activeAudioNodesRef.current.add(source);
-    setIsSpeakingAudio(true);
-    source.onended = () => {
-      activeAudioNodesRef.current.delete(source);
-      if (activeAudioNodesRef.current.size === 0) {
-        setIsSpeakingAudio(false);
-      }
+    const gen = playbackGenerationRef.current;
+    const scheduleChunk = () => {
+      if (playbackGenerationRef.current !== gen || !speakerEnabledRef.current) return;
+      const source = ctx.createBufferSource();
+      source.buffer = buf;
+      source.connect(ctx.destination);
+      const startAt = Math.max(ctx.currentTime + 0.01, nextPlayTimeRef.current);
+      nextPlayTimeRef.current = startAt + buf.duration;
+      activeAudioNodesRef.current.add(source);
+      setIsSpeakingAudio(true);
+      source.onended = () => {
+        activeAudioNodesRef.current.delete(source);
+        if (activeAudioNodesRef.current.size === 0) {
+          setIsSpeakingAudio(false);
+        }
+      };
+      source.start(startAt);
     };
-    source.start(startAt);
+
+    if (ctx.state === "suspended") {
+      void ctx
+        .resume()
+        .then(() => {
+          scheduleChunk();
+        })
+        .catch(() => {});
+      return;
+    }
+    scheduleChunk();
   }, []);
 
   const stopWebMic = useCallback(
@@ -370,6 +483,7 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
 
   const startWebMic = useCallback(async () => {
     if (!status.active || webMicActive || typeof navigator === "undefined") return;
+    primePlaybackAudioContext();
     if (!navigator.mediaDevices?.getUserMedia) {
       showNotice("Browser audio input unavailable");
       return;
@@ -426,7 +540,7 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
       stopWebMic(false);
       showNotice(err instanceof Error ? err.message : t.actionFailed);
     }
-  }, [lang, onSendWs, showNotice, status.active, stopWebMic, t.actionFailed, webMicActive]);
+  }, [lang, onSendWs, primePlaybackAudioContext, showNotice, status.active, stopWebMic, t.actionFailed, webMicActive]);
 
   useEffect(() => {
     return () => {
@@ -493,7 +607,10 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
       }
 
       if (statRes && statRes.ok) {
-        const sj = (await statRes.json().catch(() => null)) as unknown;
+        const sj = (await statRes.json().catch(() => null)) as Record<string, unknown> | null;
+        if (sj && typeof sj.nativeAudioPlayback === "boolean") {
+          setNativeAudioActive(sj.nativeAudioPlayback);
+        }
         const preferredProvider =
           nextProviders.find((p) => p.ready)?.id ?? nextProviders[0]?.id ?? "gemini-live";
         const normalizedStatus = normalizeLiveStatus(sj, preferredProvider);
@@ -524,11 +641,13 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
     if (!onSubscribeLiveEvents) return;
     return onSubscribeLiveEvents((env) => {
       const d = (env.data ?? {}) as Record<string, unknown>;
-      if (env.type === "output.audio.delta" && d.live) {
-        const b64 = typeof d.audio === "string" ? d.audio : "";
-        const rate = typeof d.sampleRateHz === "number" ? d.sampleRateHz : 24000;
-        if (b64) {
-          enqueuePcm16Playback(b64, rate);
+      if (typeof d.nativeAudioPlayback === "boolean") {
+        setNativeAudioActive(d.nativeAudioPlayback);
+      }
+      if (env.type === "output.audio.delta") {
+        const parsed = parseOutputAudioDeltaEvent(env, liveActiveRef.current);
+        if (parsed) {
+          enqueuePcm16Playback(parsed.audio, parsed.sampleRateHz);
         }
         return;
       }
@@ -587,7 +706,7 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
       }
       if (env.type === "live.state") {
         const eventType = typeof d.eventType === "string" ? d.eventType : "";
-        if (eventType === "barge_in") {
+        if (eventType === "barge_in" || d.bargeIn === true) {
           flushWebAudioPlayback();
         }
         setStatus((prev) => normalizeLiveStatus(d, prev.provider));
@@ -613,6 +732,7 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
   const sendTextMessage = async (rawText: string) => {
     const text = rawText.trim();
     if (!text || !status.active) return;
+    primePlaybackAudioContext();
     setBusy("text");
     appendTranscriptMessage("user", text, true);
     try {
@@ -644,6 +764,7 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
   };
 
   const handleStart = async () => {
+    primePlaybackAudioContext();
     setBusy("start");
     try {
       const res = await fetch("/api/live/start", {
@@ -1028,19 +1149,44 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
               {webMicActive ? <Mic size={14} /> : <MicOff size={14} />}
             </button>
 
-            <button
-              type="button"
-              className={`live-tactile-icon-btn ${speakerEnabled ? "speaker-on" : ""}`}
-              onClick={() => {
-                const next = !speakerEnabled;
-                setSpeakerEnabled(next);
-                if (!next) flushWebAudioPlayback();
-              }}
-              title={speakerEnabled ? t.liveSpeakerOnTitle : t.liveSpeakerOffTitle}
-              aria-label={speakerEnabled ? t.liveSpeakerOnTitle : t.liveSpeakerOffTitle}
-            >
-              {speakerEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
-            </button>
+            {(() => {
+              const isNativeHandled = nativeAudioActive && !speakerEnabled;
+              const speakerTitle = speakerEnabled
+                ? t.liveSpeakerOnTitle
+                : isNativeHandled
+                  ? t.liveSpeakerNativeHandledTitle
+                  : t.liveSpeakerOffTitle;
+              return (
+                <>
+                  <button
+                    type="button"
+                    className={`live-tactile-icon-btn ${
+                      speakerEnabled ? "speaker-on" : isNativeHandled ? "speaker-native" : ""
+                    }`}
+                    onClick={() => {
+                      const next = !speakerEnabled;
+                      userSpeakerOverrideRef.current = next;
+                      speakerEnabledRef.current = next;
+                      setSpeakerEnabled(next);
+                      if (next) {
+                        primePlaybackAudioContext();
+                      } else {
+                        flushWebAudioPlayback();
+                      }
+                    }}
+                    title={speakerTitle}
+                    aria-label={speakerTitle}
+                  >
+                    {speakerEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
+                  </button>
+                  {isNativeHandled && (
+                    <span className="live-native-audio-pill" title={speakerTitle}>
+                      {t.liveSpeakerNativeShortBadge}
+                    </span>
+                  )}
+                </>
+              );
+            })()}
 
             <input
               type="text"

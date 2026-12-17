@@ -31,7 +31,8 @@ import type {
   OpenDiveMacro,
   OpenDiveEnvelope,
   OpenDiveSettings,
-  OpenDiveTask
+  OpenDiveTask,
+  PlatformName
 } from "../../core/types";
 import type { ProviderDescriptor } from "../../providers/index";
 import type { PermissionKey, PermissionsStateResponse } from "../../server/permissions";
@@ -146,6 +147,8 @@ interface MacControlConsoleProps {
   onCancelConfirm: () => void;
   onSubscribeLiveEvents?: (listener: (env: OpenDiveEnvelope) => void) => () => void;
   onSendWs?: (type: string, data?: Record<string, unknown>) => void;
+  platform?: PlatformName;
+  nativeAudioPlayback?: boolean;
   initialTab?: LegacyConsoleTabKey;
 }
 
@@ -173,6 +176,8 @@ export const MacControlConsole: React.FC<MacControlConsoleProps> = ({
   onCancelConfirm,
   onSubscribeLiveEvents,
   onSendWs,
+  platform,
+  nativeAudioPlayback,
   initialTab
 }) => {
   const t = UI_TEXT[lang];
@@ -422,6 +427,8 @@ export const MacControlConsole: React.FC<MacControlConsoleProps> = ({
 
             <LiveCompanionCard
               lang={lang}
+              platform={platform}
+              nativeAudioPlayback={nativeAudioPlayback}
               onSubscribeLiveEvents={onSubscribeLiveEvents}
               onSendWs={onSendWs}
             />
