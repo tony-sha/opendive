@@ -17,6 +17,11 @@ import {
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { OpenDiveEnvelope, PlatformName } from "../../core/types";
 import { UI_TEXT, type UILanguage } from "../i18n";
+import {
+  type BrowserAudioContextLike,
+  LiveStatusOrderTracker,
+  WebMicController
+} from "./live-session-state";
 
 export function parseOutputAudioDeltaEvent(
   env: OpenDiveEnvelope,
@@ -82,6 +87,9 @@ export interface LiveTranscriptItem {
 }
 
 export interface LiveCompanionStatus {
+  serverInstanceId?: string;
+  sessionGeneration?: number;
+  statusRevision?: number;
   active: boolean;
   phase: LiveSessionPhase;
   provider: LiveProviderId;
@@ -108,6 +116,7 @@ export interface LiveCompanionCardProps {
   lang: UILanguage;
   platform?: PlatformName;
   nativeAudioPlayback?: boolean;
+  wsConnected?: boolean;
   initialProviders?: LiveProviderInfo[];
   initialStatus?: LiveCompanionStatus;
   initialTranscript?: LiveTranscriptItem[];
@@ -139,32 +148,6 @@ function keyVendorForLiveProvider(id: string): "gemini" | "dashscope" | "openai"
   if (lower.includes("qwen") || lower.includes("dashscope")) return "dashscope";
   if (lower.includes("openai") || lower.includes("gpt")) return "openai";
   return "gemini";
-}
-
-function encodeFloat32ResampledToPcm16Base64(
-  input: Float32Array,
-  fromRate: number,
-  toRate = 16000
-): string {
-  const ratio = fromRate / toRate;
-  const outLength = Math.max(1, Math.floor(input.length / ratio));
-  const buf = new ArrayBuffer(outLength * 2);
-  const view = new DataView(buf);
-  for (let i = 0; i < outLength; i += 1) {
-    const pos = i * ratio;
-    const idx = Math.floor(pos);
-    const frac = pos - idx;
-    const s0 = input[idx] ?? 0;
-    const s1 = idx + 1 < input.length ? input[idx + 1] : s0;
-    const sample = Math.max(-1, Math.min(1, s0 + (s1 - s0) * frac));
-    view.setInt16(i * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
-  }
-  const bytes = new Uint8Array(buf);
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary);
 }
 
 export function normalizeLiveProviders(raw: unknown, lang: UILanguage): LiveProviderInfo[] {
@@ -275,6 +258,19 @@ export function normalizeLiveStatus(raw: unknown, fallbackProvider = "gemini-liv
           : undefined;
 
   return {
+    serverInstanceId:
+      typeof inner.serverInstanceId === "string" && inner.serverInstanceId.trim()
+        ? inner.serverInstanceId.trim()
+        : undefined,
+    sessionGeneration:
+      typeof inner.sessionGeneration === "number" &&
+      Number.isFinite(inner.sessionGeneration)
+        ? inner.sessionGeneration
+        : undefined,
+    statusRevision:
+      typeof inner.statusRevision === "number" && Number.isFinite(inner.statusRevision)
+        ? inner.statusRevision
+        : undefined,
     active,
     phase,
     provider,
@@ -313,10 +309,75 @@ export function normalizeLiveStatus(raw: unknown, fallbackProvider = "gemini-liv
   };
 }
 
+export class LiveStatusCoordinator {
+  private readonly tracker = new LiveStatusOrderTracker();
+  private current: LiveCompanionStatus | null = null;
+
+  constructor(private readonly fallbackProvider = "gemini-live") {}
+
+  get status(): LiveCompanionStatus | null {
+    return this.current;
+  }
+
+  seed(status: LiveCompanionStatus): LiveCompanionStatus {
+    this.tracker.accept(status);
+    this.current = status;
+    return status;
+  }
+
+  beginStart(): void {
+    this.tracker.clearStopBarrier();
+  }
+
+  beginStop(): void {
+    this.tracker.beginStop();
+  }
+
+  resolveStop(): void {
+    this.tracker.clearStopBarrier();
+  }
+
+  apply(
+    raw: unknown,
+    opts: {
+      fallbackProvider?: string;
+      forceInactive?: boolean;
+      status?: LiveCompanionStatus;
+    } = {}
+  ): LiveCompanionStatus | null {
+    const normalized =
+      opts.status ??
+      normalizeLiveStatus(raw, opts.fallbackProvider ?? this.fallbackProvider);
+    const next = opts.forceInactive
+      ? {
+          ...normalized,
+          active: false,
+          ready: false,
+          micEnabled: false,
+          phase:
+            normalized.lastError || normalized.phase === "error"
+              ? ("error" as const)
+              : ("idle" as const)
+        }
+      : normalized;
+    if (!this.tracker.accept(next)) {
+      return null;
+    }
+    this.current = next;
+    return next;
+  }
+
+  applyLocal(status: LiveCompanionStatus): LiveCompanionStatus {
+    this.current = status;
+    return status;
+  }
+}
+
 export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
   lang,
   platform,
   nativeAudioPlayback,
+  wsConnected,
   initialProviders,
   initialStatus,
   initialTranscript,
@@ -369,7 +430,19 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
   const speakerEnabledRef = useRef(speakerEnabled);
   speakerEnabledRef.current = speakerEnabled;
   const liveActiveRef = useRef(status.active);
-  liveActiveRef.current = status.active;
+  const liveAudioReadyRef = useRef(
+    status.active &&
+      status.phase !== "error" &&
+      status.phase !== "connecting" &&
+      status.state !== "error" &&
+      status.state !== "connecting"
+  );
+  const statusRef = useRef(status);
+  const statusCoordinatorRef = useRef<LiveStatusCoordinator | null>(null);
+  if (!statusCoordinatorRef.current) {
+    statusCoordinatorRef.current = new LiveStatusCoordinator(status.provider);
+    statusCoordinatorRef.current.seed(status);
+  }
 
   // Web Audio playback state (24kHz PCM16LE queue)
   const playAudioCtxRef = useRef<AudioContext | null>(null);
@@ -377,18 +450,47 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
   const activeAudioNodesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const playbackGenerationRef = useRef(0);
 
-  // Browser microphone capture refs (zero implicit mic)
-  const micStreamRef = useRef<MediaStream | null>(null);
-  const captureAudioCtxRef = useRef<AudioContext | null>(null);
-  const captureProcessorRef = useRef<ScriptProcessorNode | null>(null);
-  const captureSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
-
   const showNotice = useCallback((msg: string) => {
     setNotice(msg);
     setTimeout(() => {
       setNotice((prev) => (prev === msg ? null : prev));
     }, 3000);
   }, []);
+  const showNoticeRef = useRef(showNotice);
+  showNoticeRef.current = showNotice;
+  const onSendWsRef = useRef(onSendWs);
+  onSendWsRef.current = onSendWs;
+  const wsConnectedRef = useRef(wsConnected);
+  wsConnectedRef.current = wsConnected;
+  const setWebMicActiveRef = useRef(setWebMicActive);
+  setWebMicActiveRef.current = setWebMicActive;
+
+  const micControllerRef = useRef<WebMicController | null>(null);
+  if (!micControllerRef.current) {
+    micControllerRef.current = new WebMicController({
+      getUserMedia: (constraints) => {
+        if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+          return Promise.reject(new Error("Browser audio input unavailable"));
+        }
+        return navigator.mediaDevices.getUserMedia(constraints);
+      },
+      createAudioContext: () => {
+        if (typeof window === "undefined") {
+          throw new Error("AudioContext unavailable");
+        }
+        const Ctx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext })
+            .webkitAudioContext;
+        if (!Ctx) throw new Error("AudioContext unavailable");
+        return new Ctx() as unknown as BrowserAudioContextLike;
+      },
+      sendWs: (type, data) => onSendWsRef.current?.(type, data),
+      fetch: (input, init) => fetch(input, init),
+      onActiveChange: (active) => setWebMicActiveRef.current(active),
+      onNotice: (msg) => showNoticeRef.current(msg)
+    });
+  }
 
   const flushWebAudioPlayback = useCallback(() => {
     playbackGenerationRef.current += 1;
@@ -408,6 +510,19 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
     }
     setIsSpeakingAudio(false);
   }, []);
+
+  const disposeWebAudioPlayback = useCallback(() => {
+    flushWebAudioPlayback();
+    const context = playAudioCtxRef.current;
+    playAudioCtxRef.current = null;
+    if (context) {
+      try {
+        void Promise.resolve(context.close()).catch(() => {});
+      } catch {
+        // Ignore already closed contexts
+      }
+    }
+  }, [flushWebAudioPlayback]);
 
   const primePlaybackAudioContext = useCallback(() => {
     if (!speakerEnabledRef.current || typeof window === "undefined") return;
@@ -504,124 +619,96 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
     scheduleChunk();
   }, []);
 
-  const stopWebMic = useCallback(
-    (notifyBackend = true) => {
-      if (captureProcessorRef.current) {
-        try {
-          captureProcessorRef.current.disconnect();
-        } catch {
-          // Ignore
-        }
-        captureProcessorRef.current = null;
+  const applyStatusSnapshot = useCallback(
+    (next: LiveCompanionStatus) => {
+      const previous = statusRef.current;
+      statusRef.current = next;
+      liveActiveRef.current =
+        next.active && next.phase !== "error" && next.state !== "error";
+      liveAudioReadyRef.current =
+        next.active &&
+        next.phase !== "error" &&
+        next.phase !== "connecting" &&
+        next.state !== "error" &&
+        next.state !== "connecting";
+      const terminalOrInactive =
+        !next.active || next.phase === "error" || next.state === "error";
+      const connecting =
+        next.phase === "connecting" || next.state === "connecting";
+      if (terminalOrInactive) {
+        micControllerRef.current?.invalidate({ notifyBackend: false });
+        disposeWebAudioPlayback();
+      } else if (connecting) {
+        micControllerRef.current?.invalidate({ notifyBackend: false });
+        flushWebAudioPlayback();
       }
-      if (captureSourceRef.current) {
-        try {
-          captureSourceRef.current.disconnect();
-        } catch {
-          // Ignore
-        }
-        captureSourceRef.current = null;
+      if (next.active && !previous.active) {
+        setTranscript([]);
       }
-      if (micStreamRef.current) {
-        for (const track of micStreamRef.current.getTracks()) {
-          track.stop();
-        }
-        micStreamRef.current = null;
-      }
-      if (captureAudioCtxRef.current) {
-        void captureAudioCtxRef.current.close().catch(() => {});
-        captureAudioCtxRef.current = null;
-      }
-      setWebMicActive(false);
-      if (notifyBackend) {
-        onSendWs?.("input.audio.stop", {});
-        void fetch("/api/live/mic", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled: false })
-        }).catch(() => {});
-      }
+      setStatus(next);
     },
-    [onSendWs]
+    [disposeWebAudioPlayback, flushWebAudioPlayback]
   );
 
+  const applyServerStatus = useCallback(
+    (
+      raw: unknown,
+      opts?: {
+        fallbackProvider?: string;
+        forceInactive?: boolean;
+        status?: LiveCompanionStatus;
+      }
+    ): LiveCompanionStatus | null => {
+      const coordinator = statusCoordinatorRef.current;
+      if (!coordinator) return null;
+      const next = coordinator.apply(raw, opts);
+      if (!next) return null;
+      applyStatusSnapshot(next);
+      return next;
+    },
+    [applyStatusSnapshot]
+  );
+
+  const applyLocalStatus = useCallback(
+    (next: LiveCompanionStatus): LiveCompanionStatus => {
+      statusCoordinatorRef.current?.applyLocal(next);
+      applyStatusSnapshot(next);
+      return next;
+    },
+    [applyStatusSnapshot]
+  );
+
+  const stopWebMic = useCallback((notifyBackend = true) => {
+    micControllerRef.current?.invalidate({ notifyBackend });
+  }, []);
+
   const startWebMic = useCallback(async () => {
+    const current = statusRef.current;
     if (
-      !status.active ||
-      webMicActive ||
-      status.phase === "connecting" ||
-      status.phase === "error" ||
-      status.state === "connecting" ||
-      status.state === "error" ||
-      typeof navigator === "undefined"
+      !current.active ||
+      !liveAudioReadyRef.current ||
+      current.phase === "connecting" ||
+      current.phase === "error" ||
+      current.state === "connecting" ||
+      current.state === "error" ||
+      typeof navigator === "undefined" ||
+      wsConnectedRef.current === false
     ) {
       return;
     }
     primePlaybackAudioContext();
-    if (!navigator.mediaDevices?.getUserMedia) {
-      showNotice("Browser audio input unavailable");
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true
-        }
-      });
-      micStreamRef.current = stream;
-      const Ctx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      const audioCtx = new Ctx();
-      captureAudioCtxRef.current = audioCtx;
-      const source = audioCtx.createMediaStreamSource(stream);
-      captureSourceRef.current = source;
-      const processor = audioCtx.createScriptProcessor(4096, 1, 1);
-      captureProcessorRef.current = processor;
-
-      onSendWs?.("input.audio.start", {
-        language: lang,
-        sampleRateHz: 16000
-      });
-      await fetch("/api/live/mic", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled: true })
-      }).catch(() => {});
-
-      processor.onaudioprocess = (ev) => {
-        if (!micStreamRef.current) return;
-        const input = ev.inputBuffer.getChannelData(0);
-        const b64 = encodeFloat32ResampledToPcm16Base64(input, audioCtx.sampleRate, 16000);
-        if (!b64) return;
-        if (onSendWs) {
-          onSendWs("input.audio.append", { audio: b64, sampleRateHz: 16000 });
-        } else {
-          void fetch("/api/live/audio", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ audio: b64, sampleRateHz: 16000 })
-          }).catch(() => {});
-        }
-      };
-
-      source.connect(processor);
-      processor.connect(audioCtx.destination);
-      setWebMicActive(true);
-    } catch (err) {
-      stopWebMic(false);
-      showNotice(err instanceof Error ? err.message : t.actionFailed);
-    }
-  }, [lang, onSendWs, primePlaybackAudioContext, showNotice, status.active, stopWebMic, t.actionFailed, webMicActive]);
+    await micControllerRef.current?.start({
+      language: lang,
+      sessionGeneration: current.sessionGeneration
+    });
+  }, [lang, primePlaybackAudioContext]);
 
   useEffect(() => {
     return () => {
-      stopWebMic(false);
-      flushWebAudioPlayback();
+      micControllerRef.current?.invalidate({ notifyBackend: false });
+      disposeWebAudioPlayback();
     };
-  }, [flushWebAudioPlayback, stopWebMic]);
+  }, [disposeWebAudioPlayback]);
 
   const appendTranscriptMessage = useCallback(
     (role: LiveTranscriptItem["role"], text: string, final: boolean) => {
@@ -687,21 +774,22 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
       if (statRes && statRes.ok) {
         const sj = (await statRes.json().catch(() => null)) as Record<string, unknown> | null;
         if (requestSeq !== liveRequestSeqRef.current) return;
-        if (sj && typeof sj.nativeAudioPlayback === "boolean") {
-          setNativeAudioActive(sj.nativeAudioPlayback);
-        }
         const preferredProvider =
           nextProviders.find((p) => p.ready)?.id ?? nextProviders[0]?.id ?? "gemini-live";
-        const normalizedStatus = normalizeLiveStatus(sj, preferredProvider);
-        setStatus(normalizedStatus);
-        if (normalizedStatus.active && normalizedStatus.provider) {
-          setSelectedProvider(normalizedStatus.provider);
-        } else if (
-          nextProviders.length > 0 &&
-          (!userSelectedProviderRef.current ||
-            !nextProviders.some((p) => p.id === selectedProviderRef.current))
-        ) {
-          setSelectedProvider(preferredProvider);
+        const accepted = applyServerStatus(sj, { fallbackProvider: preferredProvider });
+        if (accepted) {
+          if (sj && typeof sj.nativeAudioPlayback === "boolean") {
+            setNativeAudioActive(sj.nativeAudioPlayback);
+          }
+          if (accepted.active && accepted.provider) {
+            setSelectedProvider(accepted.provider);
+          } else if (
+            nextProviders.length > 0 &&
+            (!userSelectedProviderRef.current ||
+              !nextProviders.some((p) => p.id === selectedProviderRef.current))
+          ) {
+            setSelectedProvider(preferredProvider);
+          }
         }
       }
     } catch {
@@ -709,7 +797,7 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
       setLocalPreview(true);
       setProviders(getDefaultLiveProviders(lang));
     }
-  }, [lang]);
+  }, [applyServerStatus, lang]);
 
   useEffect(() => {
     if (!initialProviders && !initialStatus) {
@@ -717,15 +805,75 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
     }
   }, [initialProviders, initialStatus, loadLiveState]);
 
+  const sawWsConnectedRef = useRef(false);
+  const reloadLiveOnReconnectRef = useRef(false);
+  useEffect(() => {
+    if (wsConnected === undefined) return;
+    if (wsConnected === false) {
+      micControllerRef.current?.invalidate({ notifyBackend: false });
+      disposeWebAudioPlayback();
+      liveActiveRef.current = false;
+      liveAudioReadyRef.current = false;
+      if (sawWsConnectedRef.current) {
+        reloadLiveOnReconnectRef.current = true;
+      }
+      return;
+    }
+    const shouldReload =
+      sawWsConnectedRef.current && reloadLiveOnReconnectRef.current;
+    sawWsConnectedRef.current = true;
+    reloadLiveOnReconnectRef.current = false;
+    if (shouldReload) {
+      void loadLiveState();
+    } else {
+      const current = statusRef.current;
+      liveActiveRef.current =
+        current.active && current.phase !== "error" && current.state !== "error";
+      liveAudioReadyRef.current =
+        current.active &&
+        current.phase !== "error" &&
+        current.phase !== "connecting" &&
+        current.state !== "error" &&
+        current.state !== "connecting";
+    }
+  }, [disposeWebAudioPlayback, loadLiveState, wsConnected]);
+
   useEffect(() => {
     if (!onSubscribeLiveEvents) return;
     return onSubscribeLiveEvents((env) => {
       const d = (env.data ?? {}) as Record<string, unknown>;
+      const hasOrdering =
+        (typeof d.serverInstanceId === "string" && d.serverInstanceId.trim() !== "") ||
+        typeof d.sessionGeneration === "number" ||
+        typeof d.statusRevision === "number";
       if (typeof d.nativeAudioPlayback === "boolean") {
         setNativeAudioActive(d.nativeAudioPlayback);
       }
       if (env.type === "output.audio.delta") {
-        const parsed = parseOutputAudioDeltaEvent(env, liveActiveRef.current);
+        if (!liveAudioReadyRef.current) return;
+        const current = statusRef.current;
+        const payloadInstance =
+          typeof d.serverInstanceId === "string" ? d.serverInstanceId.trim() : "";
+        const payloadGeneration =
+          typeof d.sessionGeneration === "number" ? d.sessionGeneration : undefined;
+        if (
+          payloadInstance &&
+          current.serverInstanceId &&
+          payloadInstance !== current.serverInstanceId
+        ) {
+          return;
+        }
+        if (
+          payloadGeneration !== undefined &&
+          current.sessionGeneration !== undefined &&
+          payloadGeneration !== current.sessionGeneration
+        ) {
+          return;
+        }
+        const parsed = parseOutputAudioDeltaEvent(
+          env,
+          liveActiveRef.current && liveAudioReadyRef.current
+        );
         if (parsed) {
           enqueuePcm16Playback(parsed.audio, parsed.sampleRateHz);
         }
@@ -734,8 +882,13 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
       if (env.type === "live.assistant_text") {
         const txt = typeof d.text === "string" ? d.text : "";
         const isFinal = d.final !== false;
+        if (hasOrdering) {
+          const accepted = applyServerStatus(d, {
+            fallbackProvider: statusRef.current.provider
+          });
+          if (!accepted) return;
+        }
         appendTranscriptMessage("assistant", txt, isFinal);
-        setStatus((prev) => normalizeLiveStatus(d, prev.provider));
         return;
       }
       if (env.type === "live.transcript") {
@@ -766,34 +919,39 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
         const prefix =
           name === "inspect_screen_hd" ? t.liveInspectDonePrefix : t.liveDelegatedDonePrefix;
         const clipped = summary.length > 96 ? `${summary.slice(0, 95)}…` : summary;
+        if (hasOrdering) {
+          const accepted = applyServerStatus(d, {
+            fallbackProvider: statusRef.current.provider
+          });
+          if (!accepted) return;
+        }
         appendTranscriptMessage("delegation", clipped ? `${prefix} · ${clipped}` : prefix, true);
-        setStatus((prev) => normalizeLiveStatus(d, prev.provider));
         return;
       }
       if (env.type === "live.stopped") {
-        stopWebMic(false);
-        flushWebAudioPlayback();
-        setStatus((prev) => ({
-          ...normalizeLiveStatus(d, prev.provider),
-          active: false,
-          micEnabled: false
-        }));
+        applyServerStatus(d, {
+          fallbackProvider: statusRef.current.provider,
+          forceInactive: true
+        });
         return;
       }
       if (env.type === "live.state") {
+        const accepted = applyServerStatus(d, {
+          fallbackProvider: statusRef.current.provider
+        });
+        if (!accepted) return;
         const eventType = typeof d.eventType === "string" ? d.eventType : "";
         if (eventType === "barge_in" || d.bargeIn === true) {
           flushWebAudioPlayback();
         }
-        setStatus((prev) => normalizeLiveStatus(d, prev.provider));
       }
     });
   }, [
     appendTranscriptMessage,
+    applyServerStatus,
     enqueuePcm16Playback,
     flushWebAudioPlayback,
     onSubscribeLiveEvents,
-    stopWebMic,
     t.liveDelegatedDonePrefix,
     t.liveDelegatedPrefix,
     t.liveInspectDonePrefix,
@@ -837,8 +995,7 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
       if (res.ok) {
         const json = (await res.json().catch(() => null)) as unknown;
         if (requestSeq !== liveRequestSeqRef.current) return;
-        const next = normalizeLiveStatus(json, status.provider);
-        setStatus(next);
+        applyServerStatus(json, { fallbackProvider: statusRef.current.provider });
         setLiveTextInput("");
       } else {
         const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
@@ -855,7 +1012,13 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
   };
 
   const handleStart = async () => {
-    const requestSeq = ++liveRequestSeqRef.current;
+    liveRequestSeqRef.current += 1;
+    const requestSeq = liveRequestSeqRef.current;
+    statusCoordinatorRef.current?.beginStart();
+    micControllerRef.current?.invalidate({ notifyBackend: false });
+    disposeWebAudioPlayback();
+    liveActiveRef.current = false;
+    liveAudioReadyRef.current = false;
     primePlaybackAudioContext();
     setBusy("start");
     try {
@@ -867,7 +1030,7 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
       if (requestSeq !== liveRequestSeqRef.current) return;
       if (res.status === 404) {
         setLocalPreview(true);
-        setStatus({
+        applyLocalStatus({
           active: true,
           phase: "active",
           provider: selectedProvider,
@@ -880,12 +1043,8 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
       if (res.ok) {
         const json = (await res.json().catch(() => null)) as unknown;
         if (requestSeq !== liveRequestSeqRef.current) return;
-        const next = normalizeLiveStatus(json, selectedProvider);
-        setStatus(next);
         setLocalPreview(false);
-        if (next.active) {
-          setTranscript([]);
-        }
+        applyServerStatus(json, { fallbackProvider: selectedProvider });
       } else {
         const errJson = (await res.json().catch(() => null)) as {
           error?: string;
@@ -898,50 +1057,66 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
             : `HTTP ${res.status}`;
         if (errJson?.status) {
           const base = normalizeLiveStatus(errJson.status, selectedProvider);
-          setStatus({
+          applyServerStatus(null, {
+            status: {
             ...base,
             active: false,
-            phase: base.lastError ? "error" : "idle",
+              ready: false,
+              phase: "error",
             micEnabled: false,
             lastError: base.lastError ?? errorMessage,
             lastErrorProvider: base.lastErrorProvider ?? selectedProvider,
-            lastErrorRecoverable: base.lastErrorRecoverable ?? false
+              lastErrorRecoverable: base.lastErrorRecoverable ?? false,
+              lastErrorAt: base.lastErrorAt ?? Date.now()
+            }
           });
         } else {
-          setStatus((prev) => ({
-            ...prev,
-            active: false,
-            phase: "error",
-            ready: false,
-            micEnabled: false,
-            lastError: errorMessage,
-            lastErrorProvider: prev.provider,
-            lastErrorModel: prev.model,
-            lastErrorRecoverable: false,
-            lastErrorAt: Date.now()
-          }));
+          if (!statusRef.current.active) {
+            const prev = statusRef.current;
+            applyLocalStatus({
+              ...prev,
+              active: false,
+              phase: "error",
+              ready: false,
+              micEnabled: false,
+              lastError: errorMessage,
+              lastErrorProvider: prev.provider,
+              lastErrorModel: prev.model,
+              lastErrorRecoverable: false,
+              lastErrorAt: Date.now()
+            });
+          }
         }
         showNotice(errJson?.error ?? `HTTP ${res.status}`);
       }
     } catch {
       if (requestSeq !== liveRequestSeqRef.current) return;
       if (localPreview) {
-        setStatus({ active: true, phase: "active", provider: selectedProvider, ready: true, micEnabled: false });
+        applyLocalStatus({
+          active: true,
+          phase: "active",
+          provider: selectedProvider,
+          ready: true,
+          micEnabled: false
+        });
         showNotice(t.livePreviewStartedNotice);
       } else {
         const message = sanitizeLiveErrorForDisplay(t.actionFailed);
-        setStatus((prev) => ({
-          ...prev,
-          active: false,
-          phase: "error",
-          ready: false,
-          micEnabled: false,
-          lastError: message,
-          lastErrorProvider: prev.provider,
-          lastErrorModel: prev.model,
-          lastErrorRecoverable: false,
-          lastErrorAt: Date.now()
-        }));
+        if (!statusRef.current.active) {
+          const prev = statusRef.current;
+          applyLocalStatus({
+            ...prev,
+            active: false,
+            phase: "error",
+            ready: false,
+            micEnabled: false,
+            lastError: message,
+            lastErrorProvider: prev.provider,
+            lastErrorModel: prev.model,
+            lastErrorRecoverable: false,
+            lastErrorAt: Date.now()
+          });
+        }
         showNotice(message);
       }
     } finally {
@@ -964,15 +1139,14 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
       if (requestSeq !== liveRequestSeqRef.current) return;
       if (res.status === 404) {
         setLocalPreview(true);
-        setStatus((prev) => ({ ...prev, active: true, phase: "active" }));
+        applyLocalStatus({ ...statusRef.current, active: true, phase: "active" });
         showNotice(t.livePreviewBargeInNotice);
         return;
       }
       if (res.ok) {
         const json = (await res.json().catch(() => null)) as unknown;
         if (requestSeq !== liveRequestSeqRef.current) return;
-        const next = normalizeLiveStatus(json, status.provider);
-        setStatus(next);
+        applyServerStatus(json, { fallbackProvider: statusRef.current.provider });
         showNotice(t.livePreviewBargeInNotice);
       } else {
         const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
@@ -989,9 +1163,13 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
   };
 
   const handleStop = async () => {
-    const requestSeq = ++liveRequestSeqRef.current;
+    liveRequestSeqRef.current += 1;
+    const requestSeq = liveRequestSeqRef.current;
+    statusCoordinatorRef.current?.beginStop();
     stopWebMic(false);
-    flushWebAudioPlayback();
+    disposeWebAudioPlayback();
+    liveActiveRef.current = false;
+    liveAudioReadyRef.current = false;
     setBusy("stop");
     const clearStatusError = (prev: LiveCompanionStatus): LiveCompanionStatus => ({
       ...prev,
@@ -1007,6 +1185,8 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
       lastErrorRecoverable: undefined,
       lastErrorAt: undefined
     });
+    const localStopped = clearStatusError(statusRef.current);
+    applyLocalStatus(localStopped);
     try {
       const res = await fetch("/api/live/stop", {
         method: "POST",
@@ -1017,11 +1197,16 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
       if (res.status === 404) {
         setLocalPreview(true);
       }
-      setStatus(clearStatusError);
+      const json = (await res.json().catch(() => null)) as unknown;
+      if (json && typeof json === "object" && "status" in json) {
+        applyServerStatus(json, { forceInactive: true });
+      } else {
+        statusCoordinatorRef.current?.resolveStop();
+      }
       showNotice(t.liveStoppedNotice);
     } catch {
       if (requestSeq !== liveRequestSeqRef.current) return;
-      setStatus(clearStatusError);
+      statusCoordinatorRef.current?.resolveStop();
       showNotice(t.liveStoppedNotice);
     } finally {
       if (requestSeq === liveRequestSeqRef.current) {

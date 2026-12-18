@@ -9,6 +9,7 @@ import {
   evaluateAppGuardrail,
   type AppGuardrailsConfig
 } from "../../core/app-guardrails.js";
+import { randomUUID } from "node:crypto";
 import { normalizeDisplayTarget } from "../../core/ask-screen.js";
 import { checkPrivacyShield } from "../../core/safety.js";
 import type { DesktopSnapshot, DisplayTargetMode } from "../../core/types.js";
@@ -177,6 +178,10 @@ export class LiveCompanionAgent {
   private audioQueue: Promise<void> = Promise.resolve();
   private epoch = 0;
   private startAttempt = 0;
+  private pendingConnectAbort: { attempt: number; reject: (err: Error) => void } | null =
+    null;
+  private readonly serverInstanceId = randomUUID();
+  private statusRevision = 0;
 
   // Strictly OFF by default (zero implicit mic invariant)
   private active = false;
@@ -238,6 +243,10 @@ export class LiveCompanionAgent {
 
   getStatus(): LiveSessionStatus {
     return {
+      serverInstanceId: this.serverInstanceId,
+      sessionGeneration: this.startAttempt,
+      // Order snapshots at creation, so a delayed HTTP response cannot undo newer WS state.
+      statusRevision: ++this.statusRevision,
       active: this.active,
       state: this.state,
       provider: this.provider,
@@ -369,8 +378,22 @@ export class LiveCompanionAgent {
         this.handleAdapterEvent(event, myEpoch);
       });
 
-      await adapter.connect(connectConfig);
+      let rejectConnect!: (err: Error) => void;
+      const connectAborted = new Promise<never>((_resolve, reject) => {
+        rejectConnect = reject;
+      });
+      this.pendingConnectAbort = { attempt: myAttempt, reject: rejectConnect };
+      try {
+        await Promise.race([adapter.connect(connectConfig), connectAborted]);
+      } finally {
+        if (this.pendingConnectAbort?.attempt === myAttempt) {
+          this.pendingConnectAbort = null;
+        }
+      }
       if (myEpoch !== this.epoch || !this.active) {
+        if (myAttempt === this.startAttempt && this.hasTerminalError()) {
+          throw new Error(this.lastError);
+        }
         return this.getStatus();
       }
       if (this.hasTerminalError()) {
@@ -387,6 +410,9 @@ export class LiveCompanionAgent {
       return this.getStatus();
     } catch (err) {
       if (myEpoch !== this.epoch) {
+        if (myAttempt === this.startAttempt && this.hasTerminalError()) {
+          throw new Error(this.lastError);
+        }
         return this.getStatus();
       }
       const fallbackMessage = err instanceof Error ? err.message : String(err);
@@ -399,33 +425,15 @@ export class LiveCompanionAgent {
           attempt: myAttempt
         });
       }
-      this.active = false;
-      this.micEnabled = false;
-      this.state = "error";
-      this.stopVideoLoop();
-      this.videoTickInFlightEpoch = null;
-      for (const ac of this.delegationControllers) {
-        ac.abort();
-      }
-      this.delegationControllers.clear();
-      this.pendingDelegations = 0;
-      this.cleanupSessionResources(myEpoch, adapter);
-      if (adapter) {
-        try {
-          await adapter.close("connect_failed");
-        } catch {
-          // Ignore close errors after a failed connect
-        }
-      }
-      if (myEpoch === this.epoch) {
-        this.state = "error";
-      }
-      throw new Error(this.lastError ?? "Live connection failed");
+      const message = this.lastError ?? "Live connection failed";
+      this.endSession("error", "connect_failed");
+      throw new Error(message);
     }
   }
 
   async stop(reason = "stopped_by_user"): Promise<LiveSessionStatus> {
     this.epoch += 1;
+    this.abortPendingConnect("Live connection stopped");
     this.active = false;
     this.micEnabled = false;
     this.state = "idle";
@@ -733,13 +741,10 @@ export class LiveCompanionAgent {
           ? sanitizeLiveErrorMessage(event.code, this.activeSecrets, 80)
           : undefined;
         const incomingRecoverable = event.recoverable === true;
-        const genericTransportError =
-          (!cleanCode || /^\d{4}$/.test(cleanCode)) &&
-          /(websocket|socket|connection|closed|reset)/i.test(cleanMsg);
-        if (this.hasTerminalError() && (incomingRecoverable || genericTransportError)) {
+        if (this.hasTerminalError()) {
           return;
         }
-        const recoverable = incomingRecoverable && !this.hasTerminalError();
+        const recoverable = incomingRecoverable;
         this.recordError({
           message: cleanMsg,
           ...(cleanCode ? { code: cleanCode } : {}),
@@ -747,15 +752,7 @@ export class LiveCompanionAgent {
           timestamp: event.timestamp
         });
         if (!recoverable) {
-          this.state = "error";
-          this.active = false;
-          this.micEnabled = false;
-          this.stopVideoLoop();
-          for (const ac of this.delegationControllers) {
-            ac.abort();
-          }
-          this.delegationControllers.clear();
-          this.pendingDelegations = 0;
+          this.endSession("error", "terminal_error");
         }
         this.emit({
           ...event,
@@ -766,15 +763,7 @@ export class LiveCompanionAgent {
         return;
       }
       case "closed":
-        this.active = false;
-        this.micEnabled = false;
-        this.state = this.hasTerminalError() ? "error" : "closed";
-        this.stopVideoLoop();
-        for (const ac of this.delegationControllers) {
-          ac.abort();
-        }
-        this.delegationControllers.clear();
-        this.pendingDelegations = 0;
+        this.endSession(this.hasTerminalError() ? "error" : "closed", "transport_closed");
         break;
       case "tool_call":
         if (event.name === "delegate_desktop_task") {
@@ -836,6 +825,7 @@ export class LiveCompanionAgent {
     const adapter = this.adapter;
     const stillOwned = () =>
       myEpoch === this.epoch && this.adapter === adapter && this.active;
+    if (!stillOwned()) return;
     this.pendingDelegations += 1;
     const ac = new AbortController();
     this.delegationControllers.add(ac);
@@ -923,6 +913,39 @@ export class LiveCompanionAgent {
         this.delegationControllers.delete(ac);
       }
     }
+  }
+
+  private endSession(state: LiveConnectionState, reason: string): void {
+    // Revoke first: detach, abort and close may synchronously re-enter old callbacks.
+    this.epoch += 1;
+    this.active = false;
+    this.micEnabled = false;
+    this.state = state;
+    const adapter = this.adapter;
+    this.cleanupSessionResources();
+    this.stopVideoLoop();
+    this.videoTickInFlightEpoch = null;
+    this.audioQueue = Promise.resolve();
+    this.lastSentFrameHash = null;
+    this.lastFrameSentAt = -Infinity;
+    for (const ac of this.delegationControllers) ac.abort();
+    this.delegationControllers.clear();
+    this.pendingDelegations = 0;
+    this.abortPendingConnect(this.lastError ?? "Live session ended");
+    if (adapter) {
+      try {
+        void Promise.resolve(adapter.close(reason)).catch(() => {});
+      } catch {
+        // Teardown must not replace the first provider error.
+      }
+    }
+  }
+
+  private abortPendingConnect(message: string): void {
+    const pending = this.pendingConnectAbort;
+    if (!pending) return;
+    this.pendingConnectAbort = null;
+    pending.reject(new Error(message));
   }
 
   private cleanupSessionResources(

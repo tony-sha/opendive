@@ -939,6 +939,38 @@ describe("Live connection readiness, generation isolation, and persistent error 
     await agent.stop();
   });
 
+  it("rejects a pending connect on terminal error even when adapter.connect never settles", async () => {
+    const stuck = new ControllableLiveAdapter();
+    const agent = new LiveCompanionAgent();
+    const startPromise = agent.start({
+      provider: "qwen-omni-realtime",
+      adapter: stuck
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    stuck.emit({
+      type: "error",
+      code: "DataInspectionFailed",
+      message: "blocked before ready",
+      recoverable: false,
+      timestamp: Date.now()
+    });
+    await expect(startPromise).rejects.toThrow("blocked before ready");
+    expect(agent.getStatus()).toMatchObject({
+      active: false,
+      state: "error",
+      lastError: "blocked before ready",
+      lastErrorCode: "DataInspectionFailed",
+      lastErrorRecoverable: false
+    });
+
+    const second = new ControllableLiveAdapter();
+    second.connectGate.resolve();
+    await expect(
+      agent.start({ provider: "qwen-omni-realtime", adapter: second })
+    ).resolves.toMatchObject({ active: true, state: "connected" });
+    await agent.stop();
+  });
+
   it("ignores stale socket callbacks, captures, audio and tool completions across restart", async () => {
     const sockets: MockLiveWebSocket[] = [];
     const stickyWsFactory = (url: string, options?: LiveWebSocketConnectOptions) => {
@@ -1046,6 +1078,296 @@ describe("Live connection readiness, generation isolation, and persistent error 
       )
     ).toBe(true);
     await agent.stop();
+  });
+
+  it("revokes ownership before teardown so post-terminal tool, audio and 1006 callbacks never delegate, inspect or emit audio", async () => {
+    const tracker = createMockWsTracker();
+    let delegateCalls = 0;
+    let inspectCalls = 0;
+    let audioOutEvents = 0;
+    const agent = new LiveCompanionAgent({
+      wsFactory: tracker.wsFactory,
+      onDelegateTask: () => {
+        delegateCalls += 1;
+        return "must not run";
+      },
+      onInspectScreenHd: () => {
+        inspectCalls += 1;
+        return "must not run";
+      },
+      onEvent: (event) => {
+        if (event.type === "audio_out") audioOutEvents += 1;
+      }
+    });
+
+    const startPromise = agent.start({
+      provider: "qwen-omni-realtime",
+      apiKey: "sk-terminal-cascade-123456"
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    const ws = tracker.sockets[0];
+    ws.emitServerJson({ type: "session.updated" });
+    await startPromise;
+    expect(agent.getStatus()).toMatchObject({ active: true, state: "connected" });
+
+    ws.emitServerJson({
+      type: "error",
+      error: {
+        code: "DataInspectionFailed",
+        message: "Input data may contain inappropriate content."
+      }
+    });
+    expect(agent.getStatus()).toMatchObject({
+      active: false,
+      state: "error",
+      lastError: "Input data may contain inappropriate content.",
+      lastErrorCode: "DataInspectionFailed",
+      lastErrorRecoverable: false
+    });
+
+    // Same-burst late callbacks from the terminating session must be inert.
+    ws.emitServerJson({
+      type: "response.function_call_arguments.done",
+      call_id: "late_delegate",
+      name: "delegate_desktop_task",
+      arguments: JSON.stringify({ instruction: "late delegation" })
+    });
+    ws.emitServerJson({
+      type: "response.function_call_arguments.done",
+      call_id: "late_inspect",
+      name: "inspect_screen_hd",
+      arguments: JSON.stringify({ question: "late inspection", display: "builtin" })
+    });
+    ws.emitServerJson({ type: "response.audio.delta", delta: "AQIDBA==" });
+    expect(agent.pushAudioChunk("AQIDBA==", 16000)).toBe(false);
+    ws.close(1006, "abnormal closure");
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(delegateCalls).toBe(0);
+    expect(inspectCalls).toBe(0);
+    expect(audioOutEvents).toBe(0);
+    expect(agent.getStatus().lastError).toBe(
+      "Input data may contain inappropriate content."
+    );
+    expect(
+      ws.sentFrames.some(
+        (f) =>
+          f.type === "conversation.item.create" &&
+          (f.item as { type?: string } | undefined)?.type === "function_call_output"
+      )
+    ).toBe(false);
+
+    const retryPromise = agent.start({
+      provider: "qwen-omni-realtime",
+      apiKey: "sk-terminal-cascade-123456"
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    const retryWs = tracker.sockets[1];
+    retryWs.emitServerJson({ type: "session.updated" });
+    await retryPromise;
+    expect(agent.getStatus()).toMatchObject({ active: true, state: "connected" });
+
+    // Old socket callbacks must not touch the reconnected session.
+    ws.emitServerJson({
+      type: "error",
+      error: { code: "DataInspectionFailed", message: "stale old-socket error" }
+    });
+    ws.close(1006, "stale close");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(agent.getStatus()).toMatchObject({
+      active: true,
+      state: "connected"
+    });
+    expect(agent.getStatus().lastError).toBeUndefined();
+    expect(delegateCalls).toBe(0);
+    expect(inspectCalls).toBe(0);
+    expect(audioOutEvents).toBe(0);
+    await agent.stop();
+  });
+
+  it("invalidates before close, survives reentrant close callbacks, preserves the first error, and cleans up idempotently", async () => {
+    let statusDuringClose: boolean | null = null;
+    let closeCalls = 0;
+    let delegateCalls = 0;
+    let audioOutEvents = 0;
+
+    class ReentrantStickyAdapter implements LiveTransportAdapter {
+      readonly kind = "qwen-omni-realtime" as const;
+      readonly model = "reentrant-model";
+      private readonly listeners = new Set<(event: LiveEvent) => void>();
+      private connected = false;
+
+      constructor(private readonly onClose?: () => void) {}
+
+      onEvent(listener: (event: LiveEvent) => void): () => void {
+        this.listeners.add(listener);
+        // Intentionally fail to detach, proving the agent epoch guard is authoritative.
+        return () => {};
+      }
+
+      emit(event: LiveEvent): void {
+        for (const listener of [...this.listeners]) listener(event);
+      }
+
+      isConnected(): boolean {
+        return this.connected;
+      }
+
+      async connect(): Promise<void> {
+        this.connected = true;
+        this.emit({
+          type: "connected",
+          provider: this.kind,
+          model: this.model,
+          timestamp: Date.now()
+        });
+      }
+
+      sendAudioChunk(): void {
+        this.emit({
+          type: "audio_out",
+          audioBase64: "AQIDBA==",
+          sampleRateHz: 24000,
+          timestamp: Date.now()
+        });
+      }
+
+      sendVideoFrame(): boolean {
+        return true;
+      }
+
+      sendText(): void {}
+
+      bargeIn(): void {}
+
+      sendToolResult(): void {}
+
+      async close(reason?: string): Promise<void> {
+        closeCalls += 1;
+        this.connected = false;
+        void reason;
+        this.onClose?.();
+        this.emit({
+          type: "closed",
+          code: 1006,
+          reason: "reentrant close",
+          timestamp: Date.now()
+        });
+        this.emit({
+          type: "error",
+          message: "WebSocket closed (1006)",
+          code: "1006",
+          recoverable: false,
+          timestamp: Date.now()
+        });
+        this.emit({
+          type: "tool_call",
+          callId: "reentrant_delegate",
+          name: "delegate_desktop_task",
+          args: { instruction: "reentrant" },
+          timestamp: Date.now()
+        });
+        this.emit({
+          type: "tool_call",
+          callId: "reentrant_inspect",
+          name: "inspect_screen_hd",
+          args: { question: "reentrant", display: "builtin" },
+          timestamp: Date.now()
+        });
+        this.emit({
+          type: "audio_out",
+          audioBase64: "AQIDBA==",
+          sampleRateHz: 24000,
+          timestamp: Date.now()
+        });
+      }
+    }
+
+    const agent = new LiveCompanionAgent({
+      onDelegateTask: () => {
+        delegateCalls += 1;
+        return "must not run";
+      },
+      onInspectScreenHd: () => {
+        delegateCalls += 1;
+        return "must not run";
+      },
+      onEvent: (event) => {
+        if (event.type === "audio_out") audioOutEvents += 1;
+      }
+    });
+    const first = new ReentrantStickyAdapter(() => {
+      statusDuringClose = agent.getStatus().active;
+    });
+    await agent.start({
+      provider: "qwen-omni-realtime",
+      adapter: first,
+      micEnabled: true
+    });
+
+    first.emit({
+      type: "error",
+      code: "DataInspectionFailed",
+      message: "first concrete terminal error",
+      recoverable: false,
+      timestamp: Date.now()
+    });
+    expect(statusDuringClose).toBe(false);
+    expect(agent.getStatus()).toMatchObject({
+      active: false,
+      state: "error",
+      lastError: "first concrete terminal error",
+      lastErrorCode: "DataInspectionFailed",
+      lastErrorRecoverable: false
+    });
+    expect(agent.pushAudioChunk("AQIDBA==", 16000)).toBe(false);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(closeCalls).toBe(1);
+    expect(delegateCalls).toBe(0);
+    expect(audioOutEvents).toBe(0);
+
+    // Repeated cleanup is a no-op and cannot re-close the transport or replace the error.
+    await agent.stop();
+    await agent.stop();
+    expect(closeCalls).toBe(1);
+
+    const second = new ReentrantStickyAdapter();
+    await agent.start({ provider: "qwen-omni-realtime", adapter: second });
+    expect(agent.getStatus()).toMatchObject({ active: true, state: "connected" });
+    expect(agent.getStatus().lastError).toBeUndefined();
+
+    // Sticky old listener callbacks cannot affect the new session.
+    first.emit({
+      type: "error",
+      message: "old session error",
+      code: "1006",
+      recoverable: false,
+      timestamp: Date.now()
+    });
+    first.emit({
+      type: "tool_call",
+      callId: "old_delegate_after_retry",
+      name: "delegate_desktop_task",
+      args: { instruction: "old" },
+      timestamp: Date.now()
+    });
+    first.emit({
+      type: "audio_out",
+      audioBase64: "AQIDBA==",
+      sampleRateHz: 24000,
+      timestamp: Date.now()
+    });
+    expect(first.isConnected()).toBe(false);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(agent.getStatus()).toMatchObject({
+      active: true,
+      state: "connected"
+    });
+    expect(agent.getStatus().lastError).toBeUndefined();
+    expect(delegateCalls).toBe(0);
+    expect(audioOutEvents).toBe(0);
+    await agent.stop();
+    expect(closeCalls).toBe(2);
   });
 
   async function startRoutesServer(
@@ -1725,6 +2047,91 @@ describe("Live Companion REST Routes (/api/live/*)", () => {
       micEnabled: false,
       state: "idle"
     });
+  });
+
+  it("exposes monotonic status ordering metadata and rejects stale session mic/audio requests after retry", async () => {
+    const tracker = createMockWsTracker();
+    const { baseUrl, agent } = await startTestLiveHttpServer(
+      { OPENAI_API_KEY: "sk-server-generation-test-123456" },
+      tracker.wsFactory
+    );
+
+    const start1 = await fetch(`${baseUrl}/api/live/start`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: "openai-realtime", micEnabled: false })
+    });
+    expect(start1.status).toBe(200);
+    const status1 = (
+      (await start1.json()) as { status: Record<string, unknown> }
+    ).status;
+    expect(typeof status1.serverInstanceId).toBe("string");
+    expect(status1.sessionGeneration).toBe(1);
+    expect(typeof status1.statusRevision).toBe("number");
+
+    const get1 = (await (await fetch(`${baseUrl}/api/live/status`)).json()) as {
+      statusRevision: number;
+      serverInstanceId: string;
+    };
+    expect(get1.statusRevision).toBeGreaterThan(status1.statusRevision as number);
+    expect(get1.serverInstanceId).toBe(status1.serverInstanceId);
+    expect(new LiveCompanionAgent().getStatus().serverInstanceId).not.toBe(
+      get1.serverInstanceId
+    );
+
+    await fetch(`${baseUrl}/api/live/stop`, { method: "POST" });
+    const start2 = await fetch(`${baseUrl}/api/live/start`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: "openai-realtime", micEnabled: false })
+    });
+    expect(start2.status).toBe(200);
+    const status2 = (
+      (await start2.json()) as { status: Record<string, unknown> }
+    ).status;
+    expect(status2.sessionGeneration).toBe(2);
+    expect(status2.serverInstanceId).toBe(status1.serverInstanceId);
+
+    const staleMic = await fetch(`${baseUrl}/api/live/mic`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: true, sessionGeneration: 1 })
+    });
+    expect(staleMic.status).toBe(409);
+    expect(agent.getStatus().micEnabled).toBe(false);
+
+    const freshMic = await fetch(`${baseUrl}/api/live/mic`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: true, sessionGeneration: 2 })
+    });
+    expect(freshMic.status).toBe(200);
+    expect(agent.getStatus().micEnabled).toBe(true);
+
+    const staleAudio = await fetch(`${baseUrl}/api/live/audio`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        audio: Buffer.alloc(64, 1).toString("base64"),
+        sampleRateHz: 24000,
+        sessionGeneration: 1
+      })
+    });
+    expect(staleAudio.status).toBe(409);
+    expect(agent.getStatus().audioChunksSent).toBe(0);
+
+    const freshAudio = await fetch(`${baseUrl}/api/live/audio`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        audio: Buffer.alloc(64, 1).toString("base64"),
+        sampleRateHz: 24000,
+        sessionGeneration: 2
+      })
+    });
+    expect(freshAudio.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(agent.getStatus().audioChunksSent).toBe(1);
   });
 
   it("does not misreport openai-realtime as configured when OPENAI_BASE_URL points to local Magpie proxy or customApiKey", () => {

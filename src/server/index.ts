@@ -597,7 +597,11 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
         audio: evt.audioBase64,
         sampleRateHz: evt.sampleRateHz,
         ...(evt.mimeType ? { mimeType: evt.mimeType } : {}),
-        live: true
+        live: true,
+        ...(status.serverInstanceId ? { serverInstanceId: status.serverInstanceId } : {}),
+        ...(status.sessionGeneration !== undefined
+          ? { sessionGeneration: status.sessionGeneration }
+          : {})
       });
       return;
     }
@@ -1368,17 +1372,33 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
             break;
           }
           case "input.audio.start": {
-            if (liveAgent.getStatus().active) {
+            const current = liveAgent.getStatus();
+            const hasSessionGeneration = typeof data.sessionGeneration === "number";
+            if (
+              hasSessionGeneration &&
+              data.sessionGeneration !== current.sessionGeneration
+            ) {
+              break;
+            }
+            if (current.active) {
               const st = liveAgent.setMicEnabled(true);
               session.emitEvent("live.state", { ...st, eventType: "mic_started" });
-            } else {
+            } else if (!hasSessionGeneration) {
               voiceBridge.start(String(data.language ?? "zh"));
             }
             break;
           }
           case "input.audio.append": {
             if (typeof data.audio === "string") {
-              if (liveAgent.getStatus().active) {
+              const current = liveAgent.getStatus();
+              const hasSessionGeneration = typeof data.sessionGeneration === "number";
+              if (
+                hasSessionGeneration &&
+                data.sessionGeneration !== current.sessionGeneration
+              ) {
+                break;
+              }
+              if (current.active) {
                 const sampleRateHz =
                   typeof data.sampleRateHz === "number" &&
                   Number.isFinite(data.sampleRateHz) &&
@@ -1390,17 +1410,25 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
                   { pcm16Base64: data.audio, sampleRateHz },
                   sampleRateHz
                 );
-              } else {
+              } else if (!hasSessionGeneration) {
                 voiceBridge.appendAudio(data.audio);
               }
             }
             break;
           }
           case "input.audio.stop": {
-            if (liveAgent.getStatus().active) {
+            const current = liveAgent.getStatus();
+            const hasSessionGeneration = typeof data.sessionGeneration === "number";
+            if (
+              hasSessionGeneration &&
+              data.sessionGeneration !== current.sessionGeneration
+            ) {
+              break;
+            }
+            if (current.active) {
               const st = liveAgent.setMicEnabled(false);
               session.emitEvent("live.state", { ...st, eventType: "mic_stopped" });
-            } else {
+            } else if (!hasSessionGeneration) {
               voiceBridge.stop();
             }
             break;

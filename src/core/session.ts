@@ -798,7 +798,9 @@ export class DesktopSession extends EventEmitter {
     this.workflowEngine?.cancelActiveRuns(reason);
     if (this.liveAgent?.getStatus().active) {
       void this.liveAgent.stop(scope).catch(() => {});
+      const liveStatus = this.liveAgent.getStatus();
       this.emitEvent("live.stopped", {
+        ...liveStatus,
         active: false,
         scope,
         reason

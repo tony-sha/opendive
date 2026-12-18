@@ -567,11 +567,23 @@ export async function handleLiveRoutesRequest(
     }
 
     const agent = resolveLiveCompanionAgent(deps);
-    if (!agent.getStatus().active) {
+    const current = agent.getStatus();
+    if (
+      typeof body.sessionGeneration === "number" &&
+      body.sessionGeneration !== current.sessionGeneration
+    ) {
+      sendJson(res, 409, {
+        ok: false,
+        error: "Live session has changed",
+        status: current
+      });
+      return true;
+    }
+    if (!current.active) {
       sendJson(res, 409, {
         ok: false,
         error: "Live companion session is not active",
-        status: agent.getStatus()
+        status: current
       });
       return true;
     }
@@ -624,6 +636,17 @@ export async function handleLiveRoutesRequest(
 
     const agent = resolveLiveCompanionAgent(deps);
     const current = agent.getStatus();
+    if (
+      typeof body.sessionGeneration === "number" &&
+      body.sessionGeneration !== current.sessionGeneration
+    ) {
+      sendJson(res, 409, {
+        ok: false,
+        error: "Live session has changed",
+        status: current
+      });
+      return true;
+    }
     if (!current.active || current.state !== "connected") {
       sendJson(res, 409, {
         ok: false,

@@ -103,6 +103,9 @@ export type LiveEvent =
     };
 
 export interface LiveSessionStatus {
+  serverInstanceId?: string;
+  sessionGeneration?: number;
+  statusRevision?: number;
   active: boolean;
   state: LiveConnectionState;
   provider: LiveProviderKind | null;
