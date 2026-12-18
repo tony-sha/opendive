@@ -207,3 +207,9 @@ npx opendive mcp
   - **`? ...` / `问：...`**：零鼠标干扰多轮只读问屏，支持一键**「转为执行」**。
   - **`Esc`** / **连按两次 `Esc`**：单按清除水墨标注，连按两次 `Esc` 或物理移动鼠标立即硬件级急停。
 - **架构文档**：请参阅 [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md) 了解 `/realtime/od` 事件总线与 `settings.sock` NDJSON 协议细节。
+
+---
+
+## 许可证
+
+OpenDive 采用 [MIT 许可证](LICENSE) 授权。第三方组件仍受其各自许可证约束。

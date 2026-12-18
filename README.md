@@ -207,3 +207,9 @@ npx opendive mcp
   - **`? ...` / `问：...`**: Read-only multi-turn Ask Screen with zero cursor interference and one-click **Convert to Action**.
   - **`Esc`** / **`Esc × 2`**: Clear active Inkwash annotations (`Esc`) or trigger immediate hardware-priority emergency stop (`Esc × 2` or physical mouse move).
 - **Architecture Spec**: See [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md) for the `/realtime/od` protocol and `settings.sock` NDJSON architecture.
+
+---
+
+## License
+
+OpenDive is licensed under the [MIT License](LICENSE). Third-party components retain their own licenses.
