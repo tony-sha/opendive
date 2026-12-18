@@ -32,7 +32,7 @@ import {
   QWEN_OMNI_DEFAULT_VIDEO_FPS
 } from "../providers/live/qwen-omni-live.js";
 import {
-  sanitizeLiveSecretText,
+  sanitizeLiveErrorMessage,
   type LiveProviderKind,
   type LiveTransportAdapter,
   type LiveWebSocketFactory
@@ -85,6 +85,9 @@ const VALID_LIVE_PROVIDERS = new Set<LiveProviderKind>([
   "qwen-omni-realtime",
   "openai-realtime"
 ]);
+
+/** Upper bound for waiting on provider readiness before returning `connecting`. */
+const LIVE_START_HTTP_WAIT_MS = 150;
 
 export function normalizeLiveProviderInput(raw: string): LiveProviderKind | null {
   const trimmed = raw.trim();
@@ -403,50 +406,83 @@ export async function handleLiveRoutesRequest(
     }
 
     const agent = resolveLiveCompanionAgent(deps);
-    try {
-      const status = await agent.start({
-        provider: requestedProvider,
-        apiKey: apiKey || undefined,
-        model: typeof body.model === "string" && body.model.trim() ? body.model.trim() : undefined,
-        baseUrl: resolveProviderBaseUrl(requestedProvider, settings, env),
-        language:
-          typeof body.language === "string" && body.language.trim()
-            ? body.language.trim()
-            : settings?.language ?? "zh-CN",
-        systemInstruction:
-          typeof body.systemInstruction === "string"
-            ? body.systemInstruction
-            : undefined,
-        voiceName:
-          typeof body.voiceName === "string" && body.voiceName.trim()
-            ? body.voiceName.trim()
-            : undefined,
-        maxVideoFps:
-          typeof body.maxVideoFps === "number" && body.maxVideoFps > 0
-            ? body.maxVideoFps
-            : undefined,
-        micEnabled: body.micEnabled === true,
-        wsFactory: deps.wsFactory,
-        adapter: deps.adapter
-      });
+    const emitLiveState = (): boolean => {
       const nativeAudioPlayback = deps.hasNativeAudioClient?.() ?? false;
-      deps.session?.emitEvent?.("live.state", { ...status, nativeAudioPlayback });
-      sendJson(res, 200, { ok: true, status: { ...status, nativeAudioPlayback } });
-    } catch (err) {
-      const cleanErr = sanitizeLiveSecretText(
-        err instanceof Error ? err.message : String(err),
-        [apiKey]
-      );
       deps.session?.emitEvent?.("live.state", {
         ...agent.getStatus(),
-        nativeAudioPlayback: deps.hasNativeAudioClient?.() ?? false
+        nativeAudioPlayback
       });
+      return nativeAudioPlayback;
+    };
+    const startPromise = agent.start({
+      provider: requestedProvider,
+      apiKey: apiKey || undefined,
+      model: typeof body.model === "string" && body.model.trim() ? body.model.trim() : undefined,
+      baseUrl: resolveProviderBaseUrl(requestedProvider, settings, env),
+      language:
+        typeof body.language === "string" && body.language.trim()
+          ? body.language.trim()
+          : settings?.language ?? "zh-CN",
+      systemInstruction:
+        typeof body.systemInstruction === "string"
+          ? body.systemInstruction
+          : undefined,
+      voiceName:
+        typeof body.voiceName === "string" && body.voiceName.trim()
+          ? body.voiceName.trim()
+          : undefined,
+      maxVideoFps:
+        typeof body.maxVideoFps === "number" && body.maxVideoFps > 0
+          ? body.maxVideoFps
+          : undefined,
+      micEnabled: body.micEnabled === true,
+      wsFactory: deps.wsFactory,
+      adapter: deps.adapter
+    });
+    const outcomePromise = startPromise.then(
+      (status) => ({ ok: true as const, status }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
+    let waitTimer: ReturnType<typeof setTimeout> | undefined;
+    const outcome = await Promise.race([
+      outcomePromise,
+      new Promise<null>((resolve) => {
+        waitTimer = setTimeout(() => resolve(null), LIVE_START_HTTP_WAIT_MS);
+      })
+    ]);
+    if (waitTimer) clearTimeout(waitTimer);
+
+    if (outcome === null) {
+      const connectingStatus = agent.getStatus();
+      const nativeAudioPlayback = emitLiveState();
+      sendJson(res, 200, {
+        ok: true,
+        status: { ...connectingStatus, nativeAudioPlayback }
+      });
+      void outcomePromise.then(() => {
+        emitLiveState();
+      });
+      return true;
+    }
+
+    if (!outcome.ok) {
+      const cleanErr = sanitizeLiveErrorMessage(
+        outcome.error instanceof Error ? outcome.error.message : String(outcome.error),
+        [apiKey]
+      );
+      const nativeAudioPlayback = emitLiveState();
       sendJson(res, 502, {
         ok: false,
         error: cleanErr,
-        status: agent.getStatus()
+        status: { ...agent.getStatus(), nativeAudioPlayback }
       });
+      return true;
     }
+    const nativeAudioPlayback = emitLiveState();
+    sendJson(res, 200, {
+      ok: true,
+      status: { ...outcome.status, nativeAudioPlayback }
+    });
     return true;
   }
 
@@ -509,7 +545,7 @@ export async function handleLiveRoutesRequest(
       const apiKey = current.provider
         ? resolveProviderApiKey(current.provider, settings, env)
         : "";
-      const cleanErr = sanitizeLiveSecretText(
+      const cleanErr = sanitizeLiveErrorMessage(
         err instanceof Error ? err.message : String(err),
         apiKey ? [apiKey] : []
       );

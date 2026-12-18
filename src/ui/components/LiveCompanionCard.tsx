@@ -71,7 +71,7 @@ export interface LiveProviderInfo {
   detail?: string;
 }
 
-export type LiveSessionPhase = "idle" | "active" | "interrupted";
+export type LiveSessionPhase = "idle" | "connecting" | "active" | "interrupted" | "error";
 export type LiveOrbState = "standby" | "watching" | "listening" | "speaking" | "executing";
 
 export interface LiveTranscriptItem {
@@ -86,6 +86,7 @@ export interface LiveCompanionStatus {
   phase: LiveSessionPhase;
   provider: LiveProviderId;
   ready: boolean;
+  state?: string;
   model?: string;
   micEnabled?: boolean;
   framesSent?: number;
@@ -94,6 +95,13 @@ export interface LiveCompanionStatus {
   pendingDelegations?: number;
   turnCount?: number;
   lastSummary?: string;
+  lastError?: string;
+  lastErrorCode?: string;
+  lastErrorProvider?: LiveProviderId;
+  lastErrorModel?: string;
+  lastErrorAttempt?: number;
+  lastErrorRecoverable?: boolean;
+  lastErrorAt?: number;
 }
 
 export interface LiveCompanionCardProps {
@@ -200,6 +208,27 @@ export function normalizeLiveProviders(raw: unknown, lang: UILanguage): LiveProv
   return parsed.length > 0 ? parsed : getDefaultLiveProviders(lang);
 }
 
+export function sanitizeLiveErrorForDisplay(raw: string, maxLength = 480): string {
+  return raw
+    .replace(/[\u0000-\u001F\u007F-\u009F]+/g, " ")
+    .replace(
+      /\b((?:https?|wss?):\/\/)([^\s"'<>]+)/gi,
+      (_match, scheme: string, rest: string) => {
+        const cut = rest.search(/[?#]/);
+        const base = cut === -1 ? rest : rest.slice(0, cut);
+        const at = base.lastIndexOf("@");
+        return `${scheme}${at >= 0 ? base.slice(at + 1) : base}`;
+      }
+    )
+    .replace(/([?&][A-Za-z0-9_.\-[\]]+=)[^&\s"'<>]+/g, "$1<redacted>")
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1<redacted>")
+    .replace(/((?:x-goog-api-key|x-api-key|api_?key|authorization|access_token|refresh_token|client_secret|secret|password|pwd|credential)\s*[:=]\s*)[^\s,;]+/gi, "$1<redacted>")
+    .replace(/\b(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,})\b/g, "<redacted>")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLength);
+}
+
 export function normalizeLiveStatus(raw: unknown, fallbackProvider = "gemini-live"): LiveCompanionStatus {
   const obj = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const inner =
@@ -207,7 +236,7 @@ export function normalizeLiveStatus(raw: unknown, fallbackProvider = "gemini-liv
       ? (obj.status as Record<string, unknown>)
       : obj;
 
-  const rawState = String(inner.phase ?? inner.state ?? "").toLowerCase();
+  const rawState = String(inner.state ?? inner.phase ?? "").toLowerCase();
   const active =
     typeof inner.active === "boolean"
       ? inner.active
@@ -217,11 +246,23 @@ export function normalizeLiveStatus(raw: unknown, fallbackProvider = "gemini-liv
         rawState === "listening" ||
         rawState === "speaking";
 
+  const lastError =
+    typeof inner.lastError === "string" && inner.lastError.trim()
+      ? sanitizeLiveErrorForDisplay(inner.lastError)
+      : undefined;
+
   const phase: LiveSessionPhase = !active
-    ? "idle"
-    : rawState.includes("interrupt") || rawState.includes("barge")
-      ? "interrupted"
-      : "active";
+    ? lastError || rawState === "error"
+      ? "error"
+      : "idle"
+    : rawState === "connecting"
+      ? "connecting"
+      : rawState === "error" ||
+          (lastError !== undefined && inner.lastErrorRecoverable === false)
+        ? "error"
+        : rawState.includes("interrupt") || rawState.includes("barge")
+          ? "interrupted"
+          : "active";
 
   const provider = String(inner.provider ?? fallbackProvider).trim() || fallbackProvider;
   const lastSummary =
@@ -237,7 +278,11 @@ export function normalizeLiveStatus(raw: unknown, fallbackProvider = "gemini-liv
     active,
     phase,
     provider,
-    ready: typeof inner.ready === "boolean" ? inner.ready : true,
+    state: rawState || undefined,
+    ready:
+      typeof inner.ready === "boolean"
+        ? inner.ready
+        : active && rawState !== "connecting" && rawState !== "error",
     model: typeof inner.model === "string" ? inner.model : undefined,
     micEnabled: typeof inner.micEnabled === "boolean" ? inner.micEnabled : false,
     framesSent: typeof inner.framesSent === "number" ? inner.framesSent : undefined,
@@ -246,7 +291,25 @@ export function normalizeLiveStatus(raw: unknown, fallbackProvider = "gemini-liv
     pendingDelegations:
       typeof inner.pendingDelegations === "number" ? inner.pendingDelegations : undefined,
     turnCount: typeof inner.turnCount === "number" ? inner.turnCount : undefined,
-    lastSummary
+    lastSummary,
+    lastError,
+    lastErrorCode:
+      typeof inner.lastErrorCode === "string" && inner.lastErrorCode.trim()
+        ? sanitizeLiveErrorForDisplay(inner.lastErrorCode, 80)
+        : undefined,
+    lastErrorProvider:
+      typeof inner.lastErrorProvider === "string" && inner.lastErrorProvider.trim()
+        ? inner.lastErrorProvider
+        : undefined,
+    lastErrorModel:
+      typeof inner.lastErrorModel === "string" && inner.lastErrorModel.trim()
+        ? sanitizeLiveErrorForDisplay(inner.lastErrorModel, 120)
+        : undefined,
+    lastErrorAttempt:
+      typeof inner.lastErrorAttempt === "number" ? inner.lastErrorAttempt : undefined,
+    lastErrorRecoverable:
+      typeof inner.lastErrorRecoverable === "boolean" ? inner.lastErrorRecoverable : undefined,
+    lastErrorAt: typeof inner.lastErrorAt === "number" ? inner.lastErrorAt : undefined
   };
 }
 
@@ -302,6 +365,7 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
   const userSelectedProviderRef = useRef(Boolean(initialStatus?.provider || initialProviders));
   const selectedProviderRef = useRef(selectedProvider);
   selectedProviderRef.current = selectedProvider;
+  const liveRequestSeqRef = useRef(0);
   const speakerEnabledRef = useRef(speakerEnabled);
   speakerEnabledRef.current = speakerEnabled;
   const liveActiveRef = useRef(status.active);
@@ -482,7 +546,17 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
   );
 
   const startWebMic = useCallback(async () => {
-    if (!status.active || webMicActive || typeof navigator === "undefined") return;
+    if (
+      !status.active ||
+      webMicActive ||
+      status.phase === "connecting" ||
+      status.phase === "error" ||
+      status.state === "connecting" ||
+      status.state === "error" ||
+      typeof navigator === "undefined"
+    ) {
+      return;
+    }
     primePlaybackAudioContext();
     if (!navigator.mediaDevices?.getUserMedia) {
       showNotice("Browser audio input unavailable");
@@ -583,6 +657,7 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
   }, [transcript]);
 
   const loadLiveState = useCallback(async () => {
+    const requestSeq = liveRequestSeqRef.current;
     try {
       const [provRes, statRes] = await Promise.all([
         fetch("/api/live/providers").catch(() => null),
@@ -593,21 +668,25 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
       const stat404 = !statRes || statRes.status === 404;
 
       if (prov404 && stat404) {
+        if (requestSeq !== liveRequestSeqRef.current) return;
         setLocalPreview(true);
         setProviders(getDefaultLiveProviders(lang));
         return;
       }
 
+      if (requestSeq !== liveRequestSeqRef.current) return;
       setLocalPreview(false);
       let nextProviders = getDefaultLiveProviders(lang);
       if (provRes && provRes.ok) {
         const pj = (await provRes.json().catch(() => null)) as unknown;
+        if (requestSeq !== liveRequestSeqRef.current) return;
         nextProviders = normalizeLiveProviders(pj, lang);
         setProviders(nextProviders);
       }
 
       if (statRes && statRes.ok) {
         const sj = (await statRes.json().catch(() => null)) as Record<string, unknown> | null;
+        if (requestSeq !== liveRequestSeqRef.current) return;
         if (sj && typeof sj.nativeAudioPlayback === "boolean") {
           setNativeAudioActive(sj.nativeAudioPlayback);
         }
@@ -626,6 +705,7 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
         }
       }
     } catch {
+      if (requestSeq !== liveRequestSeqRef.current) return;
       setLocalPreview(true);
       setProviders(getDefaultLiveProviders(lang));
     }
@@ -655,11 +735,7 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
         const txt = typeof d.text === "string" ? d.text : "";
         const isFinal = d.final !== false;
         appendTranscriptMessage("assistant", txt, isFinal);
-        setStatus((prev) => ({
-          ...prev,
-          ...normalizeLiveStatus(d, prev.provider),
-          active: true
-        }));
+        setStatus((prev) => normalizeLiveStatus(d, prev.provider));
         return;
       }
       if (env.type === "live.transcript") {
@@ -691,17 +767,17 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
           name === "inspect_screen_hd" ? t.liveInspectDonePrefix : t.liveDelegatedDonePrefix;
         const clipped = summary.length > 96 ? `${summary.slice(0, 95)}…` : summary;
         appendTranscriptMessage("delegation", clipped ? `${prefix} · ${clipped}` : prefix, true);
-        setStatus((prev) => ({
-          ...prev,
-          ...normalizeLiveStatus(d, prev.provider),
-          active: true
-        }));
+        setStatus((prev) => normalizeLiveStatus(d, prev.provider));
         return;
       }
       if (env.type === "live.stopped") {
         stopWebMic(false);
         flushWebAudioPlayback();
-        setStatus((prev) => ({ ...prev, active: false, phase: "idle", micEnabled: false }));
+        setStatus((prev) => ({
+          ...normalizeLiveStatus(d, prev.provider),
+          active: false,
+          micEnabled: false
+        }));
         return;
       }
       if (env.type === "live.state") {
@@ -731,7 +807,17 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
 
   const sendTextMessage = async (rawText: string) => {
     const text = rawText.trim();
-    if (!text || !status.active) return;
+    if (
+      !text ||
+      !status.active ||
+      status.phase === "connecting" ||
+      status.phase === "error" ||
+      status.state === "connecting" ||
+      status.state === "error"
+    ) {
+      return;
+    }
+    const requestSeq = liveRequestSeqRef.current;
     primePlaybackAudioContext();
     setBusy("text");
     appendTranscriptMessage("user", text, true);
@@ -741,6 +827,7 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text })
       });
+      if (requestSeq !== liveRequestSeqRef.current) return;
       if (res.status === 404) {
         setLocalPreview(true);
         setLiveTextInput("");
@@ -749,6 +836,7 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
       }
       if (res.ok) {
         const json = (await res.json().catch(() => null)) as unknown;
+        if (requestSeq !== liveRequestSeqRef.current) return;
         const next = normalizeLiveStatus(json, status.provider);
         setStatus(next);
         setLiveTextInput("");
@@ -757,13 +845,17 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
         showNotice(errJson?.error ?? `HTTP ${res.status}`);
       }
     } catch {
+      if (requestSeq !== liveRequestSeqRef.current) return;
       showNotice(t.actionFailed);
     } finally {
-      setBusy(null);
+      if (requestSeq === liveRequestSeqRef.current) {
+        setBusy(null);
+      }
     }
   };
 
   const handleStart = async () => {
+    const requestSeq = ++liveRequestSeqRef.current;
     primePlaybackAudioContext();
     setBusy("start");
     try {
@@ -772,6 +864,7 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ provider: selectedProvider, language: lang, manualStart: true })
       });
+      if (requestSeq !== liveRequestSeqRef.current) return;
       if (res.status === 404) {
         setLocalPreview(true);
         setStatus({
@@ -786,29 +879,80 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
       }
       if (res.ok) {
         const json = (await res.json().catch(() => null)) as unknown;
+        if (requestSeq !== liveRequestSeqRef.current) return;
         const next = normalizeLiveStatus(json, selectedProvider);
-        setStatus({
-          ...next,
-          active: true,
-          phase: next.phase === "idle" ? "active" : next.phase,
-          provider: selectedProvider
-        });
+        setStatus(next);
         setLocalPreview(false);
-        setTranscript([]);
+        if (next.active) {
+          setTranscript([]);
+        }
       } else {
-        const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
+        const errJson = (await res.json().catch(() => null)) as {
+          error?: string;
+          status?: unknown;
+        } | null;
+        if (requestSeq !== liveRequestSeqRef.current) return;
+        const errorMessage =
+          typeof errJson?.error === "string" && errJson.error.trim()
+            ? sanitizeLiveErrorForDisplay(errJson.error)
+            : `HTTP ${res.status}`;
+        if (errJson?.status) {
+          const base = normalizeLiveStatus(errJson.status, selectedProvider);
+          setStatus({
+            ...base,
+            active: false,
+            phase: base.lastError ? "error" : "idle",
+            micEnabled: false,
+            lastError: base.lastError ?? errorMessage,
+            lastErrorProvider: base.lastErrorProvider ?? selectedProvider,
+            lastErrorRecoverable: base.lastErrorRecoverable ?? false
+          });
+        } else {
+          setStatus((prev) => ({
+            ...prev,
+            active: false,
+            phase: "error",
+            ready: false,
+            micEnabled: false,
+            lastError: errorMessage,
+            lastErrorProvider: prev.provider,
+            lastErrorModel: prev.model,
+            lastErrorRecoverable: false,
+            lastErrorAt: Date.now()
+          }));
+        }
         showNotice(errJson?.error ?? `HTTP ${res.status}`);
       }
     } catch {
-      setLocalPreview(true);
-      setStatus({ active: true, phase: "active", provider: selectedProvider, ready: true, micEnabled: false });
-      showNotice(t.livePreviewStartedNotice);
+      if (requestSeq !== liveRequestSeqRef.current) return;
+      if (localPreview) {
+        setStatus({ active: true, phase: "active", provider: selectedProvider, ready: true, micEnabled: false });
+        showNotice(t.livePreviewStartedNotice);
+      } else {
+        const message = sanitizeLiveErrorForDisplay(t.actionFailed);
+        setStatus((prev) => ({
+          ...prev,
+          active: false,
+          phase: "error",
+          ready: false,
+          micEnabled: false,
+          lastError: message,
+          lastErrorProvider: prev.provider,
+          lastErrorModel: prev.model,
+          lastErrorRecoverable: false,
+          lastErrorAt: Date.now()
+        }));
+        showNotice(message);
+      }
     } finally {
-      setBusy(null);
+      if (requestSeq === liveRequestSeqRef.current) {
+        setBusy(null);
+      }
     }
   };
 
   const handleBargeIn = async () => {
+    const requestSeq = liveRequestSeqRef.current;
     flushWebAudioPlayback();
     setBusy("barge-in");
     try {
@@ -817,6 +961,7 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ provider: status.provider })
       });
+      if (requestSeq !== liveRequestSeqRef.current) return;
       if (res.status === 404) {
         setLocalPreview(true);
         setStatus((prev) => ({ ...prev, active: true, phase: "active" }));
@@ -825,41 +970,63 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
       }
       if (res.ok) {
         const json = (await res.json().catch(() => null)) as unknown;
+        if (requestSeq !== liveRequestSeqRef.current) return;
         const next = normalizeLiveStatus(json, status.provider);
-        setStatus({ ...next, active: true, phase: "active" });
+        setStatus(next);
         showNotice(t.livePreviewBargeInNotice);
       } else {
         const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
         showNotice(errJson?.error ?? `HTTP ${res.status}`);
       }
     } catch {
-      setStatus((prev) => ({ ...prev, active: true, phase: "active" }));
+      if (requestSeq !== liveRequestSeqRef.current) return;
       showNotice(t.livePreviewBargeInNotice);
     } finally {
-      setBusy(null);
+      if (requestSeq === liveRequestSeqRef.current) {
+        setBusy(null);
+      }
     }
   };
 
   const handleStop = async () => {
+    const requestSeq = ++liveRequestSeqRef.current;
     stopWebMic(false);
     flushWebAudioPlayback();
     setBusy("stop");
+    const clearStatusError = (prev: LiveCompanionStatus): LiveCompanionStatus => ({
+      ...prev,
+      active: false,
+      phase: "idle",
+      ready: false,
+      micEnabled: false,
+      lastError: undefined,
+      lastErrorCode: undefined,
+      lastErrorProvider: undefined,
+      lastErrorModel: undefined,
+      lastErrorAttempt: undefined,
+      lastErrorRecoverable: undefined,
+      lastErrorAt: undefined
+    });
     try {
       const res = await fetch("/api/live/stop", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ provider: status.provider })
       });
+      if (requestSeq !== liveRequestSeqRef.current) return;
       if (res.status === 404) {
         setLocalPreview(true);
       }
-      setStatus((prev) => ({ ...prev, active: false, phase: "idle", micEnabled: false }));
+      setStatus(clearStatusError);
       showNotice(t.liveStoppedNotice);
     } catch {
-      setStatus((prev) => ({ ...prev, active: false, phase: "idle", micEnabled: false }));
+      if (requestSeq !== liveRequestSeqRef.current) return;
+      setStatus(clearStatusError);
       showNotice(t.liveStoppedNotice);
     } finally {
-      setBusy(null);
+      if (requestSeq === liveRequestSeqRef.current) {
+        setBusy(null);
+      }
     }
   };
 
@@ -892,7 +1059,9 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
 
   const isListening = Boolean(webMicActive || status.micEnabled);
   const isExecuting = (status.pendingDelegations ?? 0) > 0;
-  const orbState: LiveOrbState = !status.active
+  const isConnecting =
+    status.active && (status.phase === "connecting" || status.state === "connecting");
+  const orbState: LiveOrbState = !status.active || isConnecting
     ? "standby"
     : isExecuting
       ? "executing"
@@ -902,7 +1071,9 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
           ? "listening"
           : "watching";
 
-  const stageLabel = isExecuting
+  const stageLabel = isConnecting
+    ? t.liveConnectingState
+    : isExecuting
     ? `⚡ ${t.liveStageExecuting}`
     : isSpeakingAudio
       ? `🔊 ${t.liveStageSpeaking}`
@@ -1061,6 +1232,60 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
         </div>
       )}
 
+      {status.lastError && (
+        <div
+          className="live-error-box"
+          role="alert"
+          style={{
+            marginTop: 10,
+            padding: "8px 10px",
+            borderRadius: 10,
+            background: "var(--od-danger-bg, var(--od-warn-bg))",
+            border: "1px solid var(--od-danger-border, var(--od-warn-border))",
+            display: "flex",
+            flexDirection: "column",
+            gap: 6
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span className="live-error-title" style={{ fontWeight: 600 }}>
+              {status.lastErrorRecoverable
+                ? t.liveConnectionWarningTitle
+                : t.liveConnectionFailedTitle}
+            </span>
+            {status.lastErrorCode && (
+              <span className="live-error-code">{status.lastErrorCode}</span>
+            )}
+          </div>
+          {(status.lastErrorProvider || status.lastErrorModel || status.lastErrorAttempt) && (
+            <div className="live-error-meta" style={{ fontSize: 12, opacity: 0.82 }}>
+              {[
+                status.lastErrorProvider,
+                status.lastErrorModel,
+                status.lastErrorAttempt
+                  ? `${t.liveAttemptLabel} ${status.lastErrorAttempt}`
+                  : undefined
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </div>
+          )}
+          <div className="live-error-message">{status.lastError}</div>
+          {!status.active && (
+            <div>
+              <button
+                type="button"
+                className="console-btn live-retry-btn"
+                onClick={() => void handleStart()}
+                disabled={busy !== null}
+              >
+                {busy === "start" ? t.liveStartingBtn : t.liveRetryBtn}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {!status.active && notice && (
         <div className="live-status-hint" style={{ marginTop: 8 }}>
           {notice}
@@ -1102,7 +1327,7 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
                       key={starter}
                       type="button"
                       className="live-starter-chip"
-                      disabled={busy !== null}
+                      disabled={busy !== null || isConnecting || status.phase === "error"}
                       onClick={() => void sendTextMessage(starter)}
                     >
                       {starter}
@@ -1139,6 +1364,7 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
             <button
               type="button"
               className={`live-tactile-icon-btn ${webMicActive ? "mic-on" : ""}`}
+              disabled={isConnecting || status.phase === "error"}
               onClick={() => {
                 if (webMicActive) stopWebMic(true);
                 else void startWebMic();
@@ -1194,14 +1420,14 @@ export const LiveCompanionCard: React.FC<LiveCompanionCardProps> = ({
               value={liveTextInput}
               onChange={(e) => setLiveTextInput(e.target.value)}
               placeholder={t.liveTextPlaceholder}
-              disabled={busy !== null}
+              disabled={busy !== null || isConnecting || status.phase === "error"}
             />
 
             <button
               type="submit"
               className="console-btn primary"
               style={{ borderRadius: 999, padding: "5px 12px" }}
-              disabled={busy !== null || !liveTextInput.trim()}
+              disabled={busy !== null || isConnecting || status.phase === "error" || !liveTextInput.trim()}
             >
               <Send size={12} />
               <span>{t.liveSendTextBtn}</span>

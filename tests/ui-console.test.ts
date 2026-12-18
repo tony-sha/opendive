@@ -1176,6 +1176,97 @@ describe("Web Control Console UI Upgrade (Wave 1 · Track 5)", () => {
     }
   });
 
+  it("normalizes Live connecting/error states and persistently renders sanitized provider errors with retry", () => {
+    const connecting = normalizeLiveStatus({
+      active: true,
+      state: "connecting",
+      provider: "qwen-omni-realtime",
+      model: "qwen3.8-omni-flash-realtime"
+    });
+    expect(connecting).toMatchObject({
+      active: true,
+      phase: "connecting",
+      state: "connecting",
+      ready: false
+    });
+
+    const failed = normalizeLiveStatus({
+      active: false,
+      state: "error",
+      provider: "qwen-omni-realtime",
+      model: "qwen-omni-turbo-realtime",
+      lastError: "Model not exist.\u0000\nBearer sk-should-not-leak-123456",
+      lastErrorCode: "InvalidParameter",
+      lastErrorProvider: "qwen-omni-realtime",
+      lastErrorModel: "qwen-omni-turbo-realtime",
+      lastErrorAttempt: 1,
+      lastErrorRecoverable: false
+    });
+    expect(failed.phase).toBe("error");
+    expect(failed.lastError).toBe("Model not exist. Bearer <redacted>");
+    expect(failed.lastErrorCode).toBe("InvalidParameter");
+    expect(failed.lastErrorAttempt).toBe(1);
+    expect(failed.lastErrorProvider).toBe("qwen-omni-realtime");
+    expect(failed.lastErrorModel).toBe("qwen-omni-turbo-realtime");
+
+    const activeTerminalError = normalizeLiveStatus({
+      active: true,
+      state: "error",
+      provider: "qwen-omni-realtime",
+      lastError: "Input data may contain inappropriate content.",
+      lastErrorCode: "DataInspectionFailed",
+      lastErrorRecoverable: false
+    });
+    expect(activeTerminalError.phase).toBe("error");
+    expect(activeTerminalError.ready).toBe(false);
+
+    const errorHtml = renderToStaticMarkup(
+      React.createElement(LiveCompanionCard, {
+        lang: "en-US",
+        initialProviders: getDefaultLiveProviders("en-US"),
+        initialStatus: failed
+      })
+    );
+    expect(errorHtml).toContain("Live connection failed");
+    expect(errorHtml).toContain("Model not exist.");
+    expect(errorHtml).toContain("InvalidParameter");
+    expect(errorHtml).toContain("qwen-omni-turbo-realtime");
+    expect(errorHtml).toContain("Attempt 1");
+    expect(errorHtml).toContain(UI_TEXT["en-US"].liveRetryBtn);
+    expect(errorHtml).not.toContain("sk-should-not-leak");
+
+    const connectingHtml = renderToStaticMarkup(
+      React.createElement(LiveCompanionCard, {
+        lang: "zh-CN",
+        initialProviders: getDefaultLiveProviders("zh-CN"),
+        initialStatus: connecting
+      })
+    );
+    expect(connectingHtml).toContain(UI_TEXT["zh-CN"].liveConnectingState);
+  });
+
+  it("keeps Web and native Live clients on server status with generation guards", () => {
+    const cardSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/ui/components/LiveCompanionCard.tsx"),
+      "utf8"
+    );
+    expect(cardSrc).toContain("liveRequestSeqRef");
+    expect(cardSrc).toContain("status.lastError");
+    expect(cardSrc).toContain("lastErrorProvider");
+    expect(cardSrc).not.toContain("active: true,\n          phase: next.phase === \"idle\" ? \"active\" : next.phase");
+
+    const swiftSrc = fs.readFileSync(
+      path.join(process.cwd(), "native/macos/OpenDiveMacApp.swift"),
+      "utf8"
+    );
+    expect(swiftSrc).toContain('appendingPathComponent("api/live/status")');
+    expect(swiftSrc).toContain("liveRequestGeneration");
+    expect(swiftSrc).toContain("liveLastError");
+    expect(swiftSrc).toContain("applyLiveStatusPayload");
+    expect(swiftSrc).toContain("lastErrorAttempt");
+    expect(swiftSrc).toContain("Retry Live Companion");
+  });
+
   it("renders MemoryAndWorkflowsPanel with local-only notice, 4 categories, two-step clear confirmation, and workflow step chain (v1.0 Track 6)", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {

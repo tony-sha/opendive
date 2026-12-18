@@ -7069,6 +7069,11 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     private var isRecorderBusy: Bool = false
     private var recordedMacroStepCount: Int = 0
     private var liveActiveModelLabel: String = ""
+    private var liveConnectionState: String = "idle"
+    private var liveLastError: String = ""
+    private var liveLastErrorCode: String = ""
+    private var liveLastErrorMeta: String = ""
+    private var liveRequestGeneration: Int = 0
     private var macroEventMonitor: Any?
     private var macroTextBuffer: String = ""
     private var macroTextFlushWork: DispatchWorkItem?
@@ -7214,6 +7219,9 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
 
     func applicationDidBecomeActive(_ notification: Notification) {
         refreshPermissions(postToServer: true)
+        if case .running = supervisor.state {
+            fetchLiveStatus()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -7449,9 +7457,20 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         if case .stopped = supervisor.state {
             stateText = isEnglish ? "○ Service Stopped" : "○ 服务已停止"
         } else if isLiveCompanionActive {
+            if liveConnectionState == "connecting" {
+                stateText = isEnglish
+                    ? "● Live Connecting · \(liveModelText)"
+                    : "● 实时陪伴连接中 · \(liveModelText)"
+            } else {
+                stateText = isEnglish
+                    ? "● Live Active · \(liveModelText)"
+                    : "● 实时陪伴中 · \(liveModelText)"
+            }
+        } else if !liveLastError.isEmpty {
+            let compact = compactLiveStatusText(liveLastError, limit: 42)
             stateText = isEnglish
-                ? "● Live Active · \(liveModelText)"
-                : "● 实时陪伴中 · \(liveModelText)"
+                ? "● Live Error · \(compact)"
+                : "● 实时陪伴异常 · \(compact)"
         } else if isRecordingMacro {
             stateText = isEnglish
                 ? "● Recording Macro · \(recordedMacroStepCount) steps"
@@ -7481,10 +7500,16 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
             keyEquivalent: ""
         ))
 
+        let liveItemTitle: String
+        if isLiveCompanionActive {
+            liveItemTitle = isEnglish ? "Stop Live Companion" : "停止实时陪伴"
+        } else if !liveLastError.isEmpty {
+            liveItemTitle = isEnglish ? "Retry Live Companion" : "重试实时陪伴"
+        } else {
+            liveItemTitle = isEnglish ? "Start Live Companion" : "开启实时陪伴"
+        }
         let liveItem = NSMenuItem(
-            title: isLiveCompanionActive
-                ? (isEnglish ? "Stop Live Companion" : "停止实时陪伴")
-                : (isEnglish ? "Start Live Companion" : "开启实时陪伴"),
+            title: liveItemTitle,
             action: #selector(toggleLiveCompanionAction),
             keyEquivalent: ""
         )
@@ -8500,6 +8525,7 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
 
     private func shouldShowStatusRow() -> Bool {
         if isWorking || isListening || !isConnected { return true }
+        if !liveLastError.isEmpty { return true }
         if let txt = feedbackText, !txt.isEmpty { return true }
         if let clip = clipboardHintText, !clip.isEmpty { return true }
         return false
@@ -9001,7 +9027,13 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                 self.statusLabel.isHidden = false
                 self.statusLabel.frame = NSRect(x: 20, y: nextBottomY + 6, width: self.pillWidth - 40, height: 18)
                 let primary = (self.feedbackText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                self.statusLabel.stringValue = !primary.isEmpty ? primary : (self.clipboardHintText ?? "")
+                if !primary.isEmpty && (self.isLiveCompanionActive || self.liveLastError.isEmpty) {
+                    self.statusLabel.stringValue = primary
+                } else if !self.liveLastError.isEmpty {
+                    self.statusLabel.stringValue = self.formattedLiveErrorLine()
+                } else {
+                    self.statusLabel.stringValue = self.clipboardHintText ?? ""
+                }
             } else {
                 self.statusLabel.isHidden = true
             }
@@ -9680,6 +9712,7 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                 }
                 self.setTransientFeedback(nil)
                 self.syncOnboardingContext()
+                self.fetchLiveStatus()
                 self.fetchProviders(forceRefresh: false)
                 self.fetchPromptHistory()
                 self.scheduleSuggestFetch(delay: 0.05)
@@ -9832,44 +9865,17 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         }
 
         if type == "live.stopped" || type == "live.state" {
-            let activeFlag = (type == "live.stopped") ? false : (payload["active"] as? Bool)
             let eventType = (payload["eventType"] as? String) ?? ""
             let isBargeIn = (eventType == "barge_in") || (payload["bargeIn"] as? Bool == true)
-            if isBargeIn || type == "live.stopped" {
-                self.voice.stopPlayback(reason: type == "live.stopped" ? "live.stopped" : "barge_in")
+            let isStoppedEvent = type == "live.stopped"
+            if isBargeIn || isStoppedEvent {
+                self.voice.stopPlayback(reason: isStoppedEvent ? "live.stopped" : "barge_in")
             }
-            let modelStr = ((payload["model"] as? String) ?? (payload["provider"] as? String) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
             DispatchQueue.main.async {
-                if !modelStr.isEmpty {
-                    self.liveActiveModelLabel = self.cleanDisplayModelName(modelStr)
-                }
-                if isBargeIn || type == "live.stopped" {
+                if isBargeIn || isStoppedEvent {
                     self.liveIslandSpeaking = false
                 }
-                if activeFlag == false {
-                    self.liveActiveModelLabel = ""
-                    self.liveIslandPreviewText = ""
-                    self.liveIslandSpeaking = false
-                    if self.isLiveCompanionActive {
-                        self.stopLiveCompanion(sendStopRequest: false)
-                    } else {
-                        self.refreshLiveCompanionIsland()
-                        self.rebuildMenus()
-                    }
-                } else if activeFlag == true {
-                    if !self.isLiveCompanionActive {
-                        self.isLiveCompanionActive = true
-                        self.isLiveTransitioning = false
-                        self.startLivePulseTimer()
-                        self.refreshStatusBarIcon()
-                        self.refreshOrbState()
-                        self.layoutComposer(animated: true)
-                    }
-                    self.refreshLiveBannerAppearance()
-                    self.refreshLiveCompanionIsland()
-                    self.rebuildMenus()
-                }
+                self.applyLiveStatusPayload(payload, forceInactive: isStoppedEvent)
             }
             return
         }
@@ -11956,6 +11962,129 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         }
     }
 
+    private func compactLiveStatusText(_ raw: String, limit: Int = 240) -> String {
+        let cleaned = raw
+            .components(separatedBy: .controlCharacters)
+            .joined(separator: " ")
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard cleaned.count > limit else { return cleaned }
+        return String(cleaned.prefix(max(0, limit - 1))) + "…"
+    }
+
+    private func formattedLiveErrorLine() -> String {
+        guard !liveLastError.isEmpty else { return "" }
+        var parts: [String] = []
+        if !liveLastErrorCode.isEmpty { parts.append(liveLastErrorCode) }
+        if !liveLastErrorMeta.isEmpty { parts.append(liveLastErrorMeta) }
+        let prefix = isEnglish ? "Live error" : "实时陪伴异常"
+        let suffix = parts.isEmpty ? "" : " · " + parts.joined(separator: " · ")
+        return "\(prefix)\(suffix): \(compactLiveStatusText(liveLastError, limit: 180))"
+    }
+
+    private func applyLiveStatusPayload(_ payload: [String: Any], forceInactive: Bool = false) {
+        let rawState = ((payload["state"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let rawActive = forceInactive ? false : (payload["active"] as? Bool ?? false)
+        let uiActive = rawActive && rawState != "error"
+        liveConnectionState = rawState.isEmpty ? (uiActive ? "connected" : "idle") : rawState
+
+        if let modelStr = payload["model"] as? String,
+           !modelStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            liveActiveModelLabel = cleanDisplayModelName(modelStr)
+        }
+
+        let err = ((payload["lastError"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if err.isEmpty {
+            liveLastError = ""
+            liveLastErrorCode = ""
+            liveLastErrorMeta = ""
+        } else {
+            liveLastError = compactLiveStatusText(err, limit: 480)
+            liveLastErrorCode = ((payload["lastErrorCode"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            var meta: [String] = []
+            if let p = payload["lastErrorProvider"] as? String,
+               !p.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                meta.append(p.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            if let m = payload["lastErrorModel"] as? String,
+               !m.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                meta.append(cleanDisplayModelName(m))
+            }
+            if let a = payload["lastErrorAttempt"] as? NSNumber {
+                meta.append(isEnglish ? "Attempt \(a.intValue)" : "尝试 \(a.intValue)")
+            }
+            liveLastErrorMeta = meta.joined(separator: " · ")
+        }
+
+        if uiActive {
+            if !isLiveCompanionActive {
+                isLiveCompanionActive = true
+                startLivePulseTimer()
+            }
+            isLiveTransitioning = false
+            liveIslandPreviewText = ""
+            liveIslandSpeaking = false
+            refreshStatusBarIcon()
+            refreshOrbState()
+            refreshLiveBannerAppearance()
+            layoutComposer(animated: true)
+            refreshLiveCompanionIsland()
+            rebuildMenus()
+        } else {
+            if isLiveCompanionActive {
+                isLiveCompanionActive = false
+                stopLivePulseTimer()
+                voice.stopPlayback(reason: "live.ended")
+                if isListening || voice.isActivelyCapturing {
+                    _ = voice.stop()
+                    isListening = false
+                    userActivatedVoiceInSession = false
+                    refreshVoiceButton()
+                }
+            }
+            isLiveTransitioning = false
+            liveIslandPreviewText = ""
+            liveIslandSpeaking = false
+            refreshStatusBarIcon()
+            refreshOrbState()
+            refreshLiveStepPill()
+            refreshLiveBannerAppearance()
+            layoutComposer(animated: true)
+            refreshLiveCompanionIsland()
+            rebuildMenus()
+        }
+    }
+
+    private func fetchLiveStatus() {
+        guard case .running = supervisor.state else { return }
+        let generation = liveRequestGeneration
+        let endpoint = supervisor.baseURL.appendingPathComponent("api/live/status")
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 3.0
+        loopbackURLSession.dataTask(with: req) { [weak self] data, resp, _ in
+            guard let self = self,
+                  (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let data = data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            DispatchQueue.main.async {
+                guard self.liveRequestGeneration == generation else { return }
+                self.applyLiveStatusPayload(json)
+            }
+        }.resume()
+    }
+
+    private func scheduleLiveStatusRefresh(after seconds: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            self?.fetchLiveStatus()
+        }
+    }
+
     private func startLiveCompanion() {
         guard !isLiveTransitioning else { return }
         guard case .running = supervisor.state else {
@@ -11968,7 +12097,22 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
             return
         }
 
+        liveRequestGeneration += 1
+        let requestGeneration = liveRequestGeneration
+        liveLastError = ""
+        liveLastErrorCode = ""
+        liveLastErrorMeta = ""
+        liveConnectionState = "connecting"
         isLiveTransitioning = true
+        isLiveCompanionActive = true
+        liveIslandPreviewText = ""
+        liveIslandSpeaking = false
+        startLivePulseTimer()
+        refreshStatusBarIcon()
+        refreshOrbState()
+        refreshLiveBannerAppearance()
+        layoutComposer(animated: true)
+        refreshLiveCompanionIsland()
         rebuildMenus()
 
         let endpoint = supervisor.baseURL.appendingPathComponent("api/live/start")
@@ -11991,15 +12135,22 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         loopbackURLSession.dataTask(with: req) { [weak self] data, resp, err in
             guard let self = self else { return }
             DispatchQueue.main.async {
+                guard self.liveRequestGeneration == requestGeneration else { return }
                 self.isLiveTransitioning = false
 
                 if let err = err {
                     self.isLiveCompanionActive = false
+                    self.liveConnectionState = "error"
+                    self.liveLastError = self.compactLiveStatusText(err.localizedDescription)
+                    self.liveLastErrorCode = ""
+                    self.liveLastErrorMeta = ""
                     self.stopLivePulseTimer()
                     self.refreshStatusBarIcon()
                     self.refreshOrbState()
                     self.refreshLiveStepPill()
+                    self.refreshLiveBannerAppearance()
                     self.layoutComposer(animated: true)
+                    self.refreshLiveCompanionIsland()
                     self.rebuildMenus()
                     self.showLiveConfigAlert(
                         title: self.isEnglish ? "Unable to Start Live Companion" : "无法开启 Live 实时陪伴",
@@ -12007,6 +12158,7 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                             ? "Failed to reach local Live service (\(err.localizedDescription)). Please check your local server and Web Settings."
                             : "连接本地 Live 服务失败（\(err.localizedDescription)），请检查本地服务状态并前往 Web 设置确认配置。"
                     )
+                    self.fetchLiveStatus()
                     return
                 }
 
@@ -12017,24 +12169,41 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                     .trimmingCharacters(in: .whitespacesAndNewlines)
 
                 if (200..<300).contains(code) && okFlag != false {
-                    self.isLiveCompanionActive = true
-                    self.liveIslandPreviewText = ""
-                    self.liveIslandSpeaking = false
-                    self.startLivePulseTimer()
-                    self.refreshStatusBarIcon()
-                    self.refreshOrbState()
-                    self.refreshLiveBannerAppearance()
-                    self.layoutComposer(animated: true)
-                    self.refreshLiveCompanionIsland()
-                    self.rebuildMenus()
+                    if let statusPayload = json?["status"] as? [String: Any] {
+                        self.applyLiveStatusPayload(statusPayload)
+                    } else {
+                        self.liveConnectionState = "connecting"
+                        self.isLiveCompanionActive = true
+                        self.startLivePulseTimer()
+                        self.refreshStatusBarIcon()
+                        self.refreshOrbState()
+                        self.refreshLiveBannerAppearance()
+                        self.layoutComposer(animated: true)
+                        self.refreshLiveCompanionIsland()
+                        self.rebuildMenus()
+                        self.fetchLiveStatus()
+                    }
+                    self.scheduleLiveStatusRefresh(after: 0.5)
                 } else {
-                    self.isLiveCompanionActive = false
-                    self.stopLivePulseTimer()
-                    self.refreshStatusBarIcon()
-                    self.refreshOrbState()
-                    self.refreshLiveStepPill()
-                    self.layoutComposer(animated: true)
-                    self.rebuildMenus()
+                    if let statusPayload = json?["status"] as? [String: Any] {
+                        self.applyLiveStatusPayload(statusPayload, forceInactive: true)
+                    } else {
+                        self.isLiveCompanionActive = false
+                        self.stopLivePulseTimer()
+                        self.liveConnectionState = "error"
+                        self.liveLastError = self.compactLiveStatusText(
+                            errMsg.isEmpty ? "HTTP \(code)" : errMsg
+                        )
+                        self.liveLastErrorCode = ""
+                        self.liveLastErrorMeta = ""
+                        self.refreshStatusBarIcon()
+                        self.refreshOrbState()
+                        self.refreshLiveStepPill()
+                        self.refreshLiveBannerAppearance()
+                        self.layoutComposer(animated: true)
+                        self.refreshLiveCompanionIsland()
+                        self.rebuildMenus()
+                    }
 
                     let title = self.isEnglish
                         ? "Live Companion Needs Configuration"
@@ -12046,7 +12215,8 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                         : (self.isEnglish
                             ? "Live Companion could not start (HTTP \(code)). Please configure a supported Live Companion model and key in Web Settings."
                             : "Live 实时陪伴未能启动（HTTP \(code)），请前往 Web 设置配置实时陪伴模型与访问密钥。")
-                    let detail = errMsg.isEmpty ? defaultDetail : "\(defaultDetail)\n\n\(errMsg)"
+                    let effectiveError = errMsg.isEmpty ? self.liveLastError : errMsg
+                    let detail = effectiveError.isEmpty ? defaultDetail : "\(defaultDetail)\n\n\(effectiveError)"
                     self.showLiveConfigAlert(title: title, message: detail)
                 }
             }
@@ -12090,7 +12260,14 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         }.resume()
     }
 
-    private func stopLiveCompanion(sendStopRequest: Bool) {
+    private func stopLiveCompanion(sendStopRequest: Bool, clearError: Bool = true) {
+        liveRequestGeneration += 1
+        if clearError {
+            liveConnectionState = "idle"
+            liveLastError = ""
+            liveLastErrorCode = ""
+            liveLastErrorMeta = ""
+        }
         let wasActive = isLiveCompanionActive
         isLiveCompanionActive = false
         isLiveTransitioning = false
@@ -12274,22 +12451,28 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         let modelPrefix = liveActiveModelLabel.isEmpty
             ? (isEnglish ? "Live" : "实时陪伴")
             : liveActiveModelLabel
-        if !liveIslandPreviewText.isEmpty {
+        if !liveLastError.isEmpty {
+            liveStatusLabel?.stringValue = "\(modelPrefix) · \(compactLiveStatusText(liveLastError, limit: 52))"
+        } else if !liveIslandPreviewText.isEmpty {
             let clipped = liveIslandPreviewText.count > 38
                 ? String(liveIslandPreviewText.prefix(37)) + "…"
                 : liveIslandPreviewText
             liveStatusLabel?.stringValue = "\(modelPrefix) · \(clipped)"
         } else {
             let stateHint: String
-            switch mood {
-            case .executing:
-                stateHint = isEnglish ? "Executing" : "执行中"
-            case .speaking:
-                stateHint = isEnglish ? "Speaking" : "回复中"
-            case .listening:
-                stateHint = isEnglish ? "Listening" : "聆听中"
-            case .watching:
-                stateHint = isEnglish ? "Watching" : "看屏中"
+            if liveConnectionState == "connecting" {
+                stateHint = isEnglish ? "Connecting…" : "连接中…"
+            } else {
+                switch mood {
+                case .executing:
+                    stateHint = isEnglish ? "Executing" : "执行中"
+                case .speaking:
+                    stateHint = isEnglish ? "Speaking" : "回复中"
+                case .listening:
+                    stateHint = isEnglish ? "Listening" : "聆听中"
+                case .watching:
+                    stateHint = isEnglish ? "Watching" : "看屏中"
+                }
             }
             liveStatusLabel?.stringValue = "\(modelPrefix) · \(stateHint)"
         }
@@ -12346,17 +12529,23 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
             }
             let modelLabel = liveActiveModelLabel.isEmpty ? "Live" : liveActiveModelLabel
             let stateHint: String
-            switch mood {
-            case .executing:
-                stateHint = isEnglish ? "Executing task" : "执行任务中"
-            case .speaking:
-                stateHint = isEnglish ? "Speaking" : "回复中"
-            case .listening:
-                stateHint = isEnglish ? "Listening" : "聆听中"
-            case .watching:
-                stateHint = isEnglish ? "Watching screen" : "看屏中"
+            if liveConnectionState == "connecting" {
+                stateHint = isEnglish ? "Connecting…" : "连接中…"
+            } else if !liveLastError.isEmpty {
+                stateHint = compactLiveStatusText(liveLastError, limit: 48)
+            } else {
+                switch mood {
+                case .executing:
+                    stateHint = isEnglish ? "Executing task" : "执行任务中"
+                case .speaking:
+                    stateHint = isEnglish ? "Speaking" : "回复中"
+                case .listening:
+                    stateHint = isEnglish ? "Listening" : "聆听中"
+                case .watching:
+                    stateHint = isEnglish ? "Watching screen" : "看屏中"
+                }
             }
-            let displayText = liveIslandPreviewText.isEmpty
+            let displayText = liveConnectionState == "connecting" || !liveLastError.isEmpty || liveIslandPreviewText.isEmpty
                 ? "\(modelLabel) · \(stateHint)"
                 : "\(modelLabel) · \(liveIslandPreviewText)"
             liveCompanionIslandPanel.update(
