@@ -149,6 +149,7 @@ interface MacControlConsoleProps {
   onSendWs?: (type: string, data?: Record<string, unknown>) => void;
   platform?: PlatformName;
   nativeAudioPlayback?: boolean;
+  wsConnected?: boolean;
   initialTab?: LegacyConsoleTabKey;
 }
 
@@ -178,6 +179,7 @@ export const MacControlConsole: React.FC<MacControlConsoleProps> = ({
   onSendWs,
   platform,
   nativeAudioPlayback,
+  wsConnected,
   initialTab
 }) => {
   const t = UI_TEXT[lang];
@@ -429,6 +431,7 @@ export const MacControlConsole: React.FC<MacControlConsoleProps> = ({
               lang={lang}
               platform={platform}
               nativeAudioPlayback={nativeAudioPlayback}
+              wsConnected={wsConnected}
               onSubscribeLiveEvents={onSubscribeLiveEvents}
               onSendWs={onSendWs}
             />

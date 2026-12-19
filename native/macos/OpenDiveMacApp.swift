@@ -22,6 +22,153 @@ import Carbon.HIToolbox
 import Security
 import CryptoKit
 
+// MARK: - Live 状态顺序（跨 HTTP 交错响应与本地服务重启）
+
+struct LiveStatusOrderState {
+    private var instanceId: String?
+    private var instanceStartedAt: Int64?
+    private var generation: Int?
+    private var revision: Int?
+    private var retiredInstances: Set<String> = []
+    private var stopBarrier = false
+    private(set) var acceptedSnapshots = 0
+
+    var activeInstanceId: String? { instanceId }
+    var activeGeneration: Int? { generation }
+    var hasStopBarrier: Bool { stopBarrier }
+
+    mutating func beginStop() {
+        stopBarrier = true
+    }
+
+    mutating func clearStopBarrier() {
+        stopBarrier = false
+    }
+
+    mutating func accept(
+        instanceId rawInstance: String?,
+        instanceStartedAt incomingStartedAt: Int64?,
+        generation incomingGeneration: Int?,
+        revision incomingRevision: Int?,
+        active: Bool
+    ) -> Bool {
+        let trimmed = rawInstance?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let instance = trimmed.isEmpty ? nil : trimmed
+        if let instance = instance, retiredInstances.contains(instance) {
+            return false
+        }
+        if stopBarrier && active {
+            return false
+        }
+
+        let hasIncomingVersion =
+            instance != nil || incomingStartedAt != nil
+                || incomingGeneration != nil || incomingRevision != nil
+        let hasCurrentVersion =
+            instanceId != nil || instanceStartedAt != nil
+                || generation != nil || revision != nil
+
+        if !hasIncomingVersion {
+            if hasCurrentVersion {
+                return false
+            }
+        } else if let instance = instance, instanceId == nil {
+            instanceId = instance
+            instanceStartedAt = incomingStartedAt
+            generation = incomingGeneration
+            revision = incomingRevision
+        } else if let instance = instance, let current = instanceId, instance != current {
+            guard isDifferentInstanceNewer(incomingStartedAt) else {
+                return false
+            }
+            retiredInstances.insert(current)
+            instanceId = instance
+            instanceStartedAt = incomingStartedAt
+            generation = incomingGeneration
+            revision = incomingRevision
+        } else {
+            if instance == instanceId,
+               let incomingStartedAt = incomingStartedAt,
+               instanceStartedAt == nil {
+                instanceStartedAt = incomingStartedAt
+            }
+            if let inGen = incomingGeneration, let curGen = generation {
+                if inGen < curGen {
+                    return false
+                }
+                if inGen > curGen {
+                    generation = inGen
+                    revision = incomingRevision
+                } else if let inRev = incomingRevision, let curRev = revision {
+                    if inRev < curRev {
+                        return false
+                    }
+                    if inRev > curRev {
+                        revision = inRev
+                    }
+                } else if let inRev = incomingRevision {
+                    revision = inRev
+                }
+            } else if let inRev = incomingRevision, let curRev = revision {
+                if inRev < curRev {
+                    return false
+                }
+                if inRev > curRev {
+                    revision = inRev
+                }
+            } else if let inRev = incomingRevision, revision == nil {
+                revision = inRev
+            }
+            if let inGen = incomingGeneration, generation == nil {
+                generation = inGen
+            }
+            if let instance = instance, instanceId == nil {
+                instanceId = instance
+            }
+        }
+
+        if stopBarrier && !active {
+            stopBarrier = false
+        }
+        acceptedSnapshots += 1
+        return true
+    }
+
+    private func isDifferentInstanceNewer(_ incomingStartedAt: Int64?) -> Bool {
+        if let incoming = incomingStartedAt, let current = instanceStartedAt {
+            return incoming > current
+        }
+        if incomingStartedAt != nil {
+            return true
+        }
+        if instanceStartedAt != nil {
+            return false
+        }
+        return true
+    }
+}
+
+struct LiveAudioSessionBinding: Equatable {
+    let serverInstanceId: String
+    let sessionGeneration: Int
+}
+
+extension LiveStatusOrderState {
+    func acceptsAudioBinding(
+        _ binding: LiveAudioSessionBinding?,
+        isLiveActive: Bool,
+        liveConnectionState: String
+    ) -> Bool {
+        guard let binding = binding else {
+            return true
+        }
+        return isLiveActive
+            && liveConnectionState != "error"
+            && activeInstanceId == binding.serverInstanceId
+            && activeGeneration == binding.sessionGeneration
+    }
+}
+
 // MARK: - 本地直连 URLSession（显式绕过 HTTP_PROXY/HTTPS_PROXY 与系统代理）
 
 func makeLoopbackURLSessionConfiguration(timeout: TimeInterval? = nil) -> URLSessionConfiguration {
@@ -5637,6 +5784,7 @@ final class NativeVoiceStreamer {
     private var localAsrEnabled = false
     private var isVoiceConfirmListening = false
     private var recognitionGeneration: UInt64 = 0
+    private var captureRequestGeneration: UInt64 = 0
 
     var isActivelyCapturing: Bool {
         stateLock.lock()
@@ -5647,7 +5795,7 @@ final class NativeVoiceStreamer {
     var language: String = "zh-CN"
     var continuousMode: Bool = false
 
-    var onPcmChunk: ((String) -> Void)?
+    var onPcmChunk: ((String, LiveAudioSessionBinding?, UInt64) -> Void)?
     var onLocalTranscript: ((String, Bool) -> Void)?
     var onUtteranceCommit: ((String) -> Void)?
     var onEmergencyStopVoice: (() -> Void)?
@@ -5896,8 +6044,15 @@ final class NativeVoiceStreamer {
         }
     }
 
-    func start(enableLocalAsr: Bool) {
-        if isActivelyCapturing { return }
+    func start(enableLocalAsr: Bool, liveBinding: LiveAudioSessionBinding? = nil) {
+        stateLock.lock()
+        if isCapturing {
+            stateLock.unlock()
+            return
+        }
+        captureRequestGeneration &+= 1
+        let requestGeneration = captureRequestGeneration
+        stateLock.unlock()
         localAsrEnabled = enableLocalAsr
         AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
             guard let self = self else { return }
@@ -5906,6 +6061,10 @@ final class NativeVoiceStreamer {
             }
             if !granted {
                 DispatchQueue.main.async {
+                    self.stateLock.lock()
+                    let stillCurrent = self.captureRequestGeneration == requestGeneration
+                    self.stateLock.unlock()
+                    guard stillCurrent else { return }
                     self.onStatus?(
                         self.isEnglish
                             ? "Please allow Microphone access for OpenDive in System Settings -> Privacy"
@@ -5915,7 +6074,16 @@ final class NativeVoiceStreamer {
                 return
             }
             DispatchQueue.main.async {
-                self.beginAudioCapture(enableLocalAsr: enableLocalAsr)
+                self.stateLock.lock()
+                let stillCurrent =
+                    self.captureRequestGeneration == requestGeneration && !self.isCapturing
+                self.stateLock.unlock()
+                guard stillCurrent else { return }
+                self.beginAudioCapture(
+                    enableLocalAsr: enableLocalAsr,
+                    captureGeneration: requestGeneration,
+                    liveBinding: liveBinding
+                )
             }
         }
     }
@@ -6233,7 +6401,16 @@ final class NativeVoiceStreamer {
         onUtteranceCommit?(delta)
     }
 
-    private func beginAudioCapture(enableLocalAsr: Bool, silentStatus: Bool = false, requestAuthIfNeeded: Bool = true) {
+    private func beginAudioCapture(
+        enableLocalAsr: Bool,
+        silentStatus: Bool = false,
+        requestAuthIfNeeded: Bool = true,
+        captureGeneration: UInt64? = nil,
+        liveBinding: LiveAudioSessionBinding? = nil
+    ) {
+        stateLock.lock()
+        let generation = captureGeneration ?? captureRequestGeneration
+        stateLock.unlock()
         let inputNode = captureEngine.inputNode
         let hwFormat = inputNode.outputFormat(forBus: 0)
         guard hwFormat.sampleRate > 0 else {
@@ -6254,7 +6431,7 @@ final class NativeVoiceStreamer {
         inputNode.installTap(onBus: 0, bufferSize: 2048, format: hwFormat) { [weak self] buffer, _ in
             guard let self = self else { return }
             self.stateLock.lock()
-            let active = self.isCapturing
+            let active = self.isCapturing && self.captureRequestGeneration == generation
             let req = self.recognitionRequest
             let conv = self.isVoiceConfirmListening ? nil : self.converter
             self.stateLock.unlock()
@@ -6282,7 +6459,7 @@ final class NativeVoiceStreamer {
             if convErr == nil && outBuf.frameLength > 0, let ch = outBuf.int16ChannelData?[0] {
                 let byteLen = Int(outBuf.frameLength) * MemoryLayout<Int16>.size
                 let pcmData = Data(bytes: ch, count: byteLen)
-                self.onPcmChunk?(pcmData.base64EncodedString())
+                self.emitPcmChunk(pcmData.base64EncodedString(), liveBinding, generation)
             }
         }
 
@@ -6296,6 +6473,7 @@ final class NativeVoiceStreamer {
                 if !requestAuthIfNeeded {
                     if SFSpeechRecognizer.authorizationStatus() == .authorized {
                         DispatchQueue.main.async {
+                            guard self.isCurrentCapture(generation) else { return }
                             self.startRecognitionTask()
                         }
                     }
@@ -6307,6 +6485,7 @@ final class NativeVoiceStreamer {
                         }
                         guard auth == .authorized else { return }
                         DispatchQueue.main.async {
+                            guard self.isCurrentCapture(generation) else { return }
                             self.startRecognitionTask()
                         }
                     }
@@ -6338,6 +6517,41 @@ final class NativeVoiceStreamer {
         }
     }
 
+    func isCurrentCapture(_ generation: UInt64) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return isCapturing && captureRequestGeneration == generation
+    }
+
+    private func emitPcmChunk(_ audio: String, _ binding: LiveAudioSessionBinding?, _ generation: UInt64) {
+        guard isCurrentCapture(generation) else { return }
+        onPcmChunk?(audio, binding, generation)
+    }
+
+    #if DEBUG
+    static func runCaptureOwnershipSelfTest() {
+        let streamer = NativeVoiceStreamer()
+        let binding = LiveAudioSessionBinding(serverInstanceId: "synthetic-server", sessionGeneration: 1)
+        var queued: [(String, LiveAudioSessionBinding?, UInt64)] = []
+        streamer.onPcmChunk = { queued.append(($0, $1, $2)) }
+        streamer.isCapturing = true
+        streamer.captureRequestGeneration = 1
+        let audio = Data(repeating: 0, count: 64).base64EncodedString()
+        streamer.emitPcmChunk(audio, binding, 1)
+        liveStatusOrderSelfTestAssert(queued.count == 1 && queued[0].1 == binding, "PCM must retain capture-time Live binding")
+        streamer.isCapturing = false
+        streamer.captureRequestGeneration = 2
+        liveStatusOrderSelfTestAssert(!streamer.isCurrentCapture(queued[0].2), "queued PCM callback after stop must be rejected")
+        streamer.isCapturing = true
+        streamer.captureRequestGeneration = 3
+        streamer.emitPcmChunk(audio, binding, 1)
+        liveStatusOrderSelfTestAssert(queued.count == 1, "old tap must not send audio into replacement capture")
+        streamer.emitPcmChunk(audio, nil, 3)
+        liveStatusOrderSelfTestAssert(queued.count == 2 && queued[1].1 == nil && streamer.isCurrentCapture(queued[1].2), "ordinary voice must still emit unbound PCM")
+        streamer.isCapturing = false
+    }
+    #endif
+
     func stop() -> String {
         silenceTimer?.cancel()
         silenceTimer = nil
@@ -6346,6 +6560,7 @@ final class NativeVoiceStreamer {
 
         stateLock.lock()
         recognitionGeneration &+= 1
+        captureRequestGeneration &+= 1
         let wasCapturing = isCapturing
         isCapturing = false
         isVoiceConfirmListening = false
@@ -7024,6 +7239,7 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     private var isWorking = false
     private var isPaused = false
     private var isListening = false
+    private var activeVoiceBinding: LiveAudioSessionBinding?
     private var isLiveCompanionActive = false
     private var isLiveTransitioning = false
     private var livePulseTimer: Timer?
@@ -7069,6 +7285,12 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     private var isRecorderBusy: Bool = false
     private var recordedMacroStepCount: Int = 0
     private var liveActiveModelLabel: String = ""
+    private var liveConnectionState: String = "idle"
+    private var liveLastError: String = ""
+    private var liveLastErrorCode: String = ""
+    private var liveLastErrorMeta: String = ""
+    private var liveRequestGeneration: Int = 0
+    private var liveStatusOrder = LiveStatusOrderState()
     private var macroEventMonitor: Any?
     private var macroTextBuffer: String = ""
     private var macroTextFlushWork: DispatchWorkItem?
@@ -7214,6 +7436,9 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
 
     func applicationDidBecomeActive(_ notification: Notification) {
         refreshPermissions(postToServer: true)
+        if case .running = supervisor.state {
+            fetchLiveStatus()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -7449,9 +7674,20 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         if case .stopped = supervisor.state {
             stateText = isEnglish ? "○ Service Stopped" : "○ 服务已停止"
         } else if isLiveCompanionActive {
+            if liveConnectionState == "connecting" {
+                stateText = isEnglish
+                    ? "● Live Connecting · \(liveModelText)"
+                    : "● 实时陪伴连接中 · \(liveModelText)"
+            } else {
+                stateText = isEnglish
+                    ? "● Live Active · \(liveModelText)"
+                    : "● 实时陪伴中 · \(liveModelText)"
+            }
+        } else if !liveLastError.isEmpty {
+            let compact = compactLiveStatusText(liveLastError, limit: 42)
             stateText = isEnglish
-                ? "● Live Active · \(liveModelText)"
-                : "● 实时陪伴中 · \(liveModelText)"
+                ? "● Live Error · \(compact)"
+                : "● 实时陪伴异常 · \(compact)"
         } else if isRecordingMacro {
             stateText = isEnglish
                 ? "● Recording Macro · \(recordedMacroStepCount) steps"
@@ -7481,10 +7717,16 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
             keyEquivalent: ""
         ))
 
+        let liveItemTitle: String
+        if isLiveCompanionActive {
+            liveItemTitle = isEnglish ? "Stop Live Companion" : "停止实时陪伴"
+        } else if !liveLastError.isEmpty {
+            liveItemTitle = isEnglish ? "Retry Live Companion" : "重试实时陪伴"
+        } else {
+            liveItemTitle = isEnglish ? "Start Live Companion" : "开启实时陪伴"
+        }
         let liveItem = NSMenuItem(
-            title: isLiveCompanionActive
-                ? (isEnglish ? "Stop Live Companion" : "停止实时陪伴")
-                : (isEnglish ? "Start Live Companion" : "开启实时陪伴"),
+            title: liveItemTitle,
             action: #selector(toggleLiveCompanionAction),
             keyEquivalent: ""
         )
@@ -8500,6 +8742,7 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
 
     private func shouldShowStatusRow() -> Bool {
         if isWorking || isListening || !isConnected { return true }
+        if !liveLastError.isEmpty { return true }
         if let txt = feedbackText, !txt.isEmpty { return true }
         if let clip = clipboardHintText, !clip.isEmpty { return true }
         return false
@@ -9001,7 +9244,13 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                 self.statusLabel.isHidden = false
                 self.statusLabel.frame = NSRect(x: 20, y: nextBottomY + 6, width: self.pillWidth - 40, height: 18)
                 let primary = (self.feedbackText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                self.statusLabel.stringValue = !primary.isEmpty ? primary : (self.clipboardHintText ?? "")
+                if !primary.isEmpty && (self.isLiveCompanionActive || self.liveLastError.isEmpty) {
+                    self.statusLabel.stringValue = primary
+                } else if !self.liveLastError.isEmpty {
+                    self.statusLabel.stringValue = self.formattedLiveErrorLine()
+                } else {
+                    self.statusLabel.stringValue = self.clipboardHintText ?? ""
+                }
             } else {
                 self.statusLabel.isHidden = true
             }
@@ -9268,14 +9517,22 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     }
 
     private func setupVoiceCallbacks() {
-        voice.onPcmChunk = { [weak self] b64 in
-            self?.sendJSON([
-                "type": "input.audio.append",
-                "data": [
-                    "audio": b64,
-                    "sampleRateHz": 24000
-                ]
-            ])
+        voice.onPcmChunk = { [weak self] b64, binding, captureGeneration in
+            guard let self = self else { return }
+            DispatchQueue.main.async {
+                guard self.voice.isCurrentCapture(captureGeneration) else { return }
+                guard self.liveStatusOrder.acceptsAudioBinding(
+                    binding,
+                    isLiveActive: self.isLiveCompanionActive,
+                    liveConnectionState: self.liveConnectionState
+                ) else { return }
+                var data: [String: Any] = ["audio": b64, "sampleRateHz": 24000]
+                if let binding = binding {
+                    data["serverInstanceId"] = binding.serverInstanceId
+                    data["sessionGeneration"] = binding.sessionGeneration
+                }
+                self.sendJSON(["type": "input.audio.append", "data": data])
+            }
         }
         voice.onLocalTranscript = { [weak self] text, isFinal in
             DispatchQueue.main.async {
@@ -9680,6 +9937,7 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                 }
                 self.setTransientFeedback(nil)
                 self.syncOnboardingContext()
+                self.fetchLiveStatus()
                 self.fetchProviders(forceRefresh: false)
                 self.fetchPromptHistory()
                 self.scheduleSuggestFetch(delay: 0.05)
@@ -9832,43 +10090,15 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         }
 
         if type == "live.stopped" || type == "live.state" {
-            let activeFlag = (type == "live.stopped") ? false : (payload["active"] as? Bool)
             let eventType = (payload["eventType"] as? String) ?? ""
             let isBargeIn = (eventType == "barge_in") || (payload["bargeIn"] as? Bool == true)
-            if isBargeIn || type == "live.stopped" {
-                self.voice.stopPlayback(reason: type == "live.stopped" ? "live.stopped" : "barge_in")
-            }
-            let modelStr = ((payload["model"] as? String) ?? (payload["provider"] as? String) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let isStoppedEvent = type == "live.stopped"
             DispatchQueue.main.async {
-                if !modelStr.isEmpty {
-                    self.liveActiveModelLabel = self.cleanDisplayModelName(modelStr)
-                }
-                if isBargeIn || type == "live.stopped" {
+                let accepted = self.applyLiveStatusPayload(payload, forceInactive: isStoppedEvent)
+                guard accepted else { return }
+                if isBargeIn || isStoppedEvent {
                     self.liveIslandSpeaking = false
-                }
-                if activeFlag == false {
-                    self.liveActiveModelLabel = ""
-                    self.liveIslandPreviewText = ""
-                    self.liveIslandSpeaking = false
-                    if self.isLiveCompanionActive {
-                        self.stopLiveCompanion(sendStopRequest: false)
-                    } else {
-                        self.refreshLiveCompanionIsland()
-                        self.rebuildMenus()
-                    }
-                } else if activeFlag == true {
-                    if !self.isLiveCompanionActive {
-                        self.isLiveCompanionActive = true
-                        self.isLiveTransitioning = false
-                        self.startLivePulseTimer()
-                        self.refreshStatusBarIcon()
-                        self.refreshOrbState()
-                        self.layoutComposer(animated: true)
-                    }
-                    self.refreshLiveBannerAppearance()
-                    self.refreshLiveCompanionIsland()
-                    self.rebuildMenus()
+                    self.voice.stopPlayback(reason: isStoppedEvent ? "live.stopped" : "barge_in")
                 }
             }
             return
@@ -9879,13 +10109,37 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                 let rate = (payload["sampleRateHz"] as? NSNumber)?.intValue
                     ?? (json["sampleRateHz"] as? NSNumber)?.intValue
                     ?? 24000
-                // Regardless of speakReplies / mic state, Live or output.audio.delta always plays directly.
-                voice.playPcm16Base64(b64, sampleRateHz: rate)
                 let isLiveAudio = (payload["live"] as? Bool == true) || (json["live"] as? Bool == true)
-                DispatchQueue.main.async {
-                    if isLiveAudio || self.isLiveCompanionActive {
+                if isLiveAudio {
+                    let payloadInstanceRaw = (payload["serverInstanceId"] as? String)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let payloadInstance = (payloadInstanceRaw?.isEmpty == false) ? payloadInstanceRaw : nil
+                    let payloadGeneration = (payload["sessionGeneration"] as? NSNumber)?.intValue
+                    DispatchQueue.main.async {
+                        guard self.isLiveCompanionActive,
+                              self.liveConnectionState != "error" else { return }
+                        if let pi = payloadInstance,
+                           let ci = self.liveStatusOrder.activeInstanceId,
+                           pi != ci {
+                            return
+                        }
+                        if let pg = payloadGeneration,
+                           let cg = self.liveStatusOrder.activeGeneration,
+                           pg != cg {
+                            return
+                        }
+                        self.voice.playPcm16Base64(b64, sampleRateHz: rate)
                         self.liveIslandSpeaking = true
                         self.refreshLiveCompanionIsland()
+                    }
+                } else {
+                    // Regardless of speakReplies / mic state, non-Live output audio always plays directly.
+                    voice.playPcm16Base64(b64, sampleRateHz: rate)
+                    DispatchQueue.main.async {
+                        if self.isLiveCompanionActive {
+                            self.liveIslandSpeaking = true
+                            self.refreshLiveCompanionIsland()
+                        }
                     }
                 }
             }
@@ -10990,10 +11244,12 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
             userActivatedVoiceInSession = false
             if voice.isActivelyCapturing { _ = voice.stop() }
             isListening = false
+            let binding = activeVoiceBinding
+            activeVoiceBinding = nil
             refreshStatusBarIcon()
             refreshVoiceButton()
             refreshOrbState()
-            sendJSON(["type": "input.audio.stop", "data": [:]])
+            sendJSON(["type": "input.audio.stop", "data": voiceAudioStopPayload(binding)])
         }
         voiceRefineDebounceWorkItem?.cancel()
         voiceRefineDebounceWorkItem = nil
@@ -11032,6 +11288,8 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     private func stopVoiceAndKeepOrRefine() {
         userActivatedVoiceInSession = false
         voiceTriggeredInCurrentDraft = false
+        let binding = activeVoiceBinding
+        activeVoiceBinding = nil
         voiceRefineDebounceWorkItem?.cancel()
         voiceRefineDebounceWorkItem = nil
         if voice.isActivelyCapturing {
@@ -11041,12 +11299,12 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         refreshStatusBarIcon()
         refreshVoiceButton()
         refreshOrbState()
-        sendJSON(["type": "input.audio.stop", "data": [:]])
+        sendJSON(["type": "input.audio.stop", "data": voiceAudioStopPayload(binding)])
         if isLiveCompanionActive {
             refreshLocalizedUI()
             layoutComposer(animated: false)
             refreshLiveCompanionIsland()
-            postLiveMicState(enabled: false)
+            postLiveMicState(enabled: false, binding: binding)
         }
         let current = inputField.stringValue
         voiceAnchorText = current
@@ -11063,9 +11321,30 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     }
 
     private func startListeningVoice() {
+        let liveBinding: LiveAudioSessionBinding?
+        if isLiveCompanionActive {
+            guard liveConnectionState == "connected",
+                  let instanceId = liveStatusOrder.activeInstanceId,
+                  let generation = liveStatusOrder.activeGeneration else {
+                setTransientFeedback(
+                    isEnglish
+                        ? "Live session is still connecting — microphone unavailable"
+                        : "实时陪伴仍在连接中，请稍后开启麦克风",
+                    autoCollapseAfter: 2.0
+                )
+                return
+            }
+            liveBinding = LiveAudioSessionBinding(
+                serverInstanceId: instanceId,
+                sessionGeneration: generation
+            )
+        } else {
+            liveBinding = nil
+        }
         userActivatedVoiceInSession = true
         voiceTriggeredInCurrentDraft = true
         isListening = true
+        activeVoiceBinding = liveBinding
         voiceRefineDebounceWorkItem?.cancel()
         voiceRefineDebounceWorkItem = nil
         voiceAnchorText = inputField.stringValue
@@ -11078,16 +11357,21 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         refreshVoiceButton()
         refreshOrbState()
         voice.stopPlayback()
-        sendJSON(["type": "input.audio.start", "data": [
+        var audioStartData: [String: Any] = [
             "language": currentLanguage == "en-US" ? "en" : "zh",
             "sampleRateHz": 24000
-        ]])
+        ]
+        if let binding = liveBinding {
+            audioStartData["serverInstanceId"] = binding.serverInstanceId
+            audioStartData["sessionGeneration"] = binding.sessionGeneration
+        }
+        sendJSON(["type": "input.audio.start", "data": audioStartData])
         if isLiveCompanionActive {
             refreshLocalizedUI()
             layoutComposer(animated: false)
             refreshLiveCompanionIsland()
-            postLiveMicState(enabled: true)
-            voice.start(enableLocalAsr: false)
+            postLiveMicState(enabled: true, binding: liveBinding)
+            voice.start(enableLocalAsr: false, liveBinding: liveBinding)
         } else {
             voice.start(enableLocalAsr: true)
         }
@@ -11873,14 +12157,31 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         toggleVoice()
     }
 
-    private func postLiveMicState(enabled: Bool) {
+    private func voiceAudioStopPayload(_ binding: LiveAudioSessionBinding?) -> [String: Any] {
+        guard let binding = binding else { return [:] }
+        return [
+            "serverInstanceId": binding.serverInstanceId,
+            "sessionGeneration": binding.sessionGeneration
+        ]
+    }
+
+    private func postLiveMicState(enabled: Bool, binding: LiveAudioSessionBinding? = nil) {
         guard case .running = supervisor.state else { return }
         let endpoint = supervisor.baseURL.appendingPathComponent("api/live/mic")
         var req = URLRequest(url: endpoint)
         req.httpMethod = "POST"
         req.timeoutInterval = 3.0
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: ["enabled": enabled])
+        var body: [String: Any] = ["enabled": enabled]
+        if let binding = binding {
+            body["serverInstanceId"] = binding.serverInstanceId
+            body["sessionGeneration"] = binding.sessionGeneration
+        } else if let instanceId = liveStatusOrder.activeInstanceId,
+                  let generation = liveStatusOrder.activeGeneration {
+            body["serverInstanceId"] = instanceId
+            body["sessionGeneration"] = generation
+        }
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         loopbackURLSession.dataTask(with: req) { _, _, _ in }.resume()
     }
 
@@ -11956,6 +12257,167 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         }
     }
 
+    private func compactLiveStatusText(_ raw: String, limit: Int = 240) -> String {
+        let cleaned = raw
+            .components(separatedBy: .controlCharacters)
+            .joined(separator: " ")
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard cleaned.count > limit else { return cleaned }
+        return String(cleaned.prefix(max(0, limit - 1))) + "…"
+    }
+
+    private func formattedLiveErrorLine() -> String {
+        guard !liveLastError.isEmpty else { return "" }
+        var parts: [String] = []
+        if !liveLastErrorCode.isEmpty { parts.append(liveLastErrorCode) }
+        if !liveLastErrorMeta.isEmpty { parts.append(liveLastErrorMeta) }
+        let prefix = isEnglish ? "Live error" : "实时陪伴异常"
+        let suffix = parts.isEmpty ? "" : " · " + parts.joined(separator: " · ")
+        return "\(prefix)\(suffix): \(compactLiveStatusText(liveLastError, limit: 180))"
+    }
+
+    @discardableResult
+    private func applyLiveStatusPayload(_ payload: [String: Any], forceInactive: Bool = false) -> Bool {
+        let rawState = ((payload["state"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let rawActive = forceInactive ? false : (payload["active"] as? Bool ?? false)
+        let uiActive = rawActive && rawState != "error"
+        let payloadInstanceRaw = (payload["serverInstanceId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let payloadInstance = (payloadInstanceRaw?.isEmpty == false) ? payloadInstanceRaw : nil
+        let payloadStartedAt = (payload["serverStartedAt"] as? NSNumber)?.int64Value
+        let payloadGeneration = (payload["sessionGeneration"] as? NSNumber)?.intValue
+        let payloadRevision = (payload["statusRevision"] as? NSNumber)?.intValue
+        guard liveStatusOrder.accept(
+            instanceId: payloadInstance,
+            instanceStartedAt: payloadStartedAt,
+            generation: payloadGeneration,
+            revision: payloadRevision,
+            active: rawActive
+        ) else {
+            return false
+        }
+        liveConnectionState = rawState.isEmpty ? (uiActive ? "connected" : "idle") : rawState
+
+        // Stop the old tap even when the replacement session is also active.
+        // Its capture-time binding must never be rebound to the new session.
+        if let binding = activeVoiceBinding,
+           !liveStatusOrder.acceptsAudioBinding(
+               binding, isLiveActive: uiActive, liveConnectionState: liveConnectionState
+           ) {
+            _ = voice.stop()
+            activeVoiceBinding = nil
+            isListening = false
+            userActivatedVoiceInSession = false
+            refreshVoiceButton()
+        }
+        let resumeMicWithLiveBinding = uiActive && isListening && activeVoiceBinding == nil
+        if resumeMicWithLiveBinding {
+            _ = voice.stop()
+        }
+
+        if let modelStr = payload["model"] as? String,
+           !modelStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            liveActiveModelLabel = cleanDisplayModelName(modelStr)
+        }
+
+        let err = ((payload["lastError"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if err.isEmpty {
+            liveLastError = ""
+            liveLastErrorCode = ""
+            liveLastErrorMeta = ""
+        } else {
+            liveLastError = compactLiveStatusText(err, limit: 480)
+            liveLastErrorCode = ((payload["lastErrorCode"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            var meta: [String] = []
+            if let p = payload["lastErrorProvider"] as? String,
+               !p.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                meta.append(p.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            if let m = payload["lastErrorModel"] as? String,
+               !m.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                meta.append(cleanDisplayModelName(m))
+            }
+            if let a = payload["lastErrorAttempt"] as? NSNumber {
+                meta.append(isEnglish ? "Attempt \(a.intValue)" : "尝试 \(a.intValue)")
+            }
+            liveLastErrorMeta = meta.joined(separator: " · ")
+        }
+
+        if uiActive {
+            if !isLiveCompanionActive {
+                isLiveCompanionActive = true
+                startLivePulseTimer()
+            }
+            if resumeMicWithLiveBinding && liveConnectionState == "connected" {
+                startListeningVoice()
+            }
+            isLiveTransitioning = false
+            liveIslandPreviewText = ""
+            liveIslandSpeaking = false
+            refreshStatusBarIcon()
+            refreshOrbState()
+            refreshLiveBannerAppearance()
+            layoutComposer(animated: true)
+            refreshLiveCompanionIsland()
+            rebuildMenus()
+        } else {
+            if isLiveCompanionActive {
+                isLiveCompanionActive = false
+                stopLivePulseTimer()
+                voice.stopPlayback(reason: "live.ended")
+                if isListening || voice.isActivelyCapturing {
+                    _ = voice.stop()
+                    isListening = false
+                    activeVoiceBinding = nil
+                    userActivatedVoiceInSession = false
+                    refreshVoiceButton()
+                }
+            }
+            isLiveTransitioning = false
+            liveIslandPreviewText = ""
+            liveIslandSpeaking = false
+            refreshStatusBarIcon()
+            refreshOrbState()
+            refreshLiveStepPill()
+            refreshLiveBannerAppearance()
+            layoutComposer(animated: true)
+            refreshLiveCompanionIsland()
+            rebuildMenus()
+        }
+        return true
+    }
+
+    private func fetchLiveStatus() {
+        guard case .running = supervisor.state else { return }
+        let generation = liveRequestGeneration
+        let endpoint = supervisor.baseURL.appendingPathComponent("api/live/status")
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 3.0
+        loopbackURLSession.dataTask(with: req) { [weak self] data, resp, _ in
+            guard let self = self,
+                  (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let data = data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            DispatchQueue.main.async {
+                guard self.liveRequestGeneration == generation else { return }
+                self.applyLiveStatusPayload(json)
+            }
+        }.resume()
+    }
+
+    private func scheduleLiveStatusRefresh(after seconds: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            self?.fetchLiveStatus()
+        }
+    }
+
     private func startLiveCompanion() {
         guard !isLiveTransitioning else { return }
         guard case .running = supervisor.state else {
@@ -11968,7 +12430,30 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
             return
         }
 
+        liveStatusOrder.clearStopBarrier()
+        liveRequestGeneration += 1
+        let requestGeneration = liveRequestGeneration
+        let snapshotsAtRequest = liveStatusOrder.acceptedSnapshots
+        // Preserve an explicitly enabled mic, but retire ordinary capture before
+        // Live starts. It resumes with an authoritative Live binding on ready.
+        if isListening || voice.isActivelyCapturing {
+            _ = voice.stop()
+            activeVoiceBinding = nil
+        }
+        liveLastError = ""
+        liveLastErrorCode = ""
+        liveLastErrorMeta = ""
+        liveConnectionState = "connecting"
         isLiveTransitioning = true
+        isLiveCompanionActive = true
+        liveIslandPreviewText = ""
+        liveIslandSpeaking = false
+        startLivePulseTimer()
+        refreshStatusBarIcon()
+        refreshOrbState()
+        refreshLiveBannerAppearance()
+        layoutComposer(animated: true)
+        refreshLiveCompanionIsland()
         rebuildMenus()
 
         let endpoint = supervisor.baseURL.appendingPathComponent("api/live/start")
@@ -11991,15 +12476,23 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         loopbackURLSession.dataTask(with: req) { [weak self] data, resp, err in
             guard let self = self else { return }
             DispatchQueue.main.async {
+                guard self.liveRequestGeneration == requestGeneration else { return }
                 self.isLiveTransitioning = false
 
                 if let err = err {
+                    guard self.liveStatusOrder.acceptedSnapshots == snapshotsAtRequest else { return }
                     self.isLiveCompanionActive = false
+                    self.liveConnectionState = "error"
+                    self.liveLastError = self.compactLiveStatusText(err.localizedDescription)
+                    self.liveLastErrorCode = ""
+                    self.liveLastErrorMeta = ""
                     self.stopLivePulseTimer()
                     self.refreshStatusBarIcon()
                     self.refreshOrbState()
                     self.refreshLiveStepPill()
+                    self.refreshLiveBannerAppearance()
                     self.layoutComposer(animated: true)
+                    self.refreshLiveCompanionIsland()
                     self.rebuildMenus()
                     self.showLiveConfigAlert(
                         title: self.isEnglish ? "Unable to Start Live Companion" : "无法开启 Live 实时陪伴",
@@ -12007,6 +12500,7 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                             ? "Failed to reach local Live service (\(err.localizedDescription)). Please check your local server and Web Settings."
                             : "连接本地 Live 服务失败（\(err.localizedDescription)），请检查本地服务状态并前往 Web 设置确认配置。"
                     )
+                    self.fetchLiveStatus()
                     return
                 }
 
@@ -12017,24 +12511,42 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                     .trimmingCharacters(in: .whitespacesAndNewlines)
 
                 if (200..<300).contains(code) && okFlag != false {
-                    self.isLiveCompanionActive = true
-                    self.liveIslandPreviewText = ""
-                    self.liveIslandSpeaking = false
-                    self.startLivePulseTimer()
-                    self.refreshStatusBarIcon()
-                    self.refreshOrbState()
-                    self.refreshLiveBannerAppearance()
-                    self.layoutComposer(animated: true)
-                    self.refreshLiveCompanionIsland()
-                    self.rebuildMenus()
+                    if let statusPayload = json?["status"] as? [String: Any] {
+                        self.applyLiveStatusPayload(statusPayload)
+                    } else {
+                        self.liveConnectionState = "connecting"
+                        self.isLiveCompanionActive = true
+                        self.startLivePulseTimer()
+                        self.refreshStatusBarIcon()
+                        self.refreshOrbState()
+                        self.refreshLiveBannerAppearance()
+                        self.layoutComposer(animated: true)
+                        self.refreshLiveCompanionIsland()
+                        self.rebuildMenus()
+                        self.fetchLiveStatus()
+                    }
+                    self.scheduleLiveStatusRefresh(after: 0.5)
                 } else {
-                    self.isLiveCompanionActive = false
-                    self.stopLivePulseTimer()
-                    self.refreshStatusBarIcon()
-                    self.refreshOrbState()
-                    self.refreshLiveStepPill()
-                    self.layoutComposer(animated: true)
-                    self.rebuildMenus()
+                    if let statusPayload = json?["status"] as? [String: Any] {
+                        guard self.applyLiveStatusPayload(statusPayload, forceInactive: true) else { return }
+                    } else {
+                        guard self.liveStatusOrder.acceptedSnapshots == snapshotsAtRequest else { return }
+                        self.isLiveCompanionActive = false
+                        self.stopLivePulseTimer()
+                        self.liveConnectionState = "error"
+                        self.liveLastError = self.compactLiveStatusText(
+                            errMsg.isEmpty ? "HTTP \(code)" : errMsg
+                        )
+                        self.liveLastErrorCode = ""
+                        self.liveLastErrorMeta = ""
+                        self.refreshStatusBarIcon()
+                        self.refreshOrbState()
+                        self.refreshLiveStepPill()
+                        self.refreshLiveBannerAppearance()
+                        self.layoutComposer(animated: true)
+                        self.refreshLiveCompanionIsland()
+                        self.rebuildMenus()
+                    }
 
                     let title = self.isEnglish
                         ? "Live Companion Needs Configuration"
@@ -12046,7 +12558,8 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
                         : (self.isEnglish
                             ? "Live Companion could not start (HTTP \(code)). Please configure a supported Live Companion model and key in Web Settings."
                             : "Live 实时陪伴未能启动（HTTP \(code)），请前往 Web 设置配置实时陪伴模型与访问密钥。")
-                    let detail = errMsg.isEmpty ? defaultDetail : "\(defaultDetail)\n\n\(errMsg)"
+                    let effectiveError = errMsg.isEmpty ? self.liveLastError : errMsg
+                    let detail = effectiveError.isEmpty ? defaultDetail : "\(defaultDetail)\n\n\(effectiveError)"
                     self.showLiveConfigAlert(title: title, message: detail)
                 }
             }
@@ -12090,7 +12603,16 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         }.resume()
     }
 
-    private func stopLiveCompanion(sendStopRequest: Bool) {
+    private func stopLiveCompanion(sendStopRequest: Bool, clearError: Bool = true) {
+        liveStatusOrder.beginStop()
+        liveRequestGeneration += 1
+        let stopRequestGeneration = liveRequestGeneration
+        if clearError {
+            liveConnectionState = "idle"
+            liveLastError = ""
+            liveLastErrorCode = ""
+            liveLastErrorMeta = ""
+        }
         let wasActive = isLiveCompanionActive
         isLiveCompanionActive = false
         isLiveTransitioning = false
@@ -12102,6 +12624,7 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         if isListening || voice.isActivelyCapturing {
             _ = voice.stop()
             isListening = false
+            activeVoiceBinding = nil
             userActivatedVoiceInSession = false
             refreshVoiceButton()
         }
@@ -12120,7 +12643,10 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
             )
         }
 
-        guard sendStopRequest else { return }
+        guard sendStopRequest else {
+            liveStatusOrder.clearStopBarrier()
+            return
+        }
         let endpoint = supervisor.baseURL.appendingPathComponent("api/live/stop")
         var req = URLRequest(url: endpoint)
         req.httpMethod = "POST"
@@ -12129,7 +12655,22 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         req.httpBody = try? JSONSerialization.data(withJSONObject: [
             "language": currentLanguage
         ])
-        loopbackURLSession.dataTask(with: req) { _, _, _ in }.resume()
+        loopbackURLSession.dataTask(with: req) { [weak self] data, _, _ in
+            guard let self = self else { return }
+            let json = data.flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            }
+            DispatchQueue.main.async {
+                guard self.liveRequestGeneration == stopRequestGeneration else { return }
+                if let statusPayload = json?["status"] as? [String: Any] {
+                    _ = self.applyLiveStatusPayload(statusPayload, forceInactive: true)
+                }
+                if self.liveStatusOrder.hasStopBarrier {
+                    self.liveStatusOrder.clearStopBarrier()
+                }
+                self.fetchLiveStatus()
+            }
+        }.resume()
     }
 
     @objc private func restartLocalService() {
@@ -12274,22 +12815,28 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         let modelPrefix = liveActiveModelLabel.isEmpty
             ? (isEnglish ? "Live" : "实时陪伴")
             : liveActiveModelLabel
-        if !liveIslandPreviewText.isEmpty {
+        if !liveLastError.isEmpty {
+            liveStatusLabel?.stringValue = "\(modelPrefix) · \(compactLiveStatusText(liveLastError, limit: 52))"
+        } else if !liveIslandPreviewText.isEmpty {
             let clipped = liveIslandPreviewText.count > 38
                 ? String(liveIslandPreviewText.prefix(37)) + "…"
                 : liveIslandPreviewText
             liveStatusLabel?.stringValue = "\(modelPrefix) · \(clipped)"
         } else {
             let stateHint: String
-            switch mood {
-            case .executing:
-                stateHint = isEnglish ? "Executing" : "执行中"
-            case .speaking:
-                stateHint = isEnglish ? "Speaking" : "回复中"
-            case .listening:
-                stateHint = isEnglish ? "Listening" : "聆听中"
-            case .watching:
-                stateHint = isEnglish ? "Watching" : "看屏中"
+            if liveConnectionState == "connecting" {
+                stateHint = isEnglish ? "Connecting…" : "连接中…"
+            } else {
+                switch mood {
+                case .executing:
+                    stateHint = isEnglish ? "Executing" : "执行中"
+                case .speaking:
+                    stateHint = isEnglish ? "Speaking" : "回复中"
+                case .listening:
+                    stateHint = isEnglish ? "Listening" : "聆听中"
+                case .watching:
+                    stateHint = isEnglish ? "Watching" : "看屏中"
+                }
             }
             liveStatusLabel?.stringValue = "\(modelPrefix) · \(stateHint)"
         }
@@ -12346,17 +12893,23 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
             }
             let modelLabel = liveActiveModelLabel.isEmpty ? "Live" : liveActiveModelLabel
             let stateHint: String
-            switch mood {
-            case .executing:
-                stateHint = isEnglish ? "Executing task" : "执行任务中"
-            case .speaking:
-                stateHint = isEnglish ? "Speaking" : "回复中"
-            case .listening:
-                stateHint = isEnglish ? "Listening" : "聆听中"
-            case .watching:
-                stateHint = isEnglish ? "Watching screen" : "看屏中"
+            if liveConnectionState == "connecting" {
+                stateHint = isEnglish ? "Connecting…" : "连接中…"
+            } else if !liveLastError.isEmpty {
+                stateHint = compactLiveStatusText(liveLastError, limit: 48)
+            } else {
+                switch mood {
+                case .executing:
+                    stateHint = isEnglish ? "Executing task" : "执行任务中"
+                case .speaking:
+                    stateHint = isEnglish ? "Speaking" : "回复中"
+                case .listening:
+                    stateHint = isEnglish ? "Listening" : "聆听中"
+                case .watching:
+                    stateHint = isEnglish ? "Watching screen" : "看屏中"
+                }
             }
-            let displayText = liveIslandPreviewText.isEmpty
+            let displayText = liveConnectionState == "connecting" || !liveLastError.isEmpty || liveIslandPreviewText.isEmpty
                 ? "\(modelLabel) · \(stateHint)"
                 : "\(modelLabel) · \(liveIslandPreviewText)"
             liveCompanionIslandPanel.update(
@@ -12891,9 +13444,230 @@ final class OpenDiveAppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     }
 }
 
+#if DEBUG
+private func liveStatusOrderSelfTestAssert(
+    _ condition: @autoclosure () -> Bool,
+    _ message: String
+) {
+    if !condition() {
+        FileHandle.standardError.write(Data("SELFTEST FAILURE: \(message)\n".utf8))
+        exit(1)
+    }
+}
+
+func runLiveStatusOrderSelfTest() {
+    NativeVoiceStreamer.runCaptureOwnershipSelfTest()
+    var order = LiveStatusOrderState()
+    liveStatusOrderSelfTestAssert(
+        order.accept(
+            instanceId: "server-a",
+            instanceStartedAt: 1000,
+            generation: 1,
+            revision: 10,
+            active: true
+        ),
+        "newest ready snapshot must apply"
+    )
+    liveStatusOrderSelfTestAssert(
+        !order.accept(
+            instanceId: "server-a",
+            instanceStartedAt: 1000,
+            generation: 1,
+            revision: 5,
+            active: true
+        ),
+        "delayed HTTP connecting snapshot must be rejected after WS ready"
+    )
+    liveStatusOrderSelfTestAssert(
+        !order.accept(
+            instanceId: "server-a",
+            instanceStartedAt: 1000,
+            generation: 1,
+            revision: 9,
+            active: false
+        ),
+        "older inactive snapshot must be rejected"
+    )
+
+    order = LiveStatusOrderState()
+    liveStatusOrderSelfTestAssert(
+        order.accept(
+            instanceId: "server-a",
+            instanceStartedAt: 1000,
+            generation: 1,
+            revision: 12,
+            active: false
+        ),
+        "WS terminal error must apply"
+    )
+    liveStatusOrderSelfTestAssert(
+        !order.accept(
+            instanceId: "server-a",
+            instanceStartedAt: 1000,
+            generation: 1,
+            revision: 5,
+            active: true
+        ),
+        "delayed HTTP connecting snapshot must not hide WS error"
+    )
+    liveStatusOrderSelfTestAssert(
+        order.accept(
+            instanceId: "server-b",
+            instanceStartedAt: 2000,
+            generation: 1,
+            revision: 1,
+            active: true
+        ),
+        "new server instance after restart must apply despite lower revision"
+    )
+    liveStatusOrderSelfTestAssert(
+        !order.accept(
+            instanceId: "server-a",
+            instanceStartedAt: 1000,
+            generation: 9,
+            revision: 99,
+            active: false
+        ),
+        "retired server instance late response must be rejected"
+    )
+    liveStatusOrderSelfTestAssert(
+        !order.accept(
+            instanceId: "server-never-seen",
+            instanceStartedAt: 500,
+            generation: 12,
+            revision: 500,
+            active: false
+        ),
+        "previously unseen older server instance must not override new instance"
+    )
+    liveStatusOrderSelfTestAssert(
+        order.accept(
+            instanceId: "server-c",
+            instanceStartedAt: 3000,
+            generation: 1,
+            revision: 1,
+            active: true
+        ),
+        "genuinely newer server instance must still apply"
+    )
+
+    order = LiveStatusOrderState()
+    liveStatusOrderSelfTestAssert(
+        order.accept(
+            instanceId: "server-a",
+            instanceStartedAt: 1000,
+            generation: 1,
+            revision: 10,
+            active: true
+        ),
+        "active snapshot before stop must apply"
+    )
+    order.beginStop()
+    liveStatusOrderSelfTestAssert(
+        !order.accept(
+            instanceId: "server-a",
+            instanceStartedAt: 1000,
+            generation: 1,
+            revision: 11,
+            active: true
+        ),
+        "active snapshot must be blocked while stop is pending"
+    )
+    liveStatusOrderSelfTestAssert(
+        order.accept(
+            instanceId: "server-a",
+            instanceStartedAt: 1000,
+            generation: 1,
+            revision: 12,
+            active: false
+        ),
+        "inactive stop snapshot must apply and clear barrier"
+    )
+    liveStatusOrderSelfTestAssert(
+        !order.accept(
+            instanceId: "server-a",
+            instanceStartedAt: 1000,
+            generation: 1,
+            revision: 11,
+            active: true
+        ),
+        "older active snapshot must remain rejected after stop"
+    )
+    liveStatusOrderSelfTestAssert(
+        order.accept(
+            instanceId: "server-a",
+            instanceStartedAt: 1000,
+            generation: 2,
+            revision: 13,
+            active: true
+        ),
+        "newer session snapshot after stop must apply"
+    )
+    let currentBinding = LiveAudioSessionBinding(
+        serverInstanceId: "server-a",
+        sessionGeneration: 2
+    )
+    liveStatusOrderSelfTestAssert(
+        order.acceptsAudioBinding(
+            currentBinding,
+            isLiveActive: true,
+            liveConnectionState: "connected"
+        ),
+        "audio bound to current Live session must be accepted"
+    )
+    liveStatusOrderSelfTestAssert(
+        !order.acceptsAudioBinding(
+            LiveAudioSessionBinding(serverInstanceId: "server-a", sessionGeneration: 1),
+            isLiveActive: true,
+            liveConnectionState: "connected"
+        ),
+        "audio bound to previous Live generation must be dropped"
+    )
+    liveStatusOrderSelfTestAssert(
+        !order.acceptsAudioBinding(
+            LiveAudioSessionBinding(serverInstanceId: "server-old", sessionGeneration: 2),
+            isLiveActive: true,
+            liveConnectionState: "connected"
+        ),
+        "audio bound to old server instance must be dropped"
+    )
+    liveStatusOrderSelfTestAssert(
+        !order.acceptsAudioBinding(
+            currentBinding,
+            isLiveActive: false,
+            liveConnectionState: "connected"
+        ),
+        "bound Live audio must be dropped after session stops"
+    )
+    liveStatusOrderSelfTestAssert(
+        !order.acceptsAudioBinding(
+            currentBinding,
+            isLiveActive: true,
+            liveConnectionState: "error"
+        ),
+        "bound Live audio must be dropped in error state"
+    )
+    liveStatusOrderSelfTestAssert(
+        order.acceptsAudioBinding(
+            nil,
+            isLiveActive: false,
+            liveConnectionState: "idle"
+        ),
+        "ordinary voice audio without Live binding must retain existing behavior"
+    )
+    print("LIVE_STATUS_ORDER_SELFTEST_OK")
+}
+#endif
+
 let wsStr = ProcessInfo.processInfo.environment["OPENDIVE_WS_URL"]
     ?? ProcessInfo.processInfo.environment["SKYDIVE_WS_URL"]
     ?? "ws://127.0.0.1:8765/realtime/od"
+#if DEBUG
+if CommandLine.arguments.contains("--self-test-live-status-order") {
+    runLiveStatusOrderSelfTest()
+    exit(0)
+}
+#endif
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let delegate = OpenDiveAppDelegate(wsURL: URL(string: wsStr)!)
