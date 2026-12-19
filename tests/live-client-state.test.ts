@@ -87,11 +87,13 @@ describe("Live status ordering (Web/native shared contract)", () => {
       lastErrorCode: "DataInspectionFailed",
       lastErrorRecoverable: false,
       serverInstanceId: "server-a",
+      serverStartedAt: 1_700_000_000_000,
       sessionGeneration: 4,
       statusRevision: 17
     });
     expect(normalized).toMatchObject({
       serverInstanceId: "server-a",
+      serverStartedAt: 1_700_000_000_000,
       sessionGeneration: 4,
       statusRevision: 17,
       phase: "error"
@@ -243,6 +245,76 @@ describe("Live status ordering (Web/native shared contract)", () => {
       serverInstanceId: "server-new",
       active: true,
       lastError: undefined
+    });
+  });
+
+  it.each(["HTTP", "WS"])("rejects a late %s old server instance that was never seen once a newer instance is authoritative", (source) => {
+    const coordinator = new LiveStatusCoordinator();
+    const authoritative = coordinator.apply({
+      active: true,
+      state: "connected",
+      serverInstanceId: "server-new",
+      serverStartedAt: 2000,
+      sessionGeneration: 1,
+      statusRevision: 1
+    });
+    expect(authoritative).toMatchObject({
+      serverInstanceId: "server-new",
+      active: true
+    });
+
+    const oldStatus = {
+      active: false,
+      state: "error",
+      lastError: "stale old server",
+      serverInstanceId: "server-old-never-seen",
+      serverStartedAt: 1000,
+      sessionGeneration: 7,
+      statusRevision: 999
+    };
+    const unseenOld = coordinator.apply(source === "HTTP" ? { ok: true, status: oldStatus } : oldStatus);
+    expect(unseenOld).toBeNull();
+    expect(coordinator.status).toMatchObject({
+      serverInstanceId: "server-new",
+      active: true,
+      lastError: undefined
+    });
+
+    // An unversioned unknown instance cannot beat an ordered authoritative instance either.
+    expect(
+      coordinator.apply({
+        active: false,
+        state: "idle",
+        serverInstanceId: "server-ancient",
+        sessionGeneration: 99,
+        statusRevision: 1000
+      })
+    ).toBeNull();
+
+    // A genuinely newer server instance is still accepted and retires the previous one.
+    expect(
+      coordinator.apply({
+        active: true,
+        state: "connecting",
+        serverInstanceId: "server-next",
+        serverStartedAt: 3000,
+        sessionGeneration: 1,
+        statusRevision: 1
+      })
+    ).toMatchObject({ serverInstanceId: "server-next" });
+    expect(
+      coordinator.apply({
+        active: false,
+        state: "error",
+        serverInstanceId: "server-new",
+        serverStartedAt: 2000,
+        sessionGeneration: 2,
+        statusRevision: 500
+      })
+    ).toBeNull();
+    expect(coordinator.status).toMatchObject({
+      serverInstanceId: "server-next",
+      active: true
     });
   });
 

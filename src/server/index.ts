@@ -505,8 +505,10 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
         liveFrame: true
       });
     },
-    onDelegateTask: async (instruction) => {
-      const res = await session.submitPrompt(instruction, "voice");
+    onDelegateTask: async (instruction, context) => {
+      const res = await session.submitPrompt(instruction, "voice", {
+        signal: context.signal
+      });
       const okCount = res.results.filter((r) => r.ok).length;
       const failedReasons = res.results
         .filter((r) => !r.ok)
@@ -1374,16 +1376,22 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
           case "input.audio.start": {
             const current = liveAgent.getStatus();
             const hasSessionGeneration = typeof data.sessionGeneration === "number";
+            const payloadInstanceId =
+              typeof data.serverInstanceId === "string" ? data.serverInstanceId.trim() : "";
+            const hasSessionBinding = hasSessionGeneration || payloadInstanceId.length > 0;
             if (
               hasSessionGeneration &&
               data.sessionGeneration !== current.sessionGeneration
             ) {
               break;
             }
+            if (payloadInstanceId && payloadInstanceId !== current.serverInstanceId) {
+              break;
+            }
             if (current.active) {
               const st = liveAgent.setMicEnabled(true);
               session.emitEvent("live.state", { ...st, eventType: "mic_started" });
-            } else if (!hasSessionGeneration) {
+            } else if (!hasSessionBinding) {
               voiceBridge.start(String(data.language ?? "zh"));
             }
             break;
@@ -1392,10 +1400,16 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
             if (typeof data.audio === "string") {
               const current = liveAgent.getStatus();
               const hasSessionGeneration = typeof data.sessionGeneration === "number";
+              const payloadInstanceId =
+                typeof data.serverInstanceId === "string" ? data.serverInstanceId.trim() : "";
+              const hasSessionBinding = hasSessionGeneration || payloadInstanceId.length > 0;
               if (
                 hasSessionGeneration &&
                 data.sessionGeneration !== current.sessionGeneration
               ) {
+                break;
+              }
+              if (payloadInstanceId && payloadInstanceId !== current.serverInstanceId) {
                 break;
               }
               if (current.active) {
@@ -1410,7 +1424,7 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
                   { pcm16Base64: data.audio, sampleRateHz },
                   sampleRateHz
                 );
-              } else if (!hasSessionGeneration) {
+              } else if (!hasSessionBinding) {
                 voiceBridge.appendAudio(data.audio);
               }
             }
@@ -1419,16 +1433,22 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
           case "input.audio.stop": {
             const current = liveAgent.getStatus();
             const hasSessionGeneration = typeof data.sessionGeneration === "number";
+            const payloadInstanceId =
+              typeof data.serverInstanceId === "string" ? data.serverInstanceId.trim() : "";
+            const hasSessionBinding = hasSessionGeneration || payloadInstanceId.length > 0;
             if (
               hasSessionGeneration &&
               data.sessionGeneration !== current.sessionGeneration
             ) {
               break;
             }
+            if (payloadInstanceId && payloadInstanceId !== current.serverInstanceId) {
+              break;
+            }
             if (current.active) {
               const st = liveAgent.setMicEnabled(false);
               session.emitEvent("live.state", { ...st, eventType: "mic_stopped" });
-            } else if (!hasSessionGeneration) {
+            } else if (!hasSessionBinding) {
               voiceBridge.stop();
             }
             break;

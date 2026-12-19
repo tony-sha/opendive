@@ -1,5 +1,6 @@
 export interface LiveStatusOrdering {
   serverInstanceId?: string;
+  serverStartedAt?: number;
   sessionGeneration?: number;
   statusRevision?: number;
 }
@@ -21,6 +22,7 @@ function finiteNumber(value: unknown): number | undefined {
  */
 export class LiveStatusOrderTracker {
   private instanceId?: string;
+  private instanceStartedAt?: number;
   private generation?: number;
   private revision?: number;
   private readonly retiredInstances = new Set<string>();
@@ -58,12 +60,15 @@ export class LiveStatusOrderTracker {
 
     const incomingGeneration = finiteNumber(incoming.sessionGeneration);
     const incomingRevision = finiteNumber(incoming.statusRevision);
+    const incomingStartedAt = finiteNumber(incoming.serverStartedAt);
     const hasIncomingVersion =
       instance !== undefined ||
+      incomingStartedAt !== undefined ||
       incomingGeneration !== undefined ||
       incomingRevision !== undefined;
     const hasCurrentVersion =
       this.instanceId !== undefined ||
+      this.instanceStartedAt !== undefined ||
       this.generation !== undefined ||
       this.revision !== undefined;
 
@@ -73,14 +78,27 @@ export class LiveStatusOrderTracker {
       }
     } else if (instance && !this.instanceId) {
       this.instanceId = instance;
+      this.instanceStartedAt = incomingStartedAt;
       this.generation = incomingGeneration;
       this.revision = incomingRevision;
     } else if (instance && this.instanceId && instance !== this.instanceId) {
+      const incomingIsNewer = this.isDifferentInstanceNewer(incomingStartedAt);
+      if (!incomingIsNewer) {
+        return false;
+      }
       this.retiredInstances.add(this.instanceId);
       this.instanceId = instance;
+      this.instanceStartedAt = incomingStartedAt;
       this.generation = incomingGeneration;
       this.revision = incomingRevision;
     } else {
+      if (
+        instance === this.instanceId &&
+        incomingStartedAt !== undefined &&
+        this.instanceStartedAt === undefined
+      ) {
+        this.instanceStartedAt = incomingStartedAt;
+      }
       if (incomingGeneration !== undefined && this.generation !== undefined) {
         if (incomingGeneration < this.generation) {
           return false;
@@ -124,6 +142,19 @@ export class LiveStatusOrderTracker {
       this.stopBarrier = false;
     }
     this.acceptedCount += 1;
+    return true;
+  }
+
+  private isDifferentInstanceNewer(incomingStartedAt?: number): boolean {
+    if (incomingStartedAt !== undefined && this.instanceStartedAt !== undefined) {
+      return incomingStartedAt > this.instanceStartedAt;
+    }
+    if (incomingStartedAt !== undefined) {
+      return true;
+    }
+    if (this.instanceStartedAt !== undefined) {
+      return false;
+    }
     return true;
   }
 }

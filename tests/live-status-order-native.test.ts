@@ -5,9 +5,9 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 describe.skipIf(process.platform !== "darwin")(
-  "Native macOS Live status ordering regression",
+  "Native macOS Live status ordering and PCM capture ownership regression",
   () => {
-    it("executes the Swift ordering self-test compiled from OpenDiveMacApp.swift", () => {
+    it("executes Swift ordering and synthetic PCM self-tests without capturing the screen or microphone", () => {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "opendive-live-order-"));
       const binary = path.join(tmpDir, "live-status-order-selftest");
       try {

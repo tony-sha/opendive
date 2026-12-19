@@ -19,6 +19,7 @@ import {
   GEMINI_LIVE_MAX_VIDEO_FPS
 } from "../providers/live/gemini-live.js";
 import {
+  LiveStartError,
   LiveCompanionAgent,
   type LiveCaptureFrameFn,
   type LiveDelegateTaskFn
@@ -46,7 +47,8 @@ export interface LiveRouteSessionLike {
   getLastSnapshot?(): DesktopSnapshot | null;
   submitPrompt?(
     prompt: string,
-    source?: "text" | "voice"
+    source?: "text" | "voice",
+    options?: { signal?: AbortSignal }
   ): Promise<{ results?: Array<{ ok?: boolean; line?: string; error?: string }> } | unknown>;
   getAppGuardrails?(): AppGuardrailsConfig | null;
   getLiveAgent?(): LiveCompanionAgent | undefined;
@@ -307,8 +309,10 @@ export function resolveLiveCompanionAgent(
     const onDelegateTask: LiveDelegateTaskFn | undefined =
       deps.onDelegateTask ??
       (deps.session?.submitPrompt
-        ? async (instruction) => {
-            const res = await deps.session!.submitPrompt!(instruction, "voice");
+        ? async (instruction, context) => {
+            const res = await deps.session!.submitPrompt!(instruction, "voice", {
+              signal: context.signal
+            });
             return { summary: summarizeSessionPromptResult(res) };
           }
         : undefined);
@@ -459,26 +463,49 @@ export async function handleLiveRoutesRequest(
         ok: true,
         status: { ...connectingStatus, nativeAudioPlayback }
       });
-      void outcomePromise.then(() => {
-        emitLiveState();
+      void outcomePromise.then((settled) => {
+        if (!settled.ok) return;
+        const current = agent.getStatus();
+        if (
+          current.serverInstanceId === settled.status.serverInstanceId &&
+          current.sessionGeneration === settled.status.sessionGeneration
+        ) {
+          emitLiveState();
+        }
       });
       return true;
     }
 
     if (!outcome.ok) {
+      const current = agent.getStatus();
+      const failureStatus =
+        outcome.error instanceof LiveStartError ? outcome.error.status : current;
+      const failureIsCurrent =
+        current.serverInstanceId === failureStatus.serverInstanceId &&
+        current.sessionGeneration === failureStatus.sessionGeneration;
       const cleanErr = sanitizeLiveErrorMessage(
         outcome.error instanceof Error ? outcome.error.message : String(outcome.error),
         [apiKey]
       );
-      const nativeAudioPlayback = emitLiveState();
+      const nativeAudioPlayback = deps.hasNativeAudioClient?.() ?? false;
+      if (failureIsCurrent) {
+        emitLiveState();
+      }
       sendJson(res, 502, {
         ok: false,
         error: cleanErr,
-        status: { ...agent.getStatus(), nativeAudioPlayback }
+        status: { ...failureStatus, nativeAudioPlayback }
       });
       return true;
     }
-    const nativeAudioPlayback = emitLiveState();
+    const currentAfterStart = agent.getStatus();
+    const startIsCurrent =
+      currentAfterStart.serverInstanceId === outcome.status.serverInstanceId &&
+      currentAfterStart.sessionGeneration === outcome.status.sessionGeneration;
+    const nativeAudioPlayback = deps.hasNativeAudioClient?.() ?? false;
+    if (startIsCurrent) {
+      emitLiveState();
+    }
     sendJson(res, 200, {
       ok: true,
       status: { ...outcome.status, nativeAudioPlayback }
@@ -490,8 +517,14 @@ export async function handleLiveRoutesRequest(
     const agent = resolveLiveCompanionAgent(deps);
     const status = await agent.stop("stopped_via_api");
     const nativeAudioPlayback = deps.hasNativeAudioClient?.() ?? false;
-    deps.session?.emitEvent?.("live.stopped", { ...status, active: false, nativeAudioPlayback });
-    deps.session?.emitEvent?.("live.state", { ...status, nativeAudioPlayback });
+    const current = agent.getStatus();
+    const stopStillOwnsSession =
+      current.serverInstanceId === status.serverInstanceId &&
+      current.sessionGeneration === status.sessionGeneration;
+    if (stopStillOwnsSession) {
+      deps.session?.emitEvent?.("live.stopped", { ...status, active: false, nativeAudioPlayback });
+      deps.session?.emitEvent?.("live.state", { ...status, nativeAudioPlayback });
+    }
     sendJson(res, 200, { ok: true, status: { ...status, nativeAudioPlayback } });
     return true;
   }
@@ -568,9 +601,12 @@ export async function handleLiveRoutesRequest(
 
     const agent = resolveLiveCompanionAgent(deps);
     const current = agent.getStatus();
+    const payloadInstanceId =
+      typeof body.serverInstanceId === "string" ? body.serverInstanceId.trim() : "";
     if (
-      typeof body.sessionGeneration === "number" &&
-      body.sessionGeneration !== current.sessionGeneration
+      (typeof body.sessionGeneration === "number" &&
+        body.sessionGeneration !== current.sessionGeneration) ||
+      (payloadInstanceId && payloadInstanceId !== current.serverInstanceId)
     ) {
       sendJson(res, 409, {
         ok: false,
@@ -636,9 +672,12 @@ export async function handleLiveRoutesRequest(
 
     const agent = resolveLiveCompanionAgent(deps);
     const current = agent.getStatus();
+    const payloadInstanceId =
+      typeof body.serverInstanceId === "string" ? body.serverInstanceId.trim() : "";
     if (
-      typeof body.sessionGeneration === "number" &&
-      body.sessionGeneration !== current.sessionGeneration
+      (typeof body.sessionGeneration === "number" &&
+        body.sessionGeneration !== current.sessionGeneration) ||
+      (payloadInstanceId && payloadInstanceId !== current.serverInstanceId)
     ) {
       sendJson(res, 409, {
         ok: false,

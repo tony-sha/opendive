@@ -104,6 +104,7 @@ export type LiveEvent =
 
 export interface LiveSessionStatus {
   serverInstanceId?: string;
+  serverStartedAt?: number;
   sessionGeneration?: number;
   statusRevision?: number;
   active: boolean;

@@ -55,6 +55,16 @@ export type LiveCaptureFrameFn = () =>
   | DesktopSnapshot
   | null;
 
+export class LiveStartError extends Error {
+  readonly status: LiveSessionStatus;
+
+  constructor(message: string, status: LiveSessionStatus) {
+    super(message);
+    this.name = "LiveStartError";
+    this.status = status;
+  }
+}
+
 export interface LiveCompanionAgentOptions {
   /** Optional frame capture callback polled in Channel 1 */
   captureFrame?: LiveCaptureFrameFn;
@@ -180,6 +190,8 @@ export class LiveCompanionAgent {
   private startAttempt = 0;
   private pendingConnectAbort: { attempt: number; reject: (err: Error) => void } | null =
     null;
+  private startOperation: { status?: LiveSessionStatus } | null = null;
+  private readonly serverStartedAt = Date.now();
   private readonly serverInstanceId = randomUUID();
   private statusRevision = 0;
 
@@ -244,6 +256,7 @@ export class LiveCompanionAgent {
   getStatus(): LiveSessionStatus {
     return {
       serverInstanceId: this.serverInstanceId,
+      serverStartedAt: this.serverStartedAt,
       sessionGeneration: this.startAttempt,
       // Order snapshots at creation, so a delayed HTTP response cannot undo newer WS state.
       statusRevision: ++this.statusRevision,
@@ -319,9 +332,14 @@ export class LiveCompanionAgent {
 
   async start(startOpts: LiveAgentStartOptions): Promise<LiveSessionStatus> {
     if (this.active || this.adapter) {
-      await this.stop("restarting");
+      // stop revokes ownership synchronously; a slow transport close must not
+      // let this start resume after a newer start/stop operation.
+      void this.stop("restarting");
     }
 
+    const operation: { status?: LiveSessionStatus } = {};
+    this.startOperation = operation;
+    const operationStatus = () => operation.status ?? this.getStatus();
     this.epoch += 1;
     const myEpoch = this.epoch;
     this.startAttempt += 1;
@@ -391,13 +409,17 @@ export class LiveCompanionAgent {
         }
       }
       if (myEpoch !== this.epoch || !this.active) {
-        if (myAttempt === this.startAttempt && this.hasTerminalError()) {
-          throw new Error(this.lastError);
+        const status = operationStatus();
+        if (status.lastError && status.lastErrorRecoverable === false) {
+          throw new LiveStartError(status.lastError, status);
         }
-        return this.getStatus();
+        return status;
       }
       if (this.hasTerminalError()) {
-        throw new Error(this.lastError ?? "Live connection failed");
+        throw new LiveStartError(
+          this.lastError ?? "Live connection failed",
+          operationStatus()
+        );
       }
       this.state = "connected";
       this.model = adapter.model;
@@ -410,10 +432,11 @@ export class LiveCompanionAgent {
       return this.getStatus();
     } catch (err) {
       if (myEpoch !== this.epoch) {
-        if (myAttempt === this.startAttempt && this.hasTerminalError()) {
-          throw new Error(this.lastError);
+        const status = operationStatus();
+        if (status.lastError && status.lastErrorRecoverable === false) {
+          throw new LiveStartError(status.lastError, status);
         }
-        return this.getStatus();
+        return status;
       }
       const fallbackMessage = err instanceof Error ? err.message : String(err);
       if (!this.hasTerminalError()) {
@@ -427,7 +450,7 @@ export class LiveCompanionAgent {
       }
       const message = this.lastError ?? "Live connection failed";
       this.endSession("error", "connect_failed");
-      throw new Error(message);
+      throw new LiveStartError(message, operationStatus());
     }
   }
 
@@ -450,6 +473,8 @@ export class LiveCompanionAgent {
 
     const adapter = this.adapter;
     this.cleanupSessionResources();
+    const stopStatus = this.getStatus();
+    if (this.startOperation) this.startOperation.status = stopStatus;
     if (adapter) {
       try {
         await adapter.close(reason);
@@ -458,7 +483,7 @@ export class LiveCompanionAgent {
       }
     }
 
-    return this.getStatus();
+    return stopStatus;
   }
 
   /**
@@ -932,6 +957,7 @@ export class LiveCompanionAgent {
     this.delegationControllers.clear();
     this.pendingDelegations = 0;
     this.abortPendingConnect(this.lastError ?? "Live session ended");
+    if (this.startOperation) this.startOperation.status = this.getStatus();
     if (adapter) {
       try {
         void Promise.resolve(adapter.close(reason)).catch(() => {});

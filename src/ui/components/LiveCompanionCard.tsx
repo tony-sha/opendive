@@ -88,6 +88,7 @@ export interface LiveTranscriptItem {
 
 export interface LiveCompanionStatus {
   serverInstanceId?: string;
+  serverStartedAt?: number;
   sessionGeneration?: number;
   statusRevision?: number;
   active: boolean;
@@ -261,6 +262,11 @@ export function normalizeLiveStatus(raw: unknown, fallbackProvider = "gemini-liv
     serverInstanceId:
       typeof inner.serverInstanceId === "string" && inner.serverInstanceId.trim()
         ? inner.serverInstanceId.trim()
+        : undefined,
+    serverStartedAt:
+      typeof inner.serverStartedAt === "number" &&
+      Number.isFinite(inner.serverStartedAt)
+        ? inner.serverStartedAt
         : undefined,
     sessionGeneration:
       typeof inner.sessionGeneration === "number" &&
