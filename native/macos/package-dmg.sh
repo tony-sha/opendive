@@ -47,11 +47,27 @@ ditto "$APP_DIR" "$STAGING_DIR/OpenDive.app"
 ln -s /Applications "$STAGING_DIR/Applications"
 find "$STAGING_DIR" -name ".DS_Store" -delete
 
+# APFS compression can make du understate the space needed when files are copied
+# into the image. Round logical sizes to 4 KiB, including directory/link overhead,
+# and use whichever estimate is larger before reserving 20% + 32 MiB for the FS.
+STAGING_ALLOCATED_KB="$(du -sk "$STAGING_DIR" | awk '{print $1}')"
+STAGING_LOGICAL_KB="$(find "$STAGING_DIR" -exec stat -f '%z' {} + | awk '
+  { blocks = int(($1 + 4095) / 4096); kb += (blocks > 0 ? blocks : 1) * 4 }
+  END { printf "%.0f\n", kb }
+')"
+STAGING_KB="$STAGING_ALLOCATED_KB"
+if (( STAGING_LOGICAL_KB > STAGING_KB )); then
+  STAGING_KB="$STAGING_LOGICAL_KB"
+fi
+DMG_SIZE_MB=$(( (STAGING_KB + (STAGING_KB + 4) / 5 + 32768 + 1023) / 1024 ))
+echo "  -> 镜像容量: ${DMG_SIZE_MB} MiB (staging: ${STAGING_ALLOCATED_KB} KiB allocated, ${STAGING_LOGICAL_KB} KiB logical + overhead)"
+
 echo "[3/4] 生成压缩镜像 $DMG_OUT..."
 rm -f "$DMG_OUT"
 hdiutil create \
   -volname "OpenDive" \
   -srcfolder "$STAGING_DIR" \
+  -size "${DMG_SIZE_MB}m" \
   -ov \
   -format UDZO \
   "$DMG_OUT"

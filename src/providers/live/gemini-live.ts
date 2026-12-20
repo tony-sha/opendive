@@ -7,9 +7,10 @@ import {
   buildLiveSystemInstruction,
   DELEGATE_DESKTOP_TASK_TOOL,
   INSPECT_SCREEN_HD_TOOL,
+  isRecoverableLiveError,
   normalizeAudioInput,
   parseToolCallArgs,
-  sanitizeLiveSecretText,
+  sanitizeLiveErrorMessage,
   stripDataUrlPrefix,
   type LiveAudioChunkInput,
   type LiveConnectConfig,
@@ -299,11 +300,13 @@ export class GeminiLiveAdapter extends BaseLiveWsAdapter {
       const errObj = payload.error as Record<string, unknown>;
       const rawMsg =
         typeof errObj.message === "string" ? errObj.message : "Gemini Live error";
+      const code = typeof errObj.status === "string" ? errObj.status : undefined;
+      const cleanMsg = sanitizeLiveErrorMessage(rawMsg, [this.apiKey]);
       this.emit({
         type: "error",
-        message: sanitizeLiveSecretText(rawMsg, [this.apiKey]),
-        code: typeof errObj.status === "string" ? errObj.status : undefined,
-        recoverable: true,
+        message: cleanMsg,
+        code,
+        recoverable: isRecoverableLiveError(code, cleanMsg),
         timestamp: now
       });
       return;

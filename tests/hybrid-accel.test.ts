@@ -71,6 +71,65 @@ function makeSnapshot(overrides: Partial<DesktopSnapshot> = {}): DesktopSnapshot
 }
 
 describe("Hybrid Acceleration: Zero-Screenshot Fast-Path, AX Direct & WS Events", () => {
+  it("returns an aborted dispatch result when cancellation arrives during fallback typing", async () => {
+    let releaseTyping!: () => void;
+    const typingFinished = new Promise<void>((resolve) => {
+      releaseTyping = resolve;
+    });
+    const controller = new AbortController();
+    const typeText = vi.fn(async () => {
+      await typingFinished;
+    });
+    const snapshot = makeSnapshot({
+      elements: [
+        {
+          id: "ax_input",
+          somId: 2,
+          role: "textfield",
+          label: "Search",
+          x: 240,
+          y: 100,
+          width: 220,
+          height: 34
+        }
+      ]
+    });
+    const adapter: DesktopAdapter = {
+      platform: "macos",
+      captureSnapshot: vi.fn(async () => snapshot),
+      move: vi.fn(async () => {}),
+      click: vi.fn(async () => {}),
+      mouseDown: vi.fn(async () => {}),
+      mouseUp: vi.fn(async () => {}),
+      drag: vi.fn(async () => {}),
+      scroll: vi.fn(async () => {}),
+      typeText,
+      pressKey: vi.fn(async () => {}),
+      keyDown: vi.fn(async () => {}),
+      keyUp: vi.fn(async () => {}),
+      releaseAll: vi.fn(async () => {}),
+      openApp: vi.fn(async () => {})
+    };
+
+    const dispatch = new HybridExecutor().dispatchText(
+      adapter,
+      { kind: "text", raw: "text #2 hello", content: "hello", somId: 2 },
+      snapshot,
+      0,
+      undefined,
+      { signal: controller.signal }
+    );
+    await vi.waitFor(() => expect(typeText).toHaveBeenCalledTimes(1));
+    controller.abort();
+    releaseTyping();
+
+    await expect(dispatch).resolves.toMatchObject({
+      method: "aborted",
+      usedAxDirect: false,
+      usedVisionFallback: false
+    });
+  });
+
   it("matches bilingual URL, common app, and high-frequency shortcut fast-paths while excluding lock screen and multi-step prompts", () => {
     const exec = new HybridExecutor();
 
@@ -805,5 +864,261 @@ rl.on("line", (line) => {
     } finally {
       macAdapter.dispose();
     }
+  });
+
+  it("blocks fallback side effects when cancelled during axSetValue or dispatchClick", async () => {
+    const nativeSnapshot = makeSnapshot({
+      frontmostWindow: {
+        id: "w-native",
+        app: "Notes",
+        bundleId: "com.apple.Notes",
+        title: "Notes",
+        x: 0,
+        y: 0,
+        width: 1000,
+        height: 800,
+        focused: true
+      },
+      elements: [
+        {
+          id: "ax_input",
+          somId: 1,
+          role: "textarea",
+          label: "Editor",
+          x: 100,
+          y: 120,
+          width: 400,
+          height: 200,
+          secure: false
+        },
+        {
+          id: "ax_btn",
+          somId: 2,
+          role: "button",
+          label: "Save",
+          x: 600,
+          y: 120,
+          width: 90,
+          height: 32,
+          secure: false
+        }
+      ]
+    });
+
+    // 1. Cancelled during axSetValue -> no fallback click/typeText
+    const textAbort = new AbortController();
+    const textClickMock = vi.fn(async () => {});
+    const textTypeMock = vi.fn(async () => {});
+    const textAdapter: DesktopAdapter = {
+      platform: "macos",
+      async captureSnapshot() {
+        return nativeSnapshot;
+      },
+      async move() {},
+      click: textClickMock,
+      async mouseDown() {},
+      async mouseUp() {},
+      async drag() {},
+      async scroll() {},
+      typeText: textTypeMock,
+      async pressKey() {},
+      async keyDown() {},
+      async keyUp() {},
+      async releaseAll() {},
+      async openApp() {},
+      async axSetValue() {
+        textAbort.abort();
+        return { ok: false, fallbackNeeded: true, reason: "cancelled_mid_ax" };
+      }
+    };
+    const executor = new HybridExecutor();
+    const textRes = await executor.dispatchText(
+      textAdapter,
+      { kind: "text", raw: "text hello", content: "hello", somId: 1, x: 200, y: 200, submit: true },
+      nativeSnapshot,
+      0,
+      nativeSnapshot.elements[0],
+      { focusByClick: true, signal: textAbort.signal, isCurrent: () => !textAbort.signal.aborted }
+    );
+    expect(textRes.method).toBe("aborted");
+    expect(textRes.usedAxDirect).toBe(false);
+    expect(textRes.usedVisionFallback).toBe(false);
+    expect(textClickMock).not.toHaveBeenCalled();
+    expect(textTypeMock).not.toHaveBeenCalled();
+
+    // 2. Cancelled during axPress -> no fallback click
+    const clickAbort = new AbortController();
+    const fallbackClickMock = vi.fn(async () => {});
+    const axPressMock = vi.fn(async () => {
+      clickAbort.abort();
+      return { ok: false, fallbackNeeded: true, reason: "cancelled_mid_press" };
+    });
+    const clickAdapter: DesktopAdapter = {
+      platform: "macos",
+      async captureSnapshot() {
+        return nativeSnapshot;
+      },
+      async move() {},
+      click: fallbackClickMock,
+      async mouseDown() {},
+      async mouseUp() {},
+      async drag() {},
+      async scroll() {},
+      async typeText() {},
+      async pressKey() {},
+      async keyDown() {},
+      async keyUp() {},
+      async releaseAll() {},
+      async openApp() {},
+      axPress: axPressMock
+    };
+    const clickRes1 = await executor.dispatchClick(
+      clickAdapter,
+      { kind: "click", raw: "click #2", button: "left", count: 1, somId: 2, x: 645, y: 136 },
+      nativeSnapshot,
+      nativeSnapshot.elements[1],
+      { signal: clickAbort.signal, isCurrent: () => true }
+    );
+    expect(clickRes1.method).toBe("aborted");
+    expect(fallbackClickMock).not.toHaveBeenCalled();
+
+    // 3. Stale isCurrent() before dispatchClick -> neither axPress nor click executes
+    axPressMock.mockClear();
+    const clickRes2 = await executor.dispatchClick(
+      clickAdapter,
+      { kind: "click", raw: "click #2", button: "left", count: 1, somId: 2, x: 645, y: 136 },
+      nativeSnapshot,
+      nativeSnapshot.elements[1],
+      { isCurrent: () => false }
+    );
+    expect(clickRes2.method).toBe("aborted");
+    expect(axPressMock).not.toHaveBeenCalled();
+    expect(fallbackClickMock).not.toHaveBeenCalled();
+  });
+
+  it("short-circuits DesktopSession execution on method === 'aborted' without mutating state or running observe/verify", async () => {
+    const inputSnapshot = makeSnapshot({
+      frontmostWindow: {
+        id: "w-notes",
+        app: "Notes",
+        bundleId: "com.apple.Notes",
+        title: "Notes",
+        x: 0,
+        y: 0,
+        width: 1000,
+        height: 800,
+        focused: true
+      },
+      elements: [
+        {
+          id: "ax_field",
+          somId: 1,
+          role: "textfield",
+          label: "Body",
+          x: 100,
+          y: 120,
+          width: 400,
+          height: 40,
+          secure: false
+        }
+      ]
+    });
+
+    const captureMock = vi.fn(async () => inputSnapshot);
+    const getFocusedStateMock = vi.fn(async () => ({
+      frameHash: "h-after",
+      elements: inputSnapshot.elements
+    }));
+    const fallbackClickMock = vi.fn(async () => {});
+    const fallbackTypeMock = vi.fn(async () => {});
+    let capturesBeforeAx = 0;
+    let focusedBeforeAx = 0;
+
+    let sessionRef: DesktopSession | null = null;
+    const adapter: DesktopAdapter = {
+      platform: "macos",
+      captureSnapshot: captureMock,
+      getFocusedState: getFocusedStateMock,
+      async move() {},
+      click: fallbackClickMock,
+      async mouseDown() {},
+      async mouseUp() {},
+      async drag() {},
+      async scroll() {},
+      typeText: fallbackTypeMock,
+      async pressKey() {},
+      async keyDown() {},
+      async keyUp() {},
+      async releaseAll() {},
+      async openApp() {},
+      async axSetValue() {
+        capturesBeforeAx = captureMock.mock.calls.length;
+        focusedBeforeAx = getFocusedStateMock.mock.calls.length;
+        // Cancel mid-flight while axSetValue is running
+        void sessionRef?.emergencyStop("test", "aborted_mid_ax");
+        return { ok: false, fallbackNeeded: true, reason: "aborted_mid_ax" };
+      }
+    };
+
+    const session = new DesktopSession({
+      adapter,
+      providerResolver: () => ({ id: "test:unused", name: "Unused", async *streamPlan() {} }),
+      settings: { clickQuietPeriodMs: 0 }
+    });
+    sessionRef = session;
+
+    const internal = session as unknown as {
+      hasTypedInCurrentTask: boolean;
+      lastTypedText: string | null;
+      lastInputFocusPoint: { x: number; y: number } | null;
+      currentAccelHits: { instant: number; axDirect: number; visionFallback: number };
+      activeAbort: AbortController | null;
+      store: {
+        createTask(prompt: string, source?: "text" | "voice"): { id: number };
+        getTask(id: number): { commandCount: number } | null;
+      };
+      executeRawLine(
+        rawLine: string,
+        index: number,
+        observationMs: number,
+        transportMs: number,
+        inferenceMs: number,
+        source: "instant" | "model" | "mcp",
+        signal: AbortSignal
+      ): Promise<{ ok: boolean; skipped?: boolean; reason?: string }>;
+    };
+    const activeTask = internal.store.createTask("abort-regression", "text");
+    const abort = new AbortController();
+    internal.activeAbort = abort;
+
+    const cmdResult = await internal.executeRawLine(
+      "text secret-draft",
+      0,
+      0,
+      0,
+      0,
+      "model",
+      abort.signal
+    );
+    expect(cmdResult).toMatchObject({
+      ok: false,
+      skipped: true,
+      reason: "aborted"
+    });
+    // Zero post-action observe or verify calls after method === "aborted"
+    expect(capturesBeforeAx).toBe(1);
+    expect(captureMock).toHaveBeenCalledTimes(1);
+    expect(getFocusedStateMock).toHaveBeenCalledTimes(focusedBeforeAx);
+    expect(fallbackClickMock).not.toHaveBeenCalled();
+    expect(fallbackTypeMock).not.toHaveBeenCalled();
+    expect(internal.hasTypedInCurrentTask).toBe(false);
+    expect(internal.lastTypedText).toBeNull();
+    expect(internal.lastInputFocusPoint).toBeNull();
+    expect(internal.currentAccelHits).toEqual({
+      instant: 0,
+      axDirect: 0,
+      visionFallback: 0
+    });
+    expect(internal.store.getTask(activeTask.id)?.commandCount ?? 0).toBe(0);
   });
 });

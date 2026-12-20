@@ -110,6 +110,19 @@ export interface BrowserActionExecutionResult {
   error?: string;
 }
 
+export interface HybridDispatchClickOptions {
+  forceCgEvent?: boolean;
+  signal?: AbortSignal;
+  isCurrent?: () => boolean;
+}
+
+export interface HybridDispatchTextOptions {
+  forceCgEvent?: boolean;
+  focusByClick?: boolean;
+  signal?: AbortSignal;
+  isCurrent?: () => boolean;
+}
+
 export const PRESSABLE_AX_ROLES = new Set<string>([
   "button",
   "link",
@@ -1081,8 +1094,19 @@ export class HybridExecutor {
     cmd: Extract<OpenDiveCommand, { kind: "click" }>,
     snapshot: DesktopSnapshot,
     resolvedElement?: AxElement,
-    options?: { forceCgEvent?: boolean }
+    options?: HybridDispatchClickOptions
   ): Promise<HybridDispatchResult> {
+    const canContinue = () =>
+      !options?.signal?.aborted && options?.isCurrent?.() !== false;
+    const abortedResult = (): HybridDispatchResult => ({
+      channel: "vision",
+      method: "aborted",
+      usedAxDirect: false,
+      usedVisionFallback: false
+    });
+
+    if (!canContinue()) return abortedResult();
+
     const tx = cmd.x ?? snapshot.cursor.x;
     const ty = cmd.y ?? snapshot.cursor.y;
 
@@ -1107,6 +1131,7 @@ export class HybridExecutor {
         title: hitElement?.label,
         index: cmd.somId ?? hitElement?.somId
       });
+      if (!canContinue()) return abortedResult();
       if (axRes.ok) {
         return {
           channel: "ax_direct",
@@ -1120,6 +1145,7 @@ export class HybridExecutor {
       }
     }
 
+    if (!canContinue()) return abortedResult();
     if (adapter.axPress) {
       await adapter.click(tx, ty, cmd.button, cmd.count, {
         somId: cmd.somId,
@@ -1129,6 +1155,7 @@ export class HybridExecutor {
     } else {
       await adapter.click(tx, ty, cmd.button, cmd.count);
     }
+    if (!canContinue()) return abortedResult();
     return {
       channel: "vision",
       method: "cgevent-click",
@@ -1147,8 +1174,19 @@ export class HybridExecutor {
     snapshot: DesktopSnapshot,
     delayMs: number,
     resolvedElement?: AxElement,
-    options?: { forceCgEvent?: boolean; focusByClick?: boolean }
+    options?: HybridDispatchTextOptions
   ): Promise<HybridDispatchResult> {
+    const canContinue = () =>
+      !options?.signal?.aborted && options?.isCurrent?.() !== false;
+    const abortedResult = (): HybridDispatchResult => ({
+      channel: "vision",
+      method: "aborted",
+      usedAxDirect: false,
+      usedVisionFallback: false
+    });
+
+    if (!canContinue()) return abortedResult();
+
     const hitElement =
       resolvedElement ??
       (cmd.somId !== undefined
@@ -1179,6 +1217,7 @@ export class HybridExecutor {
         focus: true,
         submit: cmd.submit ?? false
       });
+      if (!canContinue()) return abortedResult();
       if (axRes.ok) {
         return {
           channel: "ax_direct",
@@ -1192,14 +1231,17 @@ export class HybridExecutor {
       }
     }
 
+    if (!canContinue()) return abortedResult();
     if (options?.focusByClick && typeof cmd.x === "number" && typeof cmd.y === "number") {
       await adapter.click(cmd.x, cmd.y, "left", 1, {
         somId: cmd.somId,
         element: hitElement,
         skipAx: true
       });
+      if (!canContinue()) return abortedResult();
     }
 
+    if (!canContinue()) return abortedResult();
     if (adapter.axSetValue) {
       await adapter.typeText(cmd.content, delayMs, {
         somId: cmd.somId,
@@ -1212,6 +1254,7 @@ export class HybridExecutor {
     } else {
       await adapter.typeText(cmd.content, delayMs);
     }
+    if (!canContinue()) return abortedResult();
     return {
       channel: "vision",
       method: "paste-type",

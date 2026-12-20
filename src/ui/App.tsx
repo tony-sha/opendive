@@ -624,6 +624,7 @@ export const App: React.FC = () => {
               onSendWs={sendWs}
               platform={platform ?? "macos"}
               nativeAudioPlayback={nativeAudioPlayback}
+              wsConnected={connected}
             />
 
             <GlassComposer
