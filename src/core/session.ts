@@ -798,7 +798,9 @@ export class DesktopSession extends EventEmitter {
     this.workflowEngine?.cancelActiveRuns(reason);
     if (this.liveAgent?.getStatus().active) {
       void this.liveAgent.stop(scope).catch(() => {});
+      const liveStatus = this.liveAgent.getStatus();
       this.emitEvent("live.stopped", {
+        ...liveStatus,
         active: false,
         scope,
         reason
@@ -889,6 +891,7 @@ export class DesktopSession extends EventEmitter {
     options?: {
       includeClipboard?: boolean;
       clipboardContext?: ClipboardContext;
+      signal?: AbortSignal;
     }
   ): Promise<{
     taskId: number;
@@ -903,7 +906,7 @@ export class DesktopSession extends EventEmitter {
     browserData?: Record<string, unknown>;
   }> {
     const trimmed = prompt.trim();
-    if (!trimmed) {
+    if (!trimmed || options?.signal?.aborted) {
       return {
         taskId: 0,
         results: [],
@@ -938,6 +941,18 @@ export class DesktopSession extends EventEmitter {
     }
 
     const abort = new AbortController();
+    const externalSignal = options?.signal;
+    const onExternalAbort = () => {
+      if (!abort.signal.aborted) {
+        abort.abort(externalSignal?.reason ?? new Error("Live delegation cancelled"));
+      }
+    };
+    if (externalSignal) {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+    const cleanupExternalAbort = () => {
+      externalSignal?.removeEventListener("abort", onExternalAbort);
+    };
     this.activeAbort = abort;
     this.launcherState = "working";
     this.currentAccelHits = createEmptyAccelHits();
@@ -960,58 +975,82 @@ export class DesktopSession extends EventEmitter {
 
     let snapshot: DesktopSnapshot;
     let observationMs = 0;
-    if (skipScreenshots) {
-      snapshot = this.getCachedOrSyntheticSnapshot();
-    } else {
-      const tObsStart = performance.now();
-      snapshot = await this.observe();
-      const leadingApp = extractLeadingAppLaunchTarget(trimmed);
-      if (
-        leadingApp &&
-        !snapshot.privacyBlocked &&
-        !doesFrontmostMatchApp(
-          snapshot.frontmostWindow?.app,
-          snapshot.frontmostWindow?.bundleId,
-          leadingApp
-        )
-      ) {
-        await this.adapter.openApp(leadingApp).catch(() => {});
-        await this.sleepInterruptible(260, abort.signal);
-        if (!abort.signal.aborted) {
-          snapshot = await this.observe();
-        }
-      }
-      observationMs = Math.round((performance.now() - tObsStart) * 10) / 10;
-    }
-
-    const availProviders: Array<string | ProviderDescriptor> = this.availableProvidersResolver
-      ? this.availableProvidersResolver()
-      : [
-          this.settings.provider,
-          ...(this.settings.fallbackProvider?.trim() ? [this.settings.fallbackProvider.trim()] : [])
-        ];
+    let availProviders: Array<string | ProviderDescriptor> = [];
     const routerCfg = this.adaptiveRouter.getConfig();
     let routedPrimarySpec = this.settings.provider;
     let routedReason: string | undefined;
-    if (!fastMatch && routerCfg.enabled) {
-      const rec = this.adaptiveRouter.recommendModel({
-        instruction: trimmed,
-        foregroundApp: snapshot.frontmostWindow?.app ?? null,
-        availableProviders: availProviders,
-        currentProvider: this.settings.provider,
-        fallbackProvider: this.settings.fallbackProvider?.trim() || undefined,
-        context: {
-          foregroundApp: snapshot.frontmostWindow?.app ?? null,
-          bundleId: snapshot.frontmostWindow?.bundleId ?? null,
-          windowTitle: snapshot.frontmostWindow?.title ?? null,
-          mode: this.settings.mode,
-          elementCount: snapshot.elements.length
+    try {
+      if (skipScreenshots) {
+        snapshot = this.getCachedOrSyntheticSnapshot();
+      } else {
+        const tObsStart = performance.now();
+        snapshot = await this.observe();
+        const leadingApp = extractLeadingAppLaunchTarget(trimmed);
+        if (
+          leadingApp &&
+          !abort.signal.aborted &&
+          !snapshot.privacyBlocked &&
+          !doesFrontmostMatchApp(
+            snapshot.frontmostWindow?.app,
+            snapshot.frontmostWindow?.bundleId,
+            leadingApp
+          )
+        ) {
+          await this.adapter.openApp(leadingApp).catch(() => {});
+          await this.sleepInterruptible(260, abort.signal);
+          if (!abort.signal.aborted) {
+            snapshot = await this.observe();
+          }
         }
-      });
-      if (rec.selectedProvider) {
-        routedPrimarySpec = rec.selectedProvider;
-        routedReason = rec.reason;
+        observationMs = Math.round((performance.now() - tObsStart) * 10) / 10;
       }
+      if (abort.signal.aborted) {
+        cleanupExternalAbort();
+        if (this.activeAbort === abort) {
+          this.activeAbort = null;
+          this.launcherState = "visible";
+        }
+        return {
+          taskId: 0,
+          results: [],
+          usedInstant: false,
+          usedMacro: false,
+          accelHits: createEmptyAccelHits()
+        };
+      }
+      availProviders = this.availableProvidersResolver
+        ? this.availableProvidersResolver()
+        : [
+            this.settings.provider,
+            ...(this.settings.fallbackProvider?.trim() ? [this.settings.fallbackProvider.trim()] : [])
+          ];
+      if (!fastMatch && routerCfg.enabled) {
+        const rec = this.adaptiveRouter.recommendModel({
+          instruction: trimmed,
+          foregroundApp: snapshot.frontmostWindow?.app ?? null,
+          availableProviders: availProviders,
+          currentProvider: this.settings.provider,
+          fallbackProvider: this.settings.fallbackProvider?.trim() || undefined,
+          context: {
+            foregroundApp: snapshot.frontmostWindow?.app ?? null,
+            bundleId: snapshot.frontmostWindow?.bundleId ?? null,
+            windowTitle: snapshot.frontmostWindow?.title ?? null,
+            mode: this.settings.mode,
+            elementCount: snapshot.elements.length
+          }
+        });
+        if (rec.selectedProvider) {
+          routedPrimarySpec = rec.selectedProvider;
+          routedReason = rec.reason;
+        }
+      }
+    } catch (err) {
+      cleanupExternalAbort();
+      if (this.activeAbort === abort) {
+        this.activeAbort = null;
+        this.launcherState = "visible";
+      }
+      throw err;
     }
 
     const task = this.store.createTask(trimmed);
@@ -1868,6 +1907,7 @@ export class DesktopSession extends EventEmitter {
         }
       }
     } finally {
+      cleanupExternalAbort();
       const isActiveOwner = this.activeAbort === abort;
       if (isActiveOwner) {
         this.steerController.finishRun();
@@ -3105,8 +3145,28 @@ export class DesktopSession extends EventEmitter {
     }
   ): Promise<CommandResult> {
     const tStart = performance.now();
+    if (signal.aborted) {
+      return {
+        index,
+        raw: rawLine,
+        ok: false,
+        skipped: true,
+        reason: "aborted",
+        durationMs: 0
+      };
+    }
     const skipObserve = Boolean(execOptions?.skipObserve);
     const snapshot = skipObserve ? this.getCachedOrSyntheticSnapshot() : await this.observe();
+    if (signal.aborted) {
+      return {
+        index,
+        raw: rawLine,
+        ok: false,
+        skipped: true,
+        reason: "aborted",
+        durationMs: Math.round((performance.now() - tStart) * 10) / 10
+      };
+    }
     const parsed = parseOpenDiveLine(rawLine, this.holdState, snapshot.dimensions);
 
     if (parsed.ignored) {
@@ -3511,6 +3571,25 @@ export class DesktopSession extends EventEmitter {
     const forceCgEvent =
       Boolean(execOptions?.forceCgEvent) ||
       Boolean(activeZoom && resolvedElement === undefined);
+    if (signal.aborted) {
+      const durationMs = Math.round((performance.now() - tStart) * 10) / 10;
+      this.recordHistoryStep(
+        cmd.raw,
+        execOptions?.channelOverride ?? "vision",
+        durationMs,
+        false,
+        "aborted",
+        undefined
+      );
+      return {
+        index,
+        raw: rawLine,
+        ok: false,
+        skipped: true,
+        reason: "aborted",
+        durationMs
+      };
+    }
     try {
       dispatchMeta = await this.dispatchCommand(
         cmd,
@@ -3520,6 +3599,25 @@ export class DesktopSession extends EventEmitter {
         forceCgEvent,
         semanticFocusByClick
       );
+      if (dispatchMeta.method === "aborted") {
+        const durationMs = Math.round((performance.now() - tStart) * 10) / 10;
+        this.recordHistoryStep(
+          cmd.raw,
+          execOptions?.channelOverride ?? "vision",
+          durationMs,
+          false,
+          "aborted",
+          undefined
+        );
+        return {
+          index,
+          raw: rawLine,
+          ok: false,
+          skipped: true,
+          reason: "aborted",
+          durationMs
+        };
+      }
       if (cmd.kind === "text") {
         this.hasTypedInCurrentTask = true;
         this.lastTypedText = cmd.content;
@@ -3752,6 +3850,14 @@ export class DesktopSession extends EventEmitter {
     countForAccel: boolean;
     outputNote?: string;
   }> {
+    if (signal.aborted) {
+      return {
+        channel: "vision",
+        method: "aborted",
+        countForAccel: false,
+        outputNote: "aborted"
+      };
+    }
     switch (cmd.kind) {
       case "move": {
         const tx = cmd.relativeX ? snapshot.cursor.x + cmd.x : cmd.x;
@@ -3781,8 +3887,15 @@ export class DesktopSession extends EventEmitter {
           cmd,
           snapshot,
           resolvedElement,
-          forceCgEvent ? { forceCgEvent: true } : undefined
+          {
+            ...(forceCgEvent ? { forceCgEvent: true } : {}),
+            signal,
+            isCurrent: () => this.activeAbort?.signal === signal
+          }
         );
+        if (res.method === "aborted") {
+          return { channel: res.channel, method: "aborted", countForAccel: false };
+        }
         const clickedEl = resolvedElement ?? findSmallestAxElementAtPoint(snapshot.elements, tx, ty);
         if (clickedEl && INPUT_AX_ROLES.has(clickedEl.role.toLowerCase())) {
           this.lastInputFocusPoint = resolvedElement
@@ -3840,9 +3953,14 @@ export class DesktopSession extends EventEmitter {
           resolvedElement,
           {
             ...(forceCgEvent ? { forceCgEvent: true } : {}),
-            ...(focusByClick ? { focusByClick: true } : {})
+            ...(focusByClick ? { focusByClick: true } : {}),
+            signal,
+            isCurrent: () => this.activeAbort?.signal === signal
           }
         );
+        if (res.method === "aborted") {
+          return { channel: res.channel, method: "aborted", countForAccel: false };
+        }
         if (resolvedElement && INPUT_AX_ROLES.has(resolvedElement.role.toLowerCase())) {
           this.lastInputFocusPoint = getElementCenter(resolvedElement);
         } else {

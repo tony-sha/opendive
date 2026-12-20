@@ -9,6 +9,7 @@ import {
   evaluateAppGuardrail,
   type AppGuardrailsConfig
 } from "../../core/app-guardrails.js";
+import { randomUUID } from "node:crypto";
 import { normalizeDisplayTarget } from "../../core/ask-screen.js";
 import { checkPrivacyShield } from "../../core/safety.js";
 import type { DesktopSnapshot, DisplayTargetMode } from "../../core/types.js";
@@ -17,7 +18,7 @@ import { OpenAILiveAdapter } from "./openai-live.js";
 import { QwenOmniLiveAdapter } from "./qwen-omni-live.js";
 import {
   computeLiveFrameHash,
-  sanitizeLiveSecretText,
+  sanitizeLiveErrorMessage,
   type LiveAudioChunkInput,
   type LiveConnectConfig,
   type LiveConnectionState,
@@ -53,6 +54,16 @@ export type LiveCaptureFrameFn = () =>
   | LiveVideoFrameInput
   | DesktopSnapshot
   | null;
+
+export class LiveStartError extends Error {
+  readonly status: LiveSessionStatus;
+
+  constructor(message: string, status: LiveSessionStatus) {
+    super(message);
+    this.name = "LiveStartError";
+    this.status = status;
+  }
+}
 
 export interface LiveCompanionAgentOptions {
   /** Optional frame capture callback polled in Channel 1 */
@@ -173,9 +184,16 @@ export class LiveCompanionAgent {
   private unsubscribeAdapter: (() => void) | null = null;
   private videoTimer: ReturnType<typeof setTimeout> | null = null;
   private videoLoopActive = false;
-  private videoTickInFlight = false;
+  private videoTickInFlightEpoch: number | null = null;
   private audioQueue: Promise<void> = Promise.resolve();
   private epoch = 0;
+  private startAttempt = 0;
+  private pendingConnectAbort: { attempt: number; reject: (err: Error) => void } | null =
+    null;
+  private startOperation: { status?: LiveSessionStatus } | null = null;
+  private readonly serverStartedAt = Date.now();
+  private readonly serverInstanceId = randomUUID();
+  private statusRevision = 0;
 
   // Strictly OFF by default (zero implicit mic invariant)
   private active = false;
@@ -196,6 +214,12 @@ export class LiveCompanionAgent {
   private lastTranscript?: string;
   private lastAssistantText?: string;
   private lastError?: string;
+  private lastErrorCode?: string;
+  private lastErrorProvider?: LiveProviderKind;
+  private lastErrorModel?: string;
+  private lastErrorAttempt?: number;
+  private lastErrorRecoverable?: boolean;
+  private lastErrorAt?: number;
 
   private lastSentFrameHash: string | null = null;
   private lastFrameSentAt = -Infinity;
@@ -231,6 +255,11 @@ export class LiveCompanionAgent {
 
   getStatus(): LiveSessionStatus {
     return {
+      serverInstanceId: this.serverInstanceId,
+      serverStartedAt: this.serverStartedAt,
+      sessionGeneration: this.startAttempt,
+      // Order snapshots at creation, so a delayed HTTP response cannot undo newer WS state.
+      statusRevision: ++this.statusRevision,
       active: this.active,
       state: this.state,
       provider: this.provider,
@@ -250,17 +279,71 @@ export class LiveCompanionAgent {
       ...(this.lastAssistantText !== undefined
         ? { lastAssistantText: this.lastAssistantText }
         : {}),
-      ...(this.lastError !== undefined ? { lastError: this.lastError } : {})
+      ...(this.lastError !== undefined ? { lastError: this.lastError } : {}),
+      ...(this.lastErrorCode !== undefined ? { lastErrorCode: this.lastErrorCode } : {}),
+      ...(this.lastErrorProvider !== undefined
+        ? { lastErrorProvider: this.lastErrorProvider }
+        : {}),
+      ...(this.lastErrorModel !== undefined ? { lastErrorModel: this.lastErrorModel } : {}),
+      ...(this.lastErrorAttempt !== undefined
+        ? { lastErrorAttempt: this.lastErrorAttempt }
+        : {}),
+      ...(this.lastErrorRecoverable !== undefined
+        ? { lastErrorRecoverable: this.lastErrorRecoverable }
+        : {}),
+      ...(this.lastErrorAt !== undefined ? { lastErrorAt: this.lastErrorAt } : {})
     };
+  }
+
+  private clearError(): void {
+    this.lastError = undefined;
+    this.lastErrorCode = undefined;
+    this.lastErrorProvider = undefined;
+    this.lastErrorModel = undefined;
+    this.lastErrorAttempt = undefined;
+    this.lastErrorRecoverable = undefined;
+    this.lastErrorAt = undefined;
+  }
+
+  private hasTerminalError(): boolean {
+    return this.lastError !== undefined && this.lastErrorRecoverable === false;
+  }
+
+  private recordError(params: {
+    message: string;
+    code?: string;
+    recoverable: boolean;
+    timestamp?: number;
+    provider?: LiveProviderKind | null;
+    model?: string | null;
+    attempt?: number;
+  }): void {
+    const cleanMessage = sanitizeLiveErrorMessage(params.message, this.activeSecrets);
+    this.lastError = cleanMessage || "Live companion error";
+    this.lastErrorCode = params.code
+      ? sanitizeLiveErrorMessage(params.code, this.activeSecrets, 80)
+      : undefined;
+    this.lastErrorProvider = params.provider ?? this.provider ?? undefined;
+    this.lastErrorModel = params.model ?? this.model ?? undefined;
+    this.lastErrorAttempt = params.attempt ?? this.startAttempt;
+    this.lastErrorRecoverable = params.recoverable;
+    this.lastErrorAt = params.timestamp ?? this.now();
   }
 
   async start(startOpts: LiveAgentStartOptions): Promise<LiveSessionStatus> {
     if (this.active || this.adapter) {
-      await this.stop("restarting");
+      // stop revokes ownership synchronously; a slow transport close must not
+      // let this start resume after a newer start/stop operation.
+      void this.stop("restarting");
     }
 
+    const operation: { status?: LiveSessionStatus } = {};
+    this.startOperation = operation;
+    const operationStatus = () => operation.status ?? this.getStatus();
     this.epoch += 1;
     const myEpoch = this.epoch;
+    this.startAttempt += 1;
+    const myAttempt = this.startAttempt;
     this.active = true;
     this.micEnabled = startOpts.micEnabled === true;
     this.state = "connecting";
@@ -277,7 +360,9 @@ export class LiveCompanionAgent {
     this.completedDelegations = 0;
     this.lastTranscript = undefined;
     this.lastAssistantText = undefined;
-    this.lastError = undefined;
+    this.clearError();
+    this.audioQueue = Promise.resolve();
+    this.videoTickInFlightEpoch = null;
     this.lastSentFrameHash = null;
     this.lastFrameSentAt = -Infinity;
     this.activeSecrets = startOpts.apiKey ? [startOpts.apiKey] : [];
@@ -299,21 +384,42 @@ export class LiveCompanionAgent {
         : {})
     };
 
-    const adapter =
-      startOpts.adapter ?? createLiveAdapter(startOpts.provider, connectConfig);
-    this.adapter = adapter;
-    this.model = adapter.model;
-
-    // Channel 3: Attach event listener BEFORE connect
-    this.unsubscribeAdapter = adapter.onEvent((event) => {
-      if (myEpoch !== this.epoch) return;
-      this.handleAdapterEvent(event, myEpoch);
-    });
-
+    let adapter: LiveTransportAdapter | null = null;
     try {
-      await adapter.connect(connectConfig);
+      adapter = startOpts.adapter ?? createLiveAdapter(startOpts.provider, connectConfig);
+      this.adapter = adapter;
+      this.model = adapter.model;
+
+      // Channel 3: Attach event listener BEFORE connect
+      this.unsubscribeAdapter = adapter.onEvent((event) => {
+        if (myEpoch !== this.epoch) return;
+        this.handleAdapterEvent(event, myEpoch);
+      });
+
+      let rejectConnect!: (err: Error) => void;
+      const connectAborted = new Promise<never>((_resolve, reject) => {
+        rejectConnect = reject;
+      });
+      this.pendingConnectAbort = { attempt: myAttempt, reject: rejectConnect };
+      try {
+        await Promise.race([adapter.connect(connectConfig), connectAborted]);
+      } finally {
+        if (this.pendingConnectAbort?.attempt === myAttempt) {
+          this.pendingConnectAbort = null;
+        }
+      }
       if (myEpoch !== this.epoch || !this.active) {
-        return this.getStatus();
+        const status = operationStatus();
+        if (status.lastError && status.lastErrorRecoverable === false) {
+          throw new LiveStartError(status.lastError, status);
+        }
+        return status;
+      }
+      if (this.hasTerminalError()) {
+        throw new LiveStartError(
+          this.lastError ?? "Live connection failed",
+          operationStatus()
+        );
       }
       this.state = "connected";
       this.model = adapter.model;
@@ -325,32 +431,50 @@ export class LiveCompanionAgent {
       }
       return this.getStatus();
     } catch (err) {
-      const cleanErr = sanitizeLiveSecretText(
-        err instanceof Error ? err.message : String(err),
-        this.activeSecrets
-      );
-      this.active = false;
-      this.micEnabled = false;
-      this.state = "error";
-      this.lastError = cleanErr;
-      this.cleanupSessionResources();
-      throw new Error(cleanErr);
+      if (myEpoch !== this.epoch) {
+        const status = operationStatus();
+        if (status.lastError && status.lastErrorRecoverable === false) {
+          throw new LiveStartError(status.lastError, status);
+        }
+        return status;
+      }
+      const fallbackMessage = err instanceof Error ? err.message : String(err);
+      if (!this.hasTerminalError()) {
+        this.recordError({
+          message: fallbackMessage,
+          recoverable: false,
+          provider: startOpts.provider,
+          model: adapter?.model ?? this.model,
+          attempt: myAttempt
+        });
+      }
+      const message = this.lastError ?? "Live connection failed";
+      this.endSession("error", "connect_failed");
+      throw new LiveStartError(message, operationStatus());
     }
   }
 
   async stop(reason = "stopped_by_user"): Promise<LiveSessionStatus> {
     this.epoch += 1;
+    this.abortPendingConnect("Live connection stopped");
     this.active = false;
     this.micEnabled = false;
+    this.state = "idle";
     this.stopVideoLoop();
+    this.videoTickInFlightEpoch = null;
+    this.audioQueue = Promise.resolve();
 
     for (const ac of this.delegationControllers) {
       ac.abort();
     }
     this.delegationControllers.clear();
+    this.pendingDelegations = 0;
+    this.clearError();
 
     const adapter = this.adapter;
     this.cleanupSessionResources();
+    const stopStatus = this.getStatus();
+    if (this.startOperation) this.startOperation.status = stopStatus;
     if (adapter) {
       try {
         await adapter.close(reason);
@@ -359,8 +483,7 @@ export class LiveCompanionAgent {
       }
     }
 
-    this.state = "idle";
-    return this.getStatus();
+    return stopStatus;
   }
 
   /**
@@ -370,7 +493,9 @@ export class LiveCompanionAgent {
   async pushVideoFrame(
     rawFrame: LiveVideoFrameInput | DesktopSnapshot | null | undefined
   ): Promise<boolean> {
-    if (!this.active || !this.adapter || !this.adapter.isConnected()) {
+    const myEpoch = this.epoch;
+    const adapter = this.adapter;
+    if (!this.active || !adapter || !adapter.isConnected()) {
       return false;
     }
 
@@ -378,7 +503,9 @@ export class LiveCompanionAgent {
     if (!frame) return false;
 
     if (this.isFramePrivacyBlocked(frame)) {
-      this.framesBlockedByPrivacy += 1;
+      if (myEpoch === this.epoch) {
+        this.framesBlockedByPrivacy += 1;
+      }
       return false;
     }
 
@@ -396,12 +523,16 @@ export class LiveCompanionAgent {
       return false;
     }
 
-    const result = await this.adapter.sendVideoFrame({
+    const result = await adapter.sendVideoFrame({
       ...frame,
       frameHash,
       keepalive: isUnchanged && keepaliveDue,
       timestamp: now
     });
+
+    if (myEpoch !== this.epoch || this.adapter !== adapter || !this.active) {
+      return false;
+    }
 
     if (result === false) {
       this.framesSkipped += 1;
@@ -439,18 +570,36 @@ export class LiveCompanionAgent {
     const adapter = this.adapter;
     this.audioQueue = this.audioQueue
       .then(async () => {
-        if (currentEpoch !== this.epoch || !this.active || !this.micEnabled) {
+        if (
+          currentEpoch !== this.epoch ||
+          !this.active ||
+          !this.micEnabled ||
+          this.adapter !== adapter
+        ) {
           return;
         }
         await adapter.sendAudioChunk(chunk, sampleRateHz);
+        if (currentEpoch !== this.epoch || this.adapter !== adapter) {
+          return;
+        }
         this.audioChunksSent += 1;
       })
       .catch((err) => {
-        const cleanMsg = sanitizeLiveSecretText(
+        if (currentEpoch !== this.epoch || this.adapter !== adapter) {
+          return;
+        }
+        if (this.hasTerminalError()) {
+          return;
+        }
+        const cleanMsg = sanitizeLiveErrorMessage(
           err instanceof Error ? err.message : String(err),
           this.activeSecrets
         );
-        this.lastError = cleanMsg;
+        this.recordError({
+          message: cleanMsg,
+          recoverable: true,
+          timestamp: this.now()
+        });
       });
     return true;
   }
@@ -459,22 +608,27 @@ export class LiveCompanionAgent {
    * Channel 2: Instant barge-in interrupt without waiting for video capture or planner tasks.
    */
   async bargeIn(): Promise<void> {
-    if (!this.active || !this.adapter) {
+    const myEpoch = this.epoch;
+    const adapter = this.adapter;
+    if (!this.active || !adapter) {
       throw new Error("Live companion session is not active");
     }
-    this.bargeInCount += 1;
-    await this.adapter.bargeIn();
+    await adapter.bargeIn();
+    if (myEpoch === this.epoch && this.adapter === adapter) {
+      this.bargeInCount += 1;
+    }
   }
 
   async sendText(text: string): Promise<void> {
-    if (!this.active || !this.adapter || !this.adapter.isConnected()) {
+    const adapter = this.adapter;
+    if (!this.active || !adapter || !adapter.isConnected()) {
       throw new Error("Live companion session is not connected");
     }
     const trimmed = text.trim();
     if (!trimmed) {
       throw new Error("Text message cannot be empty");
     }
-    await this.adapter.sendText(trimmed);
+    await adapter.sendText(trimmed);
   }
 
   private isFramePrivacyBlocked(frame: LiveVideoFrameInput): boolean {
@@ -545,8 +699,8 @@ export class LiveCompanionAgent {
       if (!this.videoLoopActive || myEpoch !== this.epoch || !this.active) {
         return;
       }
-      if (!this.videoTickInFlight && this.options.captureFrame) {
-        this.videoTickInFlight = true;
+      if (this.videoTickInFlightEpoch !== myEpoch && this.options.captureFrame) {
+        this.videoTickInFlightEpoch = myEpoch;
         try {
           const captured = await this.options.captureFrame();
           if (myEpoch === this.epoch && this.active && captured) {
@@ -555,7 +709,9 @@ export class LiveCompanionAgent {
         } catch {
           // Keep video loop resilient without interrupting audio/events
         } finally {
-          this.videoTickInFlight = false;
+          if (this.videoTickInFlightEpoch === myEpoch) {
+            this.videoTickInFlightEpoch = null;
+          }
         }
       }
       if (this.videoLoopActive && myEpoch === this.epoch && this.active) {
@@ -579,37 +735,60 @@ export class LiveCompanionAgent {
   }
 
   private handleAdapterEvent(event: LiveEvent, myEpoch: number): void {
+    if (myEpoch !== this.epoch) return;
     this.lastEventAt = event.timestamp;
 
     switch (event.type) {
       case "connected":
         this.state = "connected";
         this.connectedAt = event.timestamp;
+        if (this.lastErrorRecoverable === true) {
+          this.clearError();
+        }
         break;
       case "transcript":
         this.lastTranscript = event.text;
         break;
       case "assistant_text":
         this.lastAssistantText = event.text;
-        this.lastError = undefined;
+        if (this.lastErrorRecoverable === true) {
+          this.clearError();
+        }
         break;
       case "audio_out":
-        this.lastError = undefined;
+        if (this.lastErrorRecoverable === true) {
+          this.clearError();
+        }
         break;
       case "error": {
-        const cleanMsg = sanitizeLiveSecretText(event.message, this.activeSecrets);
-        this.lastError = cleanMsg;
-        if (!event.recoverable) {
-          this.state = "error";
+        const cleanMsg = sanitizeLiveErrorMessage(event.message, this.activeSecrets);
+        const cleanCode = event.code
+          ? sanitizeLiveErrorMessage(event.code, this.activeSecrets, 80)
+          : undefined;
+        const incomingRecoverable = event.recoverable === true;
+        if (this.hasTerminalError()) {
+          return;
         }
-        this.emit({ ...event, message: cleanMsg });
+        const recoverable = incomingRecoverable;
+        this.recordError({
+          message: cleanMsg,
+          ...(cleanCode ? { code: cleanCode } : {}),
+          recoverable,
+          timestamp: event.timestamp
+        });
+        if (!recoverable) {
+          this.endSession("error", "terminal_error");
+        }
+        this.emit({
+          ...event,
+          message: this.lastError ?? cleanMsg,
+          ...(cleanCode ? { code: cleanCode } : {}),
+          recoverable
+        });
         return;
       }
       case "closed":
-        this.active = false;
-        this.micEnabled = false;
-        this.state = "closed";
-        this.stopVideoLoop();
+        this.endSession(this.hasTerminalError() ? "error" : "closed", "transport_closed");
         break;
       case "tool_call":
         if (event.name === "delegate_desktop_task") {
@@ -668,6 +847,10 @@ export class LiveCompanionAgent {
     myEpoch: number;
   }): Promise<void> {
     const { callId, toolName, input, emptyError, display, handler, fallbackOutput, myEpoch } = opts;
+    const adapter = this.adapter;
+    const stillOwned = () =>
+      myEpoch === this.epoch && this.adapter === adapter && this.active;
+    if (!stillOwned()) return;
     this.pendingDelegations += 1;
     const ac = new AbortController();
     this.delegationControllers.add(ac);
@@ -697,7 +880,7 @@ export class LiveCompanionAgent {
         output = fallbackOutput;
       }
 
-      if (ac.signal.aborted || myEpoch !== this.epoch || !this.active) {
+      if (ac.signal.aborted || !stillOwned()) {
         return;
       }
       this.completedDelegations += 1;
@@ -705,9 +888,10 @@ export class LiveCompanionAgent {
         typeof output === "string"
           ? output
           : String(output.answer ?? output.summary ?? output.error ?? "Done");
-      if (this.adapter?.isConnected()) {
-        await this.adapter.sendToolResult({ callId, name: toolName, ok: toolOk, output });
+      if (adapter?.isConnected()) {
+        await adapter.sendToolResult({ callId, name: toolName, ok: toolOk, output });
       }
+      if (!stillOwned()) return;
       this.emit({
         type: "tool_result",
         callId,
@@ -717,22 +901,29 @@ export class LiveCompanionAgent {
         timestamp: this.now()
       });
     } catch (err) {
-      if (ac.signal.aborted || myEpoch !== this.epoch || !this.active) {
+      if (ac.signal.aborted || !stillOwned()) {
         return;
       }
-      const cleanErr = sanitizeLiveSecretText(
+      const cleanErr = sanitizeLiveErrorMessage(
         err instanceof Error ? err.message : String(err),
         this.activeSecrets
       );
-      this.lastError = cleanErr;
-      if (this.adapter?.isConnected()) {
-        await this.adapter.sendToolResult({
+      if (!this.hasTerminalError()) {
+        this.recordError({
+          message: cleanErr,
+          recoverable: true,
+          timestamp: this.now()
+        });
+      }
+      if (adapter?.isConnected()) {
+        await adapter.sendToolResult({
           callId,
           name: toolName,
           ok: false,
           output: { error: cleanErr }
         });
       }
+      if (!stillOwned()) return;
       this.emit({
         type: "tool_result",
         callId,
@@ -742,12 +933,59 @@ export class LiveCompanionAgent {
         timestamp: this.now()
       });
     } finally {
-      this.pendingDelegations = Math.max(0, this.pendingDelegations - 1);
-      this.delegationControllers.delete(ac);
+      if (myEpoch === this.epoch) {
+        this.pendingDelegations = Math.max(0, this.pendingDelegations - 1);
+        this.delegationControllers.delete(ac);
+      }
     }
   }
 
-  private cleanupSessionResources(): void {
+  private endSession(state: LiveConnectionState, reason: string): void {
+    // Revoke first: detach, abort and close may synchronously re-enter old callbacks.
+    this.epoch += 1;
+    this.active = false;
+    this.micEnabled = false;
+    this.state = state;
+    const adapter = this.adapter;
+    this.cleanupSessionResources();
+    this.stopVideoLoop();
+    this.videoTickInFlightEpoch = null;
+    this.audioQueue = Promise.resolve();
+    this.lastSentFrameHash = null;
+    this.lastFrameSentAt = -Infinity;
+    for (const ac of this.delegationControllers) ac.abort();
+    this.delegationControllers.clear();
+    this.pendingDelegations = 0;
+    this.abortPendingConnect(this.lastError ?? "Live session ended");
+    if (this.startOperation) this.startOperation.status = this.getStatus();
+    if (adapter) {
+      try {
+        void Promise.resolve(adapter.close(reason)).catch(() => {});
+      } catch {
+        // Teardown must not replace the first provider error.
+      }
+    }
+  }
+
+  private abortPendingConnect(message: string): void {
+    const pending = this.pendingConnectAbort;
+    if (!pending) return;
+    this.pendingConnectAbort = null;
+    pending.reject(new Error(message));
+  }
+
+  private cleanupSessionResources(
+    expectedEpoch?: number,
+    expectedAdapter?: LiveTransportAdapter | null
+  ): void {
+    if (expectedEpoch !== undefined && expectedEpoch !== this.epoch) return;
+    if (
+      expectedAdapter !== undefined &&
+      expectedAdapter !== null &&
+      this.adapter !== expectedAdapter
+    ) {
+      return;
+    }
     this.stopVideoLoop();
     if (this.unsubscribeAdapter) {
       this.unsubscribeAdapter();

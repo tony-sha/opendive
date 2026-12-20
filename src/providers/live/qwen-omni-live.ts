@@ -47,6 +47,10 @@ export class QwenOmniLiveAdapter extends BaseLiveWsAdapter {
     });
   }
 
+  protected override requiresProtocolConfirmation(): boolean {
+    return true;
+  }
+
   async connect(config?: Partial<LiveConnectConfig>): Promise<void> {
     this.applyConnectOverrides(config);
     if (!this.apiKey) {
@@ -255,7 +259,11 @@ export class QwenOmniLiveAdapter extends BaseLiveWsAdapter {
     }
     const msgType = String(payload.type ?? "");
     if (msgType === "session.updated") {
+      const wasUpdated = this.sessionUpdated;
       this.sessionUpdated = true;
+      if (!wasUpdated) {
+        this.markProtocolReady();
+      }
     } else if (
       msgType === "input_audio_buffer.cleared" ||
       msgType === "input_audio_buffer.committed" ||

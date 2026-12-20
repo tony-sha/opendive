@@ -103,6 +103,10 @@ export type LiveEvent =
     };
 
 export interface LiveSessionStatus {
+  serverInstanceId?: string;
+  serverStartedAt?: number;
+  sessionGeneration?: number;
+  statusRevision?: number;
   active: boolean;
   state: LiveConnectionState;
   provider: LiveProviderKind | null;
@@ -121,6 +125,12 @@ export interface LiveSessionStatus {
   lastTranscript?: string;
   lastAssistantText?: string;
   lastError?: string;
+  lastErrorCode?: string;
+  lastErrorProvider?: LiveProviderKind;
+  lastErrorModel?: string;
+  lastErrorAttempt?: number;
+  lastErrorRecoverable?: boolean;
+  lastErrorAt?: number;
 }
 
 export interface LiveAudioChunkInput {
@@ -173,6 +183,8 @@ export interface LiveConnectConfig {
   wsFactory?: LiveWebSocketFactory;
   onEvent?: (event: LiveEvent) => void;
   handshakeTimeoutMs?: number;
+  /** Total time allowed for the provider protocol to confirm the session is ready */
+  initTimeoutMs?: number;
 }
 
 export interface LiveTransportAdapter {
@@ -263,20 +275,78 @@ export function sanitizeLiveSecretText(
   raw: string,
   explicitSecrets: Array<string | undefined | null> = []
 ): string {
-  let clean = sanitizeStatusText(raw);
+  let clean = sanitizeStatusText(String(raw ?? ""));
   clean = clean
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
     .replace(/([?&](?:api_?key|key|access_token|secret|auth|token|sig|code|session|password|pwd|credential)=)[^&\s]+/gi, "$1<redacted>")
-    .replace(/(x-goog-api-key\s*[:=]\s*)[^\s,;]+/gi, "$1<redacted>")
-    .replace(/(authorization\s*[:=]\s*(?:bearer\s+)?)[^\s,;]+/gi, "$1<redacted>");
+    .replace(/((?:x-goog-api-key|x-api-key|api_?key|authorization|access_token|refresh_token|client_secret|secret|password|pwd|credential)\s*[:=]\s*(?:bearer\s+)?)[^\s,;]+/gi, "$1<redacted>")
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1<redacted>")
+    .replace(/\b(AKIA[0-9A-Z]{16})\b/g, "<redacted>")
+    .replace(/\b(xox[baprs]-[A-Za-z0-9-]{8,})\b/g, "<redacted>")
+    .replace(/\b(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g, "<redacted>");
 
   for (const secret of explicitSecrets) {
     if (!secret) continue;
     const trimmed = secret.trim();
-    if (trimmed.length >= 4 && clean.includes(trimmed)) {
+    if (trimmed.length < 4) continue;
+    if (clean.includes(trimmed)) {
       clean = clean.split(trimmed).join("<redacted>");
+    }
+    try {
+      const encoded = encodeURIComponent(trimmed);
+      if (encoded !== trimmed && clean.includes(encoded)) {
+        clean = clean.split(encoded).join("<redacted>");
+      }
+    } catch {
+      // Ignore malformed encodings
     }
   }
   return clean;
+}
+
+export const LIVE_ERROR_MESSAGE_MAX_LENGTH = 480;
+
+/**
+ * Projects an upstream error message into bounded plain text: strips control
+ * characters, removes URL credentials/query values, and redacts known secrets.
+ */
+export function sanitizeLiveErrorMessage(
+  raw: unknown,
+  explicitSecrets: Array<string | undefined | null> = [],
+  maxLength = LIVE_ERROR_MESSAGE_MAX_LENGTH
+): string {
+  let clean = typeof raw === "string" ? raw : String(raw ?? "");
+  clean = clean.replace(/[\u0000-\u001F\u007F-\u009F]+/g, " ").replace(/\s+/g, " ").trim();
+  clean = sanitizeLiveSecretText(clean, explicitSecrets);
+  clean = clean.replace(/\b((?:https?|wss?):\/\/)([^\s"'<>]+)/gi, (_match, scheme: string, rest: string) => {
+    const cut = rest.search(/[?#]/);
+    const base = cut === -1 ? rest : rest.slice(0, cut);
+    const at = base.lastIndexOf("@");
+    return `${scheme}${at >= 0 ? base.slice(at + 1) : base}`;
+  });
+  clean = clean.replace(/([?&][A-Za-z0-9_.\-[\]]+=)[^&\s"'<>]+/g, "$1<redacted>");
+  clean = sanitizeLiveSecretText(clean, explicitSecrets);
+  if (clean.length > maxLength) {
+    clean = `${clean.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
+  }
+  return clean;
+}
+
+/**
+ * Only evidence-backed transient warnings are recoverable. Parameter, model,
+ * auth, and content-policy failures stay terminal until a new start/cleanup.
+ */
+export function isRecoverableLiveError(code?: string, message?: string): boolean {
+  const combined = `${code ?? ""} ${message ?? ""}`.toLowerCase();
+  if (
+    /(invalidparameter|invalid_request|invalid_api_key|authentication|unauthorized|permission|forbidden|model_not_found|not_found|datainspection|data_inspection|content_filter|content_policy|policy_violation|moderation)/.test(combined) ||
+    /(model not exist|does not exist|not found|inappropriate content|invalid api key|not supported|unsupported model|permission denied|content policy|data inspection)/.test(combined)
+  ) {
+    return false;
+  }
+  return /(rate_limit|rate limit|too many requests|throttl|overload|server_error|service_unavailable|temporar|transient|timeout|timed out|retry|reconnect|try again|warning|econnreset|econnrefused|enotfound|etimedout|socket hang up|connection reset)/.test(combined);
 }
 
 export function sanitizeLiveUrlForContext(
@@ -521,6 +591,86 @@ export function attachLiveWebSocketListeners(
   throw new Error("WebSocket instance does not support .on() or .addEventListener()");
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function pickNonEmptyString(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim()) {
+      return value.trim();
+    }
+  }
+  return undefined;
+}
+
+function parseRealtimeErrorPayload(
+  ev: Record<string, unknown>,
+  explicitSecrets: string[],
+  now: number
+): Extract<LiveEvent, { type: "error" }> | null {
+  const type = typeof ev.type === "string" ? ev.type.trim() : "";
+  const lowerType = type.toLowerCase();
+  const nested = isPlainRecord(ev.error) ? ev.error : undefined;
+  const header = isPlainRecord(ev.header) ? ev.header : undefined;
+
+  if (lowerType === "error") {
+    const rawCode = pickNonEmptyString(
+      nested?.code,
+      nested?.status,
+      header?.code,
+      ev.code,
+      ev.status
+    );
+    const rawMessage =
+      pickNonEmptyString(
+        nested?.message,
+        header?.message,
+        typeof ev.error === "string" ? ev.error : undefined,
+        ev.message
+      ) ??
+      "Live realtime protocol error";
+    const message = sanitizeLiveErrorMessage(rawMessage, explicitSecrets);
+    const code = rawCode
+      ? sanitizeLiveErrorMessage(rawCode, explicitSecrets, 80)
+      : undefined;
+    return {
+      type: "error",
+      message,
+      ...(code ? { code } : {}),
+      recoverable: isRecoverableLiveError(code, message),
+      timestamp: now
+    };
+  }
+
+  // Normal typed protocol events use dotted names (response.delta, session.updated, ...).
+  if (type.includes(".")) {
+    return null;
+  }
+
+  // DashScope can send a bare error envelope without `type` but with a proven code + message.
+  const rawCode = pickNonEmptyString(
+    ev.code,
+    nested?.code,
+    header?.code,
+    ev.status,
+    nested?.status
+  );
+  const rawMessage = pickNonEmptyString(ev.message, nested?.message, header?.message);
+  if (!rawCode || !rawMessage) {
+    return null;
+  }
+  const message = sanitizeLiveErrorMessage(rawMessage, explicitSecrets);
+  const code = sanitizeLiveErrorMessage(rawCode, explicitSecrets, 80);
+  return {
+    type: "error",
+    message,
+    ...(code ? { code } : {}),
+    recoverable: isRecoverableLiveError(code, message),
+    timestamp: now
+  };
+}
+
 /**
  * Shared parser for OpenAI Realtime & Qwen-Omni-Realtime compatible server events.
  */
@@ -531,6 +681,12 @@ export function parseRealtimeStyleServerEvents(
 ): LiveEvent[] {
   const type = String(ev.type ?? "");
   const events: LiveEvent[] = [];
+
+  const errorEvent = parseRealtimeErrorPayload(ev, explicitSecrets, now);
+  if (errorEvent) {
+    events.push(errorEvent);
+    return events;
+  }
 
   if (type === "input_audio_buffer.speech_started") {
     events.push({
@@ -659,24 +815,6 @@ export function parseRealtimeStyleServerEvents(
     return events;
   }
 
-  if (type === "error") {
-    const errObj = (ev.error as Record<string, unknown> | undefined) ?? ev;
-    const rawMsg =
-      typeof errObj.message === "string"
-        ? errObj.message
-        : typeof ev.message === "string"
-          ? ev.message
-          : "Live realtime protocol error";
-    const code = typeof errObj.code === "string" ? errObj.code : undefined;
-    events.push({
-      type: "error",
-      message: sanitizeLiveSecretText(rawMsg, explicitSecrets),
-      code,
-      recoverable: true,
-      timestamp: now
-    });
-  }
-
   return events;
 }
 
@@ -694,14 +832,25 @@ export abstract class BaseLiveWsAdapter implements LiveTransportAdapter {
   protected voiceName?: string;
   protected maxVideoFps: number;
   protected handshakeTimeoutMs: number;
+  protected initTimeoutMs: number;
   protected wsFactory: LiveWebSocketFactory;
 
   protected ws: LiveWebSocketLike | null = null;
   protected wsBindings: AttachedWsBindings | null = null;
   protected connected = false;
+  protected protocolReady = false;
+  protected awaitingProtocolReady = false;
   protected closing = false;
   protected lastVideoFrameSentAt = -Infinity;
-  private pendingConnectReject: ((err: Error) => void) | null = null;
+  private socketGeneration = 0;
+  private initTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingConnect: {
+    generation: number;
+    settled: boolean;
+    resolve: () => void;
+    reject: (err: Error) => void;
+  } | null = null;
+  private lastTerminalError: { message: string; code?: string } | null = null;
   private readonly listeners = new Set<(event: LiveEvent) => void>();
 
   constructor(
@@ -722,6 +871,10 @@ export abstract class BaseLiveWsAdapter implements LiveTransportAdapter {
         ? config.maxVideoFps
         : config.defaultMaxVideoFps;
     this.handshakeTimeoutMs = config.handshakeTimeoutMs ?? 8000;
+    this.initTimeoutMs =
+      typeof config.initTimeoutMs === "number" && config.initTimeoutMs > 0
+        ? config.initTimeoutMs
+        : this.handshakeTimeoutMs;
     this.wsFactory = config.wsFactory ?? defaultLiveWsFactory;
     if (config.onEvent) {
       this.listeners.add(config.onEvent);
@@ -735,9 +888,15 @@ export abstract class BaseLiveWsAdapter implements LiveTransportAdapter {
   isConnected(): boolean {
     return (
       this.connected &&
+      this.protocolReady &&
       this.ws !== null &&
       this.ws.readyState === WS_READY_STATE_OPEN
     );
+  }
+
+  /** Providers that require a protocol handshake confirmation override this. */
+  protected requiresProtocolConfirmation(): boolean {
+    return false;
   }
 
   onEvent(listener: (event: LiveEvent) => void): () => void {
@@ -748,6 +907,22 @@ export abstract class BaseLiveWsAdapter implements LiveTransportAdapter {
   }
 
   protected emit(event: LiveEvent): void {
+    if (event.type === "error" && event.recoverable === false) {
+      this.lastTerminalError = {
+        message: event.message,
+        ...(event.code ? { code: event.code } : {})
+      };
+      const pending = this.pendingConnect;
+      if (!this.protocolReady && pending && !pending.settled) {
+        const message = event.code
+          ? `${event.code}: ${event.message}`
+          : event.message;
+        this.settlePendingReject(
+          pending.generation,
+          new Error(sanitizeLiveSecretText(message, [this.apiKey]))
+        );
+      }
+    }
     for (const listener of this.listeners) {
       try {
         listener(event);
@@ -770,15 +945,118 @@ export abstract class BaseLiveWsAdapter implements LiveTransportAdapter {
     }
     if (config.wsFactory) this.wsFactory = config.wsFactory;
     if (config.handshakeTimeoutMs) this.handshakeTimeoutMs = config.handshakeTimeoutMs;
+    if (typeof config.initTimeoutMs === "number" && config.initTimeoutMs > 0) {
+      this.initTimeoutMs = config.initTimeoutMs;
+    }
     if (config.onEvent) this.listeners.add(config.onEvent);
   }
 
   protected sendJson(payload: unknown): boolean {
-    if (!this.ws || this.ws.readyState !== WS_READY_STATE_OPEN) {
+    if (this.closing || !this.ws || this.ws.readyState !== WS_READY_STATE_OPEN) {
       return false;
     }
     this.ws.send(JSON.stringify(payload));
     return true;
+  }
+
+  private clearInitTimer(): void {
+    if (this.initTimer) {
+      clearTimeout(this.initTimer);
+      this.initTimer = null;
+    }
+  }
+
+  private settlePendingResolve(generation: number): void {
+    const pending = this.pendingConnect;
+    if (!pending || pending.settled || pending.generation !== generation) return;
+    pending.settled = true;
+    this.pendingConnect = null;
+    this.clearInitTimer();
+    pending.resolve();
+  }
+
+  private settlePendingReject(generation: number, err: Error): void {
+    const pending = this.pendingConnect;
+    if (!pending || pending.settled || pending.generation !== generation) return;
+    pending.settled = true;
+    this.pendingConnect = null;
+    this.clearInitTimer();
+    pending.reject(err);
+  }
+
+  /**
+   * Marks the current socket protocol-ready after a provider confirmation
+   * (for Qwen: `session.updated` on this exact socket).
+   */
+  protected markProtocolReady(): void {
+    if (
+      this.closing ||
+      !this.connected ||
+      this.protocolReady ||
+      !this.awaitingProtocolReady ||
+      this.lastTerminalError ||
+      !this.pendingConnect ||
+      this.pendingConnect.settled
+    ) {
+      return;
+    }
+    this.protocolReady = true;
+    this.awaitingProtocolReady = false;
+    this.clearInitTimer();
+    this.emit({
+      type: "connected",
+      provider: this.kind,
+      model: this._model,
+      timestamp: Date.now()
+    });
+    this.settlePendingResolve(this.socketGeneration);
+  }
+
+  private startInitTimer(generation: number): void {
+    this.clearInitTimer();
+    const timeoutMs = this.initTimeoutMs;
+    const timer = setTimeout(() => {
+      if (generation !== this.socketGeneration) return;
+      if (!this.awaitingProtocolReady || this.protocolReady) return;
+      this.initTimer = null;
+      this.closing = true;
+      this.awaitingProtocolReady = false;
+      const message = `Live session initialization timed out after ${timeoutMs}ms`;
+      const ws = this.ws;
+      const bindingsToDetach = this.wsBindings;
+      this.ws = null;
+      this.wsBindings = null;
+      try {
+        bindingsToDetach?.detach();
+      } catch {
+        // Ignore listener removal errors
+      }
+      this.connected = false;
+      this.protocolReady = false;
+      this.emit({
+        type: "error",
+        message,
+        code: "init_timeout",
+        recoverable: false,
+        timestamp: Date.now()
+      });
+      this.settlePendingReject(generation, new Error(message));
+      try {
+        ws?.close(1001, "initialization timeout");
+      } catch {
+        // Ignore close errors
+      }
+      this.emit({
+        type: "closed",
+        code: 1001,
+        reason: message,
+        timestamp: Date.now()
+      });
+      this.lastTerminalError = null;
+    }, timeoutMs);
+    const maybeUnref = timer as unknown as { unref?: () => void };
+    if (typeof maybeUnref.unref === "function") maybeUnref.unref();
+    this.initTimer = timer;
   }
 
   protected checkVideoRateLimit(
@@ -801,95 +1079,167 @@ export abstract class BaseLiveWsAdapter implements LiveTransportAdapter {
     onMessage: (rawText: string) => void
   ): Promise<void> {
     this.closing = false;
-    return new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const ws = this.wsFactory(url, {
-        ...wsOptions,
-        handshakeTimeoutMs: this.handshakeTimeoutMs
-      });
-      this.ws = ws;
+    this.socketGeneration += 1;
+    const generation = this.socketGeneration;
+    this.clearInitTimer();
 
-      const finishReject = (msg: string) => {
-        if (settled) return;
-        settled = true;
-        this.pendingConnectReject = null;
-        reject(new Error(sanitizeLiveSecretText(msg, [this.apiKey])));
-      };
-      this.pendingConnectReject = (err: Error) => {
-        if (settled) return;
-        settled = true;
-        this.pendingConnectReject = null;
-        reject(err);
-      };
+    const previousWs = this.ws;
+    const previousBindings = this.wsBindings;
+    const previousPending = this.pendingConnect;
+    this.ws = null;
+    this.wsBindings = null;
+    this.pendingConnect = null;
+    this.connected = false;
+    this.protocolReady = false;
+    this.awaitingProtocolReady = false;
+    this.lastTerminalError = null;
+
+    if (previousBindings) {
+      try {
+        previousBindings.detach();
+      } catch {
+        // Ignore listener removal errors
+      }
+    }
+    if (previousWs) {
+      try {
+        previousWs.close(1000, "replaced");
+      } catch {
+        // Ignore close errors
+      }
+    }
+    if (previousPending && !previousPending.settled) {
+      previousPending.settled = true;
+      previousPending.reject(new Error("Live connection replaced"));
+    }
+
+    return new Promise<void>((resolve, reject) => {
+      this.pendingConnect = { generation, settled: false, resolve, reject };
+
+      let ws: LiveWebSocketLike;
+      try {
+        ws = this.wsFactory(url, {
+          ...wsOptions,
+          handshakeTimeoutMs: this.handshakeTimeoutMs
+        });
+      } catch (err) {
+        const message = sanitizeLiveSecretText(
+          err instanceof Error ? err.message : String(err),
+          [this.apiKey]
+        );
+        this.settlePendingReject(generation, new Error(message));
+        return;
+      }
+      this.ws = ws;
 
       const bindings = attachLiveWebSocketListeners(ws, {
         onOpen: () => {
+          if (generation !== this.socketGeneration) return;
           if (this.closing) {
-            ws.close(1000, "closed before open");
-            finishReject("Live WebSocket closed during handshake");
+            try {
+              ws.close(1000, "closed before open");
+            } catch {
+              // Ignore close errors
+            }
+            this.settlePendingReject(
+              generation,
+              new Error(sanitizeLiveSecretText("Live WebSocket closed during handshake", [this.apiKey]))
+            );
             return;
           }
           this.connected = true;
+          this.protocolReady = !this.requiresProtocolConfirmation();
+          this.awaitingProtocolReady = !this.protocolReady;
           try {
             onOpen();
           } catch (err) {
-            const msg = sanitizeLiveSecretText(
+            const msg = sanitizeLiveErrorMessage(
               err instanceof Error ? err.message : String(err),
               [this.apiKey]
             );
+            this.connected = false;
+            this.protocolReady = false;
             this.emit({
               type: "error",
               message: msg,
               recoverable: false,
               timestamp: Date.now()
             });
-            finishReject(msg);
+            this.settlePendingReject(generation, new Error(msg));
+            try {
+              ws.close(1011, "session init failed");
+            } catch {
+              // Ignore close errors
+            }
             return;
           }
-          this.emit({
-            type: "connected",
-            provider: this.kind,
-            model: this._model,
-            timestamp: Date.now()
-          });
-          if (!settled) {
-            settled = true;
-            this.pendingConnectReject = null;
-            resolve();
+          if (generation !== this.socketGeneration || this.closing) return;
+          if (this.protocolReady) {
+            if (this.pendingConnect && !this.pendingConnect.settled) {
+              this.emit({
+                type: "connected",
+                provider: this.kind,
+                model: this._model,
+                timestamp: Date.now()
+              });
+              this.settlePendingResolve(generation);
+            }
+            return;
           }
+          this.startInitTimer(generation);
         },
-        onMessage,
+        onMessage: (rawText) => {
+          if (generation !== this.socketGeneration) return;
+          onMessage(rawText);
+        },
         onError: (err) => {
+          if (generation !== this.socketGeneration) return;
           const rawMsg =
             err instanceof Error
               ? err.message
               : typeof err === "object" && err !== null && "message" in err
                 ? String((err as { message?: unknown }).message)
                 : String(err ?? "WebSocket error");
-          const cleanMsg = sanitizeLiveSecretText(rawMsg, [this.apiKey]);
-          this.connected = false;
+          const cleanMsg = sanitizeLiveErrorMessage(rawMsg, [this.apiKey]);
           this.emit({
             type: "error",
             message: cleanMsg,
-            recoverable: true,
+            recoverable: isRecoverableLiveError(undefined, cleanMsg),
             timestamp: Date.now()
           });
-          finishReject(cleanMsg);
+          if (!this.protocolReady) {
+            this.connected = false;
+            this.awaitingProtocolReady = false;
+            this.clearInitTimer();
+            this.settlePendingReject(generation, new Error(cleanMsg));
+          }
         },
         onClose: (code, reason) => {
+          if (generation !== this.socketGeneration) return;
+          this.clearInitTimer();
           const cleanReason = reason
             ? sanitizeLiveSecretText(reason, [this.apiKey])
             : undefined;
           const wasConnected = this.connected;
+          const hadTerminalError = this.lastTerminalError !== null;
           this.connected = false;
+          this.protocolReady = false;
+          this.awaitingProtocolReady = false;
           this.ws = null;
-          this.wsBindings?.detach();
+          const bindingsToDetach = this.wsBindings;
           this.wsBindings = null;
+          try {
+            bindingsToDetach?.detach();
+          } catch {
+            // Ignore listener removal errors
+          }
           if (
             !this.closing &&
+            wasConnected &&
             code !== undefined &&
             code !== 1000 &&
-            code !== 1005
+            code !== 1005 &&
+            !hadTerminalError
           ) {
             this.emit({
               type: "error",
@@ -905,18 +1255,27 @@ export abstract class BaseLiveWsAdapter implements LiveTransportAdapter {
             reason: cleanReason,
             timestamp: Date.now()
           });
-          if (!wasConnected) {
-            finishReject(cleanReason || `WebSocket closed (${code ?? 1006})`);
+          this.lastTerminalError = null;
+          const pending = this.pendingConnect;
+          if (pending && !pending.settled && pending.generation === generation) {
+            pending.settled = true;
+            this.pendingConnect = null;
+            pending.reject(
+              new Error(
+                sanitizeLiveSecretText(
+                  cleanReason || `WebSocket closed (${code ?? 1006})`,
+                  [this.apiKey]
+                )
+              )
+            );
           }
         }
       });
 
-      this.wsBindings = bindings;
-
-      // Support mocks that start already in OPEN state synchronously
-      if (ws.readyState === WS_READY_STATE_OPEN && !settled && !this.connected) {
-        // Let microtask allow synchronous event listeners if mock fires 'open' in nextTick,
-        // otherwise callers fire 'open' event explicitly.
+      if (generation === this.socketGeneration && this.ws === ws) {
+        this.wsBindings = bindings;
+      } else {
+        bindings.detach();
       }
     });
   }
@@ -936,16 +1295,25 @@ export abstract class BaseLiveWsAdapter implements LiveTransportAdapter {
 
   async close(reason = "session_closed"): Promise<void> {
     this.closing = true;
-    const rejectPending = this.pendingConnectReject;
-    this.pendingConnectReject = null;
+    this.socketGeneration += 1;
+    this.clearInitTimer();
+    const pending = this.pendingConnect;
+    this.pendingConnect = null;
     const ws = this.ws;
     const bindings = this.wsBindings;
     this.ws = null;
     this.wsBindings = null;
     const wasConnected = this.connected;
     this.connected = false;
+    this.protocolReady = false;
+    this.awaitingProtocolReady = false;
+    this.lastTerminalError = null;
 
-    bindings?.detach();
+    try {
+      bindings?.detach();
+    } catch {
+      // Ignore listener removal errors
+    }
     if (ws) {
       try {
         ws.close(1000, reason);
@@ -953,8 +1321,9 @@ export abstract class BaseLiveWsAdapter implements LiveTransportAdapter {
         // Ignore close errors
       }
     }
-    if (rejectPending) {
-      rejectPending(new Error(`Live connection aborted: ${reason}`));
+    if (pending && !pending.settled) {
+      pending.settled = true;
+      pending.reject(new Error(`Live connection aborted: ${reason}`));
     }
     if (wasConnected) {
       this.emit({
