@@ -11,7 +11,7 @@
     <a href="./README.zh-CN.md"><img src="https://img.shields.io/badge/lang-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-38bdf8?style=flat-square" alt="简体中文" /></a>
     <a href="https://glama.ai/mcp/servers/@tony-sha/opendive"><img src="https://img.shields.io/badge/Glama-MCP%20Directory-6366f1?style=flat-square" alt="Glama MCP Directory" /></a>
     <a href="https://www.npmjs.com/package/opendive-mcp"><img src="https://img.shields.io/badge/npm-opendive--mcp-cb3837?style=flat-square" alt="npm package opendive-mcp" /></a>
-    <a href="https://github.com/tony-sha/opendive/releases/tag/v1.0.2"><img src="https://img.shields.io/badge/release-v1.0.2-10b981?style=flat-square" alt="Release v1.0.2" /></a>
+    <a href="https://github.com/tony-sha/opendive/releases/tag/v1.1.0"><img src="https://img.shields.io/badge/release-v1.1.0-10b981?style=flat-square" alt="Release v1.1.0" /></a>
     <a href="https://github.com/tony-sha/opendive/releases/latest"><img src="https://img.shields.io/github/v/release/tony-sha/opendive?label=Download%20.dmg&color=0ea5e9&style=flat-square" alt="Latest Release" /></a>
     <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-1e293b?style=flat-square" alt="macOS 14+ Apple Silicon" />
   </p>
@@ -25,7 +25,7 @@
     &nbsp;·&nbsp;
     <strong><a href="https://glama.ai/mcp/servers/@tony-sha/opendive">Glama Inspector</a></strong>
     &nbsp;·&nbsp;
-    <strong><a href="https://github.com/tony-sha/opendive/releases/download/v1.0.2/OpenDive-v1.0.2-arm64.dmg">Download .dmg</a></strong>
+    <strong><a href="https://github.com/tony-sha/opendive/releases/download/v1.1.0/OpenDive-v1.1.0-arm64.dmg">Download .dmg</a></strong>
     &nbsp;·&nbsp;
     <a href="https://tony-sha.github.io/opendive/">Official Website</a>
     &nbsp;·&nbsp;
@@ -271,7 +271,7 @@ npx tsx eval/runner.ts --provider openai:gpt-4o --provider anthropic:claude-sonn
 
 ### Option 1: Download `.dmg` (Recommended — No Xcode or Node.js Required)
 
-1. Download **`OpenDive-v1.0.2-arm64.dmg`** from **[GitHub Releases](https://github.com/tony-sha/opendive/releases/latest)** (Apple Silicon `arm64`, macOS 14+).
+1. Download **`OpenDive-v1.1.0-arm64.dmg`** from **[GitHub Releases](https://github.com/tony-sha/opendive/releases/latest)** (Apple Silicon `arm64`, macOS 14+).
 2. Verify checksum against `SHA256SUMS.txt` (optional), open the `.dmg`, and drag **`OpenDive.app`** into **`/Applications`**.
 3. **First-Launch Gatekeeper Notice**:
    > **Note:** Release builds are currently ad-hoc/locally signed and are **not** notarized with an Apple `Developer ID Application` certificate. If macOS Gatekeeper blocks the first launch of a browser-downloaded `.dmg`, clear the quarantine attribute once in Terminal:
@@ -306,7 +306,7 @@ npm test
 npm run test:smoke
 npm run eval
 
-# Build & install self-contained OpenDive.app + native/macos/build/OpenDive-v1.0.2-arm64.dmg
+# Build & install self-contained OpenDive.app + native/macos/build/OpenDive-v1.1.0-arm64.dmg
 OPENDIVE_INSTALL_APP=1 npm run mac:dmg
 ```
 
