@@ -6,11 +6,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   startMcpStdioServer,
+  type McpPlatformMode,
   type McpTransportMode,
   type OpenDiveMcpServerOptions
 } from "./server.js";
 
-export type McpPlatformMode = "auto" | "macos" | "sandbox";
+export type { McpPlatformMode };
 
 export interface ParsedMcpCliArgs {
   mode: McpTransportMode;
@@ -24,21 +25,6 @@ export interface ParsedMcpCliArgs {
   serverUrl?: string;
   help: boolean;
   version: boolean;
-}
-
-/**
- * Frozen cross-workstream OpenDiveMcpServerOptions contract (design v2 §5.1).
- * Extended fields align with WS-B's implementation during integration.
- */
-export interface FrozenMcpServerOptions
-  extends Pick<OpenDiveMcpServerOptions, "mode" | "serverUrl"> {
-  platform?: McpPlatformMode;
-  readOnly?: boolean;
-  allowApps?: string[];
-  denyApps?: string[];
-  allowTerminal?: boolean;
-  bridgePath?: string;
-  dataDir?: string;
 }
 
 const VALID_MODES = new Set<McpTransportMode>(["session", "http", "auto"]);
@@ -217,8 +203,8 @@ export function parseMcpCliArgs(argv: string[]): ParsedMcpCliArgs {
   };
 }
 
-export function toMcpServerOptions(parsed: ParsedMcpCliArgs): FrozenMcpServerOptions {
-  const options: FrozenMcpServerOptions = {
+export function toMcpServerOptions(parsed: ParsedMcpCliArgs): OpenDiveMcpServerOptions {
+  const options: OpenDiveMcpServerOptions = {
     mode: parsed.mode,
     platform: parsed.platform,
     readOnly: parsed.readOnly,
@@ -308,8 +294,7 @@ export function runMcpCli(argv: string[] = process.argv.slice(2), commandName = 
   }
 
   const options = toMcpServerOptions(parsed);
-  // Forward-compatible cast until WS-B extends OpenDiveMcpServerOptions in integration.
-  startMcpStdioServer(options as OpenDiveMcpServerOptions);
+  startMcpStdioServer(options);
   return 0;
 }
 

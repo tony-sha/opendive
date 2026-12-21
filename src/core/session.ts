@@ -226,14 +226,6 @@ interface ConfirmationOutcome {
   reason?: string;
 }
 
-interface AdapterWithOptionalBlockedApps extends DesktopAdapter {
-  setBlockedApps?: (guardrails: {
-    blockedBundleIds?: string[];
-    blockedAppNames?: string[];
-    blockedTitlePatterns?: string[];
-  }) => Promise<void> | void;
-}
-
 function createAbortError(signal: AbortSignal): Error {
   const reason = signal.reason;
   if (reason instanceof Error) return reason;
@@ -656,10 +648,9 @@ export class DesktopSession extends EventEmitter {
   }
 
   async syncAdapterBlockedApps(): Promise<void> {
-    const ext = this.adapter as AdapterWithOptionalBlockedApps;
-    if (typeof ext.setBlockedApps !== "function") return;
+    if (typeof this.adapter.setBlockedApps !== "function") return;
     const effective = this.getEffectiveAppGuardrails();
-    await ext.setBlockedApps({
+    await this.adapter.setBlockedApps({
       blockedBundleIds: effective.blockedBundleIds ?? [],
       blockedAppNames: Array.from(
         new Set([...(effective.blockedExactAppNames ?? []), ...(effective.blockedApps ?? [])])

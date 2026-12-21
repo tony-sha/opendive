@@ -9,9 +9,14 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { listBrowserTabs, switchBrowserTab } from "../adapters/browser-bridge.js";
+import { getBridgeStatus } from "../adapters/macos-bridge-resolver.js";
 import { MacOSDesktopAdapter } from "../adapters/macos.js";
 import { SandboxDesktopAdapter } from "../adapters/sandbox.js";
-import type { DesktopAdapter } from "../adapters/types.js";
+import type {
+  AdapterPermissionsInfo,
+  BridgeStatusInfo,
+  DesktopAdapter
+} from "../adapters/types.js";
 import { HistoryDatabase } from "../core/history-db.js";
 import { evaluateBrowserBridgeGuardrail } from "../core/hybrid-executor.js";
 import type { McpSecurityProfile } from "../core/safety.js";
@@ -117,17 +122,6 @@ export interface OpenDiveMcpServerOptions {
   providerResolver?: (spec: string, env?: NodeJS.ProcessEnv, settings?: Partial<OpenDiveSettings>) => PlannerProvider;
   /** HTTP request timeout in milliseconds (default: 10000). */
   httpTimeoutMs?: number;
-}
-
-interface ExtendedAdapterCapabilities {
-  setBlockedApps?: (guardrails: {
-    blockedBundleIds?: string[];
-    blockedAppNames?: string[];
-    blockedTitlePatterns?: string[];
-  }) => Promise<void> | void;
-  getPermissions?: () => Promise<Record<string, unknown>>;
-  ensureBridge?: () => Promise<Record<string, unknown>>;
-  dispose?: () => Promise<void> | void;
 }
 
 interface McpToolAnnotations {
@@ -1185,9 +1179,12 @@ export class OpenDiveMcpServer {
   }
 
   private async handlePermissions(): Promise<unknown> {
-    const adapter = this.session.getAdapter() as DesktopAdapter & ExtendedAdapterCapabilities;
-    let permissions: Record<string, unknown> | null = null;
-    if (typeof adapter.getPermissions === "function") {
+    const adapter = this.session.getAdapter();
+    const bridgeStatus: BridgeStatusInfo | null =
+      adapter.platform === "macos" ? getBridgeStatus() : null;
+    let permissions: AdapterPermissionsInfo | { error: string } | null = null;
+    const skipRpcWhileCompiling = Boolean(bridgeStatus?.compiling);
+    if (!skipRpcWhileCompiling && typeof adapter.getPermissions === "function") {
       try {
         permissions = await adapter.getPermissions();
       } catch (err) {
@@ -1197,19 +1194,25 @@ export class OpenDiveMcpServer {
       }
     }
 
+    const permInfo =
+      permissions && "screenRecording" in permissions ? permissions : null;
     const screenRecording =
-      typeof permissions?.screenRecording === "boolean" ? permissions.screenRecording : null;
+      typeof permInfo?.screenRecording === "boolean" ? permInfo.screenRecording : null;
     const accessibility =
-      typeof permissions?.accessibility === "boolean" ? permissions.accessibility : null;
+      typeof permInfo?.accessibility === "boolean" ? permInfo.accessibility : null;
     const secureEventInput =
-      typeof permissions?.secureEventInput === "boolean" ? permissions.secureEventInput : null;
+      typeof permInfo?.secureEventInput === "boolean" ? permInfo.secureEventInput : null;
 
     const engineStatus =
-      typeof permissions?.engineStatus === "string"
-        ? permissions.engineStatus
-        : adapter.platform === "sandbox"
-          ? "sandbox"
-          : "ready";
+      adapter.platform === "sandbox"
+        ? "sandbox"
+        : bridgeStatus?.compiling
+          ? "compiling"
+          : permInfo?.source === "bridge"
+            ? "ready"
+            : permInfo?.source === "fallback"
+              ? "fallback"
+              : bridgeStatus?.state ?? "ready";
 
     const guidance: string[] = [];
     if (screenRecording === false || accessibility === false) {
@@ -1219,6 +1222,8 @@ export class OpenDiveMcpServer {
     }
     if (engineStatus === "compiling") {
       guidance.push("Native opendive-mac-bridge is currently compiling asynchronously in the background; retry shortly.");
+    } else if (bridgeStatus?.hint && engineStatus !== "ready") {
+      guidance.push(bridgeStatus.hint);
     }
 
     const mcpProfile = this.session.getMcpSecurityProfile();
@@ -1229,6 +1234,7 @@ export class OpenDiveMcpServer {
       mode: this.mode,
       version: OPENDIVE_SERVER_VERSION,
       engineStatus,
+      ...(bridgeStatus ? { bridge: bridgeStatus } : {}),
       ...(permissions ? { native: permissions } : {}),
       tcc: {
         screenRecording,
@@ -2211,18 +2217,22 @@ export function startMcpStdioServer(options: OpenDiveMcpServerOptions = {}): Ope
   const resolvedMode: McpTransportMode =
     options.mode ?? (options.serverUrl ? "http" : "session");
 
-  let adapter: DesktopAdapter & ExtendedAdapterCapabilities;
+  const dataDir =
+    options.dataDir?.trim() ||
+    process.env.OPENDIVE_DATA_DIR?.trim() ||
+    resolveDefaultDataDir();
+
+  let adapter: DesktopAdapter;
   try {
     if (platformMode === "sandbox") {
-      adapter = new SandboxDesktopAdapter() as DesktopAdapter & ExtendedAdapterCapabilities;
+      adapter = new SandboxDesktopAdapter();
     } else if (platformMode === "macos") {
       if (process.platform !== "darwin") {
         throw new Error(
           `Platform "macos" is only supported on macOS (current: ${process.platform}). Pass --platform sandbox for virtual testing.`
         );
       }
-      adapter = new MacOSDesktopAdapter(options.bridgePath) as DesktopAdapter &
-        ExtendedAdapterCapabilities;
+      adapter = new MacOSDesktopAdapter(options.bridgePath, { dataDir });
     } else {
       // "auto": use native macOS adapter on darwin; NEVER silently degrade to sandbox on non-macOS
       if (process.platform !== "darwin") {
@@ -2230,8 +2240,7 @@ export function startMcpStdioServer(options: OpenDiveMcpServerOptions = {}): Ope
           `OpenDive native MCP server requires macOS (current: ${process.platform}). To run without a macOS desktop (e.g. Linux CI), explicitly pass --platform sandbox.`
         );
       }
-      adapter = new MacOSDesktopAdapter(options.bridgePath) as DesktopAdapter &
-        ExtendedAdapterCapabilities;
+      adapter = new MacOSDesktopAdapter(options.bridgePath, { dataDir });
     }
   } catch (err) {
     restoreConsole();
@@ -2245,10 +2254,6 @@ export function startMcpStdioServer(options: OpenDiveMcpServerOptions = {}): Ope
     });
   }
 
-  const dataDir =
-    options.dataDir?.trim() ||
-    process.env.OPENDIVE_DATA_DIR?.trim() ||
-    resolveDefaultDataDir();
   const persistPath =
     process.env.OPENDIVE_DB?.trim() || path.join(path.resolve(dataDir), "state.json");
 

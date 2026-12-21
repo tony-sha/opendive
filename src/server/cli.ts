@@ -17,7 +17,7 @@ import {
   readPackageVersion,
   toMcpServerOptions
 } from "../mcp/cli.js";
-import { startMcpStdioServer, type OpenDiveMcpServerOptions } from "../mcp/server.js";
+import { startMcpStdioServer } from "../mcp/server.js";
 import {
   discoverProviderCatalog,
   resolveMagpieCandidateBaseUrl,
@@ -523,8 +523,7 @@ async function main() {
       process.stdout.write(`${readPackageVersion()}\n`);
       process.exit(0);
     }
-    // Forward-compatible cast until WS-B extends OpenDiveMcpServerOptions in integration.
-    startMcpStdioServer(toMcpServerOptions(parsed) as OpenDiveMcpServerOptions);
+    startMcpStdioServer(toMcpServerOptions(parsed));
     return;
   }
 
