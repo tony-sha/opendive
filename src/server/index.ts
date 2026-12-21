@@ -830,7 +830,7 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
       if (pathname === "/api/prompt" && req.method === "POST") {
         const body = await readJsonBody(req);
         const prompt = String(body.prompt ?? "");
-        const source = body.source === "voice" ? "voice" : "text";
+        const source = body.source === "voice" ? "voice" : body.source === "mcp" ? "mcp" : "text";
         const includeClipboard =
           typeof body.includeClipboard === "boolean" ? body.includeClipboard : undefined;
         const result = await session.submitPrompt(prompt, source, { includeClipboard });
@@ -856,7 +856,9 @@ export async function startOpenDiveServer(options: ServerOptions): Promise<Runni
         const lines = Array.isArray(body.lines)
           ? body.lines.map(String)
           : String(body.script ?? "").split("\n");
-        const results = await session.executeDslBatch(lines, "instant");
+        const source =
+          body.source === "mcp" ? "mcp" : body.source === "model" ? "model" : "instant";
+        const results = await session.executeDslBatch(lines, source);
         sendJson(res, 200, { results });
         return;
       }

@@ -9,6 +9,10 @@ import path from "node:path";
 export interface AppGuardrailsConfig {
   alwaysConfirmApps: string[];
   blockedApps: string[];
+  /** Exact case-insensitive bundle IDs to block (never matched against windowTitle substrings). */
+  blockedBundleIds?: string[];
+  /** Exact case-insensitive app names to block (never matched against windowTitle substrings). */
+  blockedExactAppNames?: string[];
 }
 
 export interface AppGuardrailContext {
@@ -37,9 +41,148 @@ export const DEFAULT_APP_GUARDRAILS_CONFIG: AppGuardrailsConfig = {
   blockedApps: []
 };
 
+export const MCP_DEFAULT_BLOCKED_BUNDLE_IDS: readonly string[] = [
+  "com.apple.Terminal",
+  "com.googlecode.iterm2",
+  "dev.warp.Warp-Stable",
+  "dev.warp.Warp-Preview",
+  "org.alacritty",
+  "net.kovidgoyal.kitty",
+  "co.zeit.hyper",
+  "com.github.wez.wezterm",
+  "com.mitchellh.ghostty",
+  "com.apple.ScriptEditor2",
+  "com.apple.shortcuts",
+  "com.apple.Automator"
+];
+
+export const MCP_DEFAULT_BLOCKED_EXACT_APP_NAMES: readonly string[] = [
+  "Terminal",
+  "终端",
+  "iTerm",
+  "iTerm2",
+  "Warp",
+  "Alacritty",
+  "Kitty",
+  "Hyper",
+  "WezTerm",
+  "Ghostty",
+  "Script Editor",
+  "脚本编辑器",
+  "Shortcuts",
+  "快捷指令",
+  "Automator",
+  "自动操作"
+];
+
+export const PROTECTED_EXACT_APP_NAMES: readonly string[] = [
+  "LastPass",
+  "Keychain Access",
+  "钥匙串访问",
+  "Passwords",
+  "密码",
+  "System Settings",
+  "System Preferences",
+  "系统设置",
+  "系统偏好设置"
+];
+
+const TARGET_APP_ALIAS_TABLE: Record<string, readonly string[]> = {
+  terminal: ["Terminal", "终端", "com.apple.Terminal"],
+  "终端": ["Terminal", "终端", "com.apple.Terminal"],
+  iterm: ["iTerm", "iTerm2", "com.googlecode.iterm2"],
+  iterm2: ["iTerm", "iTerm2", "com.googlecode.iterm2"],
+  warp: ["Warp", "dev.warp.Warp-Stable", "dev.warp.Warp-Preview"],
+  alacritty: ["Alacritty", "org.alacritty"],
+  kitty: ["Kitty", "net.kovidgoyal.kitty"],
+  hyper: ["Hyper", "co.zeit.hyper"],
+  wezterm: ["WezTerm", "com.github.wez.wezterm"],
+  ghostty: ["Ghostty", "com.mitchellh.ghostty"],
+  "script editor": ["Script Editor", "脚本编辑器", "com.apple.ScriptEditor2"],
+  scripteditor: ["Script Editor", "脚本编辑器", "com.apple.ScriptEditor2"],
+  scripteditor2: ["Script Editor", "脚本编辑器", "com.apple.ScriptEditor2"],
+  "脚本编辑器": ["Script Editor", "脚本编辑器", "com.apple.ScriptEditor2"],
+  shortcuts: ["Shortcuts", "快捷指令", "com.apple.shortcuts"],
+  "快捷指令": ["Shortcuts", "快捷指令", "com.apple.shortcuts"],
+  automator: ["Automator", "自动操作", "com.apple.Automator"],
+  "自动操作": ["Automator", "自动操作", "com.apple.Automator"],
+  "system settings": ["System Settings", "System Preferences", "系统设置", "系统偏好设置", "com.apple.systempreferences"],
+  "system preferences": ["System Settings", "System Preferences", "系统设置", "系统偏好设置", "com.apple.systempreferences"],
+  "系统设置": ["System Settings", "System Preferences", "系统设置", "系统偏好设置", "com.apple.systempreferences"],
+  "系统偏好设置": ["System Settings", "System Preferences", "系统设置", "系统偏好设置", "com.apple.systempreferences"],
+  "设置": ["System Settings", "System Preferences", "系统设置", "系统偏好设置", "com.apple.systempreferences"],
+  passwords: ["Passwords", "密码", "com.apple.Passwords"],
+  "密码": ["Passwords", "密码", "com.apple.Passwords"],
+  "keychain access": ["Keychain Access", "钥匙串访问", "com.apple.keychainaccess"],
+  keychain: ["Keychain Access", "钥匙串访问", "com.apple.keychainaccess"],
+  "钥匙串访问": ["Keychain Access", "钥匙串访问", "com.apple.keychainaccess"],
+  "钥匙串": ["Keychain Access", "钥匙串访问", "com.apple.keychainaccess"],
+  lastpass: ["LastPass", "com.lastpass.LastPass"],
+  "1password": ["1Password", "com.1password.1password", "com.agilebits.onepassword7"],
+  bitwarden: ["Bitwarden", "com.bitwarden.desktop"],
+  keepass: ["KeePassXC", "org.keepassxc.keepassxc"],
+  keepassxc: ["KeePassXC", "org.keepassxc.keepassxc"],
+  dashlane: ["Dashlane", "com.dashlane.dashlanephonefinal"],
+  nordpass: ["NordPass", "com.nordsec.nordpass"],
+  "proton pass": ["Proton Pass", "me.proton.pass.catalyst", "me.proton.pass.electron"],
+  protonpass: ["Proton Pass", "me.proton.pass.catalyst", "me.proton.pass.electron"],
+  feishu: ["Lark", "Feishu", "飞书", "com.electron.lark", "com.bytedance.feishu"],
+  "飞书": ["Lark", "Feishu", "飞书", "com.electron.lark", "com.bytedance.feishu"],
+  lark: ["Lark", "com.electron.lark"],
+  wechat: ["WeChat", "微信", "com.tencent.xinWeChat"],
+  "微信": ["WeChat", "微信", "com.tencent.xinWeChat"]
+};
+
+export function normalizeExactAppName(name: string): string {
+  return name.trim().replace(/\.app$/i, "").trim().toLowerCase();
+}
+
+/**
+ * Expands a target app string (including `.app` paths, Chinese/English names, and bundle IDs)
+ * into candidate app names and bundle IDs for guardrail evaluation.
+ */
+export function expandTargetAppCandidates(rawApp: string): string[] {
+  const trimmed = rawApp.trim().replace(/^["'“”‘’]+|["'“”‘’]+$/g, "").trim();
+  if (!trimmed) return [];
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (val: string) => {
+    const clean = val.trim();
+    if (!clean) return;
+    const lower = clean.toLowerCase();
+    if (seen.has(lower)) return;
+    seen.add(lower);
+    out.push(clean);
+  };
+
+  add(trimmed);
+  // Handle full bundle paths such as /System/Applications/Utilities/Terminal.app
+  const baseName = trimmed.includes("/") || trimmed.includes("\\")
+    ? path.posix.basename(trimmed.replace(/\\/g, "/"))
+    : trimmed;
+  const stripped = baseName.replace(/\.app$/i, "").trim();
+  add(baseName);
+  add(stripped);
+
+  const keys = Array.from(new Set([trimmed.toLowerCase(), baseName.toLowerCase(), stripped.toLowerCase()]));
+  for (const key of keys) {
+    const mapped = TARGET_APP_ALIAS_TABLE[key];
+    if (mapped) {
+      for (const candidate of mapped) {
+        add(candidate);
+      }
+    }
+  }
+  return out;
+}
+
 const DEFAULT_SENSITIVE_PRESETS: AppGuardrailsConfig = {
   blockedApps: [
     "com.apple.keychainaccess",
+    "com.apple.Passwords",
+    "com.apple.systempreferences",
+    "com.lastpass.LastPass",
     "com.1password.1password",
     "com.agilebits.onepassword7",
     "com.bitwarden.desktop",
@@ -51,8 +194,26 @@ const DEFAULT_SENSITIVE_PRESETS: AppGuardrailsConfig = {
     "1Password",
     "Bitwarden",
     "KeePassXC",
+    "LastPass",
     "Keychain Access",
     "MetaMask"
+  ],
+  blockedBundleIds: [
+    "com.apple.keychainaccess",
+    "com.apple.Passwords",
+    "com.apple.systempreferences",
+    "com.lastpass.LastPass"
+  ],
+  blockedExactAppNames: [
+    "Keychain Access",
+    "钥匙串访问",
+    "Passwords",
+    "密码",
+    "System Settings",
+    "System Preferences",
+    "系统设置",
+    "系统偏好设置",
+    "LastPass"
   ],
   alwaysConfirmApps: [
     "WeChat",
@@ -82,7 +243,13 @@ const DEFAULT_SENSITIVE_PRESETS: AppGuardrailsConfig = {
 export function getDefaultSensitiveAppPresets(): AppGuardrailsConfig {
   return {
     alwaysConfirmApps: [...DEFAULT_SENSITIVE_PRESETS.alwaysConfirmApps],
-    blockedApps: [...DEFAULT_SENSITIVE_PRESETS.blockedApps]
+    blockedApps: [...DEFAULT_SENSITIVE_PRESETS.blockedApps],
+    ...(DEFAULT_SENSITIVE_PRESETS.blockedBundleIds
+      ? { blockedBundleIds: [...DEFAULT_SENSITIVE_PRESETS.blockedBundleIds] }
+      : {}),
+    ...(DEFAULT_SENSITIVE_PRESETS.blockedExactAppNames
+      ? { blockedExactAppNames: [...DEFAULT_SENSITIVE_PRESETS.blockedExactAppNames] }
+      : {})
   };
 }
 
@@ -111,9 +278,13 @@ export function normalizeAppGuardrailsConfig(
   if (!raw || typeof raw !== "object") {
     return { alwaysConfirmApps: [], blockedApps: [] };
   }
+  const blockedBundleIds = dedupeRules(raw.blockedBundleIds);
+  const blockedExactAppNames = dedupeRules(raw.blockedExactAppNames);
   return {
     alwaysConfirmApps: dedupeRules(raw.alwaysConfirmApps),
-    blockedApps: dedupeRules(raw.blockedApps)
+    blockedApps: dedupeRules(raw.blockedApps),
+    ...(blockedBundleIds.length > 0 ? { blockedBundleIds } : {}),
+    ...(blockedExactAppNames.length > 0 ? { blockedExactAppNames } : {})
   };
 }
 
@@ -127,7 +298,12 @@ export function mergeWithSensitiveAppPresets(
   const presets = getDefaultSensitiveAppPresets();
   return normalizeAppGuardrailsConfig({
     alwaysConfirmApps: [...current.alwaysConfirmApps, ...presets.alwaysConfirmApps],
-    blockedApps: [...current.blockedApps, ...presets.blockedApps]
+    blockedApps: [...current.blockedApps, ...presets.blockedApps],
+    blockedBundleIds: [...(current.blockedBundleIds ?? []), ...(presets.blockedBundleIds ?? [])],
+    blockedExactAppNames: [
+      ...(current.blockedExactAppNames ?? []),
+      ...(presets.blockedExactAppNames ?? [])
+    ]
   });
 }
 
@@ -267,6 +443,37 @@ export function evaluateAppGuardrailDetail(
       matchedField: null,
       reason: null
     };
+  }
+
+  const bundleId = typeof ctx.bundleId === "string" ? ctx.bundleId.trim().toLowerCase() : "";
+  if (bundleId) {
+    for (const rule of config.blockedBundleIds ?? []) {
+      const needle = rule.trim().toLowerCase();
+      if (needle && bundleId === needle) {
+        return {
+          decision: "block",
+          matchedRule: rule,
+          matchedField: "bundleId",
+          reason: `Blocked by exact bundle ID guardrail "${rule}"`
+        };
+      }
+    }
+  }
+
+  const normalizedAppName =
+    typeof ctx.appName === "string" ? normalizeExactAppName(ctx.appName) : "";
+  if (normalizedAppName) {
+    for (const rule of config.blockedExactAppNames ?? []) {
+      const needle = normalizeExactAppName(rule);
+      if (needle && normalizedAppName === needle) {
+        return {
+          decision: "block",
+          matchedRule: rule,
+          matchedField: "appName",
+          reason: `Blocked by exact app name guardrail "${rule}"`
+        };
+      }
+    }
   }
 
   for (const rule of config.blockedApps ?? []) {
