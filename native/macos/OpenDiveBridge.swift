@@ -4596,6 +4596,20 @@ func performAxSetValue(
                 if supportsConfirm && AXUIElementPerformAction(el, kAXConfirmAction as CFString) == .success {
                     return AxActionOutcome(ok: true, fallbackNeeded: false, role: elRole, title: elTitle, error: nil, method: "ax-set-value+confirm")
                 }
+                let canPostEnter = AXIsProcessTrusted()
+                    && !IsSecureEventInputEnabled()
+                    && isWindowUniqueOrFocusedInApp(axApp: axApp, targetWindowId: validation.windowId, targetPid: validation.pid)
+                guard canPostEnter else {
+                    return AxActionOutcome(
+                        ok: false,
+                        fallbackNeeded: false,
+                        code: "REQUIRES_FOREGROUND",
+                        requiresForeground: true,
+                        role: elRole,
+                        title: elTitle,
+                        error: "Background submit fallback requires a non-secure unique or focused target window"
+                    )
+                }
                 let enterRes = postKeyToPid(
                     pid: validation.pid,
                     windowId: validation.windowId,

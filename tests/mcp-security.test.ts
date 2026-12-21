@@ -1022,4 +1022,66 @@ describe("OpenDive MCP Security Hardening", () => {
     expect(mockSwitchBrowserTab).toHaveBeenCalledTimes(1);
     expect(mockSwitchBrowserTab).toHaveBeenCalledWith(1, undefined);
   });
+
+  it("propagates HTTP 403 PRIVACY_BLOCKED on opendive_browser_tabs(switch) in --mode http and filters list", async () => {
+    const ref = { current: makeSnapshot() };
+    const { adapter } = makeMockAdapter(ref);
+    const session = new DesktopSession({
+      adapter,
+      providerResolver: (spec) => resolveProvider(spec),
+      headlessConfirmation: "fail_closed"
+    });
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith("/api/browser/tabs")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            tabs: [
+              { browser: "Google Chrome", index: 1, title: "Docs", url: "https://example.com" },
+              { browser: "Google Chrome", index: 2, title: "Secret (Incognito)", url: "https://example.com/p" }
+            ]
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          blocked: true,
+          code: "PRIVACY_BLOCKED",
+          error: "Target browser tab is private/incognito or blocked by Privacy Shield."
+        }),
+        { status: 403, headers: { "Content-Type": "application/json" } }
+      );
+    });
+    const mcp = new OpenDiveMcpServer(session, {
+      mode: "http",
+      serverUrl: "http://127.0.0.1:8765",
+      fetchImpl: fetchMock as unknown as typeof fetch
+    });
+
+    const listRes = parseToolJson<{ ok: boolean; tabs: Array<{ title: string }>; filteredCount?: number }>(
+      await mcp.handleRequest({
+        jsonrpc: "2.0",
+        id: 30,
+        method: "tools/call",
+        params: { name: "opendive_browser_tabs", arguments: { action: "list" } }
+      })
+    );
+    expect(listRes.ok).toBe(true);
+    expect(listRes.tabs.map((t) => t.title)).toEqual(["Docs"]);
+    expect(listRes.filteredCount).toBe(1);
+
+    const switchBlocked = parseToolJson<{ ok: boolean; code: string; status: number }>(
+      await mcp.handleRequest({
+        jsonrpc: "2.0",
+        id: 31,
+        method: "tools/call",
+        params: { name: "opendive_browser_tabs", arguments: { action: "switch", index: 2 } }
+      })
+    );
+    expect(switchBlocked.ok).toBe(false);
+    expect(switchBlocked.code).toBe("PRIVACY_BLOCKED");
+    expect(switchBlocked.status).toBe(403);
+  });
 });

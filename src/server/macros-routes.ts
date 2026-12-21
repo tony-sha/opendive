@@ -364,28 +364,130 @@ export async function handleBrowserBridgeRequest(
     }
     const guard = checkGuardrail({
       browser,
-      targetTitle: typeof target === "string" ? target : undefined
+      targetTitle: typeof target === "string" ? target : undefined,
+      targetUrl: typeof body.url === "string" && body.url.trim() ? body.url.trim() : undefined
     });
     if (!guard.allowed) {
       sendJson(res, 403, {
         ok: false,
         blocked: true,
+        code: "PRIVACY_BLOCKED",
         error: guard.reason ?? "Blocked by app guardrail",
         fallbackRecommended: false
       });
       return true;
     }
+
+    const matchTargetTab = (tabs: BrowserTabInfo[], needleRaw: string | number): BrowserTabInfo | undefined => {
+      const needle = String(needleRaw).trim().toLowerCase();
+      const isNumeric = /^\d+$/.test(needle);
+      const numericIdx = isNumeric ? Number(needle) : -1;
+      if (isNumeric && numericIdx >= 1) {
+        return tabs[numericIdx - 1] ?? tabs.find((t) => t.tabIndex === numericIdx);
+      }
+      return tabs.find((tab) => {
+        const tabId = (tab as { id?: unknown }).id;
+        return (
+          (typeof tabId === "string" && tabId.trim().toLowerCase() === needle) ||
+          tab.title.toLowerCase().includes(needle) ||
+          tab.url.toLowerCase().includes(needle)
+        );
+      });
+    };
+
+    const verifyAndSwitch = async (
+      candidateBrowser?: string
+    ): Promise<
+      | { kind: "blocked"; reason: string }
+      | { kind: "switched"; result: Awaited<ReturnType<typeof switchBrowserTab>> }
+      | { kind: "unmatched"; result: Awaited<ReturnType<typeof switchBrowserTab>> }
+    > => {
+      const listed = await listBrowserTabs(candidateBrowser, bridgeOptions);
+      if (!listed.ok) {
+        return {
+          kind: "unmatched",
+          result: {
+            ok: false,
+            browser: candidateBrowser ? (normalizeBrowserName(candidateBrowser) ?? undefined) : undefined,
+            tab: null,
+            error: listed.error ?? "Failed to resolve target browser tab before switching",
+            fallbackRecommended: false
+          }
+        };
+      }
+      const resolvedTab = matchTargetTab(listed.tabs, target);
+      if (!resolvedTab) {
+        return {
+          kind: "unmatched",
+          result: {
+            ok: false,
+            browser: listed.browser,
+            tab: null,
+            error: `No tab matched: ${String(target)}`,
+            fallbackRecommended: false
+          }
+        };
+      }
+      const rawTab = resolvedTab as BrowserTabInfo & {
+        privacyBlocked?: boolean;
+        isPrivateOrIncognito?: boolean;
+      };
+      if (rawTab.privacyBlocked || rawTab.isPrivateOrIncognito) {
+        return {
+          kind: "blocked",
+          reason: "Target browser tab is private/incognito or blocked by Privacy Shield."
+        };
+      }
+      const tabGuard = checkGuardrail({
+        browser: resolvedTab.browser ?? candidateBrowser,
+        targetTitle: resolvedTab.title,
+        targetUrl: resolvedTab.url
+      });
+      if (!tabGuard.allowed) {
+        return {
+          kind: "blocked",
+          reason: tabGuard.reason ?? "Target browser tab blocked by Privacy Shield / App Guardrail."
+        };
+      }
+      return {
+        kind: "switched",
+        result: await switchBrowserTab(target, candidateBrowser, bridgeOptions)
+      };
+    };
+
     if (!browser && guard.blockedBrowsers && guard.blockedBrowsers.length > 0 && guard.allowedBrowsers) {
       let lastRes: Awaited<ReturnType<typeof switchBrowserTab>> | null = null;
       for (const b of guard.allowedBrowsers) {
-        const attempt = await switchBrowserTab(target, b, bridgeOptions);
-        lastRes = attempt;
-        if (attempt.ok) break;
+        const outcome = await verifyAndSwitch(b);
+        if (outcome.kind === "blocked") {
+          sendJson(res, 403, {
+            ok: false,
+            blocked: true,
+            code: "PRIVACY_BLOCKED",
+            error: outcome.reason,
+            fallbackRecommended: false
+          });
+          return true;
+        }
+        lastRes = outcome.result;
+        if (outcome.kind === "switched" && outcome.result.ok) break;
       }
       sendJson(res, 200, lastRes ?? { ok: false, tab: null, error: "No allowed browser matched" });
       return true;
     }
-    sendJson(res, 200, await switchBrowserTab(target, browser, bridgeOptions));
+
+    const outcome = await verifyAndSwitch(browser);
+    if (outcome.kind === "blocked") {
+      sendJson(res, 403, {
+        ok: false,
+        blocked: true,
+        code: "PRIVACY_BLOCKED",
+        error: outcome.reason,
+        fallbackRecommended: false
+      });
+      return true;
+    }
+    sendJson(res, 200, outcome.result);
     return true;
   }
 

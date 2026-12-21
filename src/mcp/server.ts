@@ -1301,8 +1301,14 @@ export class OpenDiveMcpServer {
 
   private async handlePermissions(): Promise<unknown> {
     const adapter = this.session.getAdapter();
-    const bridgeStatus: BridgeStatusInfo | null =
-      adapter.platform === "macos" ? getBridgeStatus() : null;
+    const readBridgeStatus = (): BridgeStatusInfo | null => {
+      if (adapter.platform !== "macos") return null;
+      const macAdapter = adapter as DesktopAdapter & { getBridgeStatus?: () => BridgeStatusInfo };
+      return typeof macAdapter.getBridgeStatus === "function"
+        ? macAdapter.getBridgeStatus()
+        : getBridgeStatus();
+    };
+    let bridgeStatus: BridgeStatusInfo | null = readBridgeStatus();
     let permissions: AdapterPermissionsInfo | { error: string } | null = null;
     const skipRpcWhileCompiling = Boolean(bridgeStatus?.compiling);
     if (!skipRpcWhileCompiling && typeof adapter.getPermissions === "function") {
@@ -1317,6 +1323,21 @@ export class OpenDiveMcpServer {
 
     const permInfo =
       permissions && "screenRecording" in permissions ? permissions : null;
+    if (adapter.platform === "macos") {
+      bridgeStatus = readBridgeStatus();
+      if (
+        permInfo?.source === "bridge" &&
+        bridgeStatus &&
+        !bridgeStatus.compiling &&
+        bridgeStatus.state !== "ready"
+      ) {
+        bridgeStatus = {
+          ...bridgeStatus,
+          state: "ready",
+          compiling: false
+        };
+      }
+    }
     const screenRecording =
       typeof permInfo?.screenRecording === "boolean" ? permInfo.screenRecording : null;
     const accessibility =
@@ -2556,9 +2577,17 @@ export class OpenDiveMcpServer {
     }
 
     if (!res.ok) {
+      const privacyBlocked =
+        res.status === 403 ||
+        res.data?.blocked === true ||
+        res.data?.code === "PRIVACY_BLOCKED";
       return {
         ok: false,
-        code: signal.aborted ? "ABORTED" : "EXECUTION_ERROR",
+        code: signal.aborted
+          ? "ABORTED"
+          : privacyBlocked
+            ? "PRIVACY_BLOCKED"
+            : "EXECUTION_ERROR",
         action: "switch",
         offline: res.offline,
         endpointUnavailable: !res.offline && (res.status === 404 || res.status === 501),
@@ -2566,8 +2595,20 @@ export class OpenDiveMcpServer {
         serverUrl: this.serverUrl,
         error: res.offline
           ? `${res.error} (headless/offline mode: browser tab switching requires a running OpenDive HTTP server)`
-          : `Browser tab switch endpoint /api/browser/tabs/switch returned ${res.status}: ${res.error}`
+          : privacyBlocked
+            ? res.error
+            : `Browser tab switch endpoint /api/browser/tabs/switch returned ${res.status}: ${res.error}`
       };
+    }
+
+    if (res.data?.ok === false) {
+      const privacyBlocked = res.data.blocked === true || res.data.code === "PRIVACY_BLOCKED";
+      return redactUnknownOutbound({
+        ok: false,
+        code: privacyBlocked ? "PRIVACY_BLOCKED" : "EXECUTION_ERROR",
+        action: "switch",
+        ...res.data
+      });
     }
 
     return redactUnknownOutbound({

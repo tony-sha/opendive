@@ -13,6 +13,8 @@ import {
 import { DesktopSession } from "../src/core/session.js";
 import { DEFAULT_OPENDIVE_SETTINGS, type DesktopSnapshot, type WindowInfo } from "../src/core/types.js";
 import { DemoOpenDiveProvider } from "../src/providers/demo.js";
+import { handleBrowserBridgeRequest } from "../src/server/macros-routes.js";
+import type http from "node:http";
 
 function makeWindow(overrides: Partial<WindowInfo> = {}): WindowInfo {
   return {
@@ -609,5 +611,72 @@ describe("v1.2 Background Control: HybridExecutor & DesktopSession Isolation", (
       background: true
     });
     expect(stillFresh.ok).toBe(true);
+  });
+
+  it("enforces secondary privacy guardrail on HTTP /api/browser/tabs/switch before switching", async () => {
+    const actionsCalled: string[] = [];
+    const mockTabs = [
+      { browser: "Google Chrome", windowIndex: 1, tabIndex: 1, title: "Docs", url: "https://example.com/docs", active: true },
+      { browser: "Google Chrome", windowIndex: 1, tabIndex: 2, title: "Payroll (Incognito)", url: "https://bank.example/payroll", active: false }
+    ];
+    const bridgeOptions = {
+      execFile: async (cmd: string, args: string[]) => {
+        const action = args[5];
+        if (action === "list") {
+          actionsCalled.push("list");
+          return { stdout: JSON.stringify({ ok: true, browser: "Google Chrome", tabs: mockTabs }), stderr: "" };
+        }
+        actionsCalled.push(`${action}:${cmd}`);
+        return { stdout: JSON.stringify({ ok: true, browser: "Google Chrome", tab: mockTabs[0] }), stderr: "" };
+      }
+    };
+    const fakeSession = {
+      getSettings: () => ({ ...DEFAULT_OPENDIVE_SETTINGS, privacyShield: true }),
+      getAppGuardrails: () => ({ blockedApps: [], alwaysConfirmApps: [] }),
+      getEffectiveAppGuardrails: () => ({ blockedApps: ["bank.example"], alwaysConfirmApps: [] }),
+      getLastSnapshot: () => null
+    };
+
+    const callSwitch = async (
+      body: Record<string, unknown>
+    ): Promise<{ handled: boolean; status: number; payload: Record<string, unknown> | null }> => {
+      let status = 200;
+      let payload: Record<string, unknown> | null = null;
+      const req = { method: "POST", url: "/api/browser/tabs/switch", headers: {} } as http.IncomingMessage;
+      const res = {} as http.ServerResponse;
+      const handled = await handleBrowserBridgeRequest(
+        req,
+        res,
+        "/api/browser/tabs/switch",
+        async () => body,
+        (_r, code, data) => {
+          status = code;
+          payload = data as Record<string, unknown>;
+        },
+        bridgeOptions as Parameters<typeof handleBrowserBridgeRequest>[5],
+        fakeSession
+      );
+      return { handled, status, payload };
+    };
+
+    // 1. Numeric index resolving to incognito/blocked tab -> 403 PRIVACY_BLOCKED, switch JXA NOT called
+    const blockedIdx = await callSwitch({ browser: "Google Chrome", index: 2 });
+    expect(blockedIdx.handled).toBe(true);
+    expect(blockedIdx.status).toBe(403);
+    expect(blockedIdx.payload?.blocked).toBe(true);
+    expect(blockedIdx.payload?.code).toBe("PRIVACY_BLOCKED");
+    expect(actionsCalled.some((a) => a.startsWith("switch:"))).toBe(false);
+
+    // 2. Fuzzy title resolving to blocked tab -> 403 PRIVACY_BLOCKED
+    const blockedTitle = await callSwitch({ browser: "Google Chrome", title: "Payroll" });
+    expect(blockedTitle.status).toBe(403);
+    expect(blockedTitle.payload?.code).toBe("PRIVACY_BLOCKED");
+    expect(actionsCalled.some((a) => a.startsWith("switch:"))).toBe(false);
+
+    // 3. Safe tab -> allowed and calls switch
+    const safeRes = await callSwitch({ browser: "Google Chrome", index: 1 });
+    expect(safeRes.status).toBe(200);
+    expect(safeRes.payload?.ok).toBe(true);
+    expect(actionsCalled.filter((a) => a.startsWith("switch:")).length).toBe(1);
   });
 });

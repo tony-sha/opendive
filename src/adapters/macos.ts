@@ -32,7 +32,12 @@ import type {
   WindowInfo
 } from "../core/types.js";
 import { validateHttpUrl } from "./browser-bridge.js";
-import { ensureMacBridgeBinary, type EnsureMacBridgeOptions } from "./macos-bridge-resolver.js";
+import {
+  ensureMacBridgeBinary,
+  getBridgeStatus as getResolverBridgeStatus,
+  recordBridgeReady,
+  type EnsureMacBridgeOptions
+} from "./macos-bridge-resolver.js";
 import type {
   AdapterGuardrailsPayload,
   AdapterPermissionsInfo,
@@ -340,8 +345,34 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
     this.dataDir = options?.dataDir;
     this.resolverOptions = options?.resolverOptions;
     this.bridgePath = this.disableBridge ? null : resolveMacBridgePath(explicitBridgePath);
+    if (this.bridgePath) {
+      recordBridgeReady(this.bridgePath, {
+        source: this.explicitBridgePath ? "explicit" : "bundle"
+      });
+    }
     this.frontmostProbe = options?.frontmostProbe;
     this.execFileFn = options?.execFile ?? execFileAsync;
+  }
+
+  getBridgeStatus(): BridgeStatusInfo {
+    const resolverStatus = getResolverBridgeStatus();
+    if (this.disableBridge) {
+      return resolverStatus.compiling
+        ? resolverStatus
+        : {
+            ...resolverStatus,
+            state: "fallback",
+            bridgePath: null,
+            source: "none",
+            compiling: false
+          };
+    }
+    if (this.bridgePath && resolverStatus.state !== "compiling" && resolverStatus.state !== "ready") {
+      return recordBridgeReady(this.bridgePath, {
+        source: this.explicitBridgePath ? "explicit" : "bundle"
+      });
+    }
+    return resolverStatus;
   }
 
   private isScriptMockBridge(): boolean {
@@ -644,6 +675,9 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
       try {
         const resp = await this.rpcRaw("permissions");
         if (resp.ok === true) {
+          recordBridgeReady(this.bridgePath, {
+            source: this.explicitBridgePath ? "explicit" : "bundle"
+          });
           return {
             screenRecording: Boolean(resp.screenRecording),
             accessibility: Boolean(resp.accessibility),

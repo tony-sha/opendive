@@ -6,7 +6,11 @@ import {
   MacOSDesktopAdapter,
   parseCanonicalCGWindowId
 } from "../src/adapters/macos.js";
-import { ensureMacBridgeBinary, resetBridgeResolverState } from "../src/adapters/macos-bridge-resolver.js";
+import {
+  ensureMacBridgeBinary,
+  getBridgeStatus,
+  resetBridgeResolverState
+} from "../src/adapters/macos-bridge-resolver.js";
 import { SandboxDesktopAdapter } from "../src/adapters/sandbox.js";
 import { makeSafeTempDirSync } from "../src/core/tmpdir.js";
 
@@ -542,5 +546,39 @@ describe("v1.2 Window-Scoped Background Bridge & Adapter", () => {
         "background-ax"
       ])
     );
+  });
+
+  it("syncs bridge.state to ready when MacOSDesktopAdapter resolves a working bridge or runs permissions RPC", async () => {
+    const { bridgePath } = writeMockBridge(`
+      if (req.op === "permissions") {
+        reply({
+          ok: true,
+          screenRecording: true,
+          accessibility: true,
+          secureEventInput: false,
+          pid: 4242
+        });
+        return;
+      }
+      reply({ ok: true });
+    `);
+
+    resetBridgeResolverState();
+    const adapter = new MacOSDesktopAdapter(bridgePath);
+    try {
+      expect(adapter.getBridgeStatus().state).toBe("ready");
+      expect(adapter.getBridgeStatus().bridgePath).toBe(bridgePath);
+      expect(getBridgeStatus().state).toBe("ready");
+
+      // Simulate resolver reset after startup — permissions RPC must re-sync state to "ready"
+      resetBridgeResolverState();
+      const perms = await adapter.getPermissions();
+      expect(perms.source).toBe("bridge");
+      expect(perms.screenRecording).toBe(true);
+      expect(adapter.getBridgeStatus().state).toBe("ready");
+      expect(getBridgeStatus().state).toBe("ready");
+    } finally {
+      adapter.dispose();
+    }
   });
 });
