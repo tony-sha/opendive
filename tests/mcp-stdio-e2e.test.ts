@@ -208,6 +208,27 @@ describe("OpenDive MCP Stdio E2E (Real Subprocess)", () => {
     expect(obsDefaultContent).toHaveLength(1);
     expect(obsDefaultContent[0].type).toBe("text");
     expect(obsDefaultContent[0].text).not.toContain("frameDataUrl");
+
+    // 9. Strict -32602 validation on new background targeting params
+    for (const [reqId, toolName, badParams] of [
+      [8, "opendive_list_windows", { bogus: 1 }],
+      [9, "opendive_observe", { windowId: 12345 }],
+      [10, "opendive_observe", { includeMenuBar: "yes" }],
+      [11, "opendive_som_inspect", { pid: "not-a-number" }],
+      [12, "opendive_click", { background: "true" }],
+      [13, "opendive_type", { text: "hi", pageId: 99 }],
+      [14, "opendive_press_key", { key: "a", extraField: true }],
+      [15, "opendive_scroll", { deltaY: -100, windowId: false }]
+    ] as const) {
+      client.sendNdjson({
+        jsonrpc: "2.0",
+        id: reqId,
+        method: "tools/call",
+        params: { name: toolName, arguments: badParams }
+      });
+      const errResp = await client.waitForId(reqId);
+      expect(errResp.msg.error?.code, `${toolName} ${JSON.stringify(badParams)}`).toBe(-32602);
+    }
   }, 20_000);
 
   it("enforces --read-only hiding write tools and rejecting mutating calls + browser_tabs(switch)", async () => {
@@ -219,6 +240,8 @@ describe("OpenDive MCP Stdio E2E (Real Subprocess)", () => {
     client.sendNdjson({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     const listResp = await client.waitForId(1);
     const names = (listResp.msg.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
+    expect(names).toHaveLength(9);
+    expect(names).toContain("opendive_list_windows");
     expect(names).toContain("opendive_observe");
     expect(names).toContain("opendive_permissions");
     expect(names).toContain("opendive_browser_tabs");
@@ -227,6 +250,18 @@ describe("OpenDive MCP Stdio E2E (Real Subprocess)", () => {
     expect(names).not.toContain("opendive_type");
     expect(names).not.toContain("opendive_open_app");
     expect(names).not.toContain("opendive_execute_dsl");
+
+    // opendive_list_windows is allowed in --read-only
+    client.sendNdjson({
+      jsonrpc: "2.0",
+      id: 101,
+      method: "tools/call",
+      params: { name: "opendive_list_windows", arguments: {} }
+    });
+    const roWinResp = await client.waitForId(101);
+    const roWinRes = roWinResp.msg.result as { isError?: boolean; content: Array<{ text: string }> };
+    expect(roWinRes.isError).toBeUndefined();
+    expect(JSON.parse(roWinRes.content[0].text).ok).toBe(true);
 
     // Direct call to write tool -> READ_ONLY_MODE
     client.sendNdjson({
@@ -290,12 +325,18 @@ describe("OpenDive MCP Stdio E2E (Real Subprocess)", () => {
     });
     const mcp = new OpenDiveMcpServer(session);
 
-    // Enqueue 3 observe calls concurrently + cancel the 2nd while queued
+    // Enqueue observe + list_windows + observe + som_inspect concurrently + cancel q2 while queued
     const p1 = mcp.handleRequest({
       jsonrpc: "2.0",
       id: "q1",
       method: "tools/call",
       params: { name: "opendive_observe", arguments: { includeImage: true } }
+    });
+    const pWin = mcp.handleRequest({
+      jsonrpc: "2.0",
+      id: "qWin",
+      method: "tools/call",
+      params: { name: "opendive_list_windows", arguments: {} }
     });
     const p2 = mcp.handleRequest({
       jsonrpc: "2.0",
@@ -321,9 +362,10 @@ describe("OpenDive MCP Stdio E2E (Real Subprocess)", () => {
       params: { requestId: "q2", reason: "User cancelled" }
     });
 
-    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+    const [r1, rWin, r2, r3] = await Promise.all([p1, pWin, p2, p3]);
     expect(maxConcurrent).toBe(1);
     expect(callOrder).toEqual(["start", "end", "start", "end"]); // q2 never ran!
+    expect((rWin?.result as { isError?: boolean }).isError).toBeUndefined();
 
     // r2 was aborted cleanly
     const r2Res = r2?.result as { isError?: boolean; content: Array<{ text: string }> };

@@ -29,7 +29,7 @@ function parseToolOutput<T = Record<string, unknown>>(resp: JsonRpcResponse | nu
 }
 
 describe("OpenDive MCP Server (Full Desktop Agent Tools)", () => {
-  it("exposes all 12 tools, inspects SoM #N elements, and respects Privacy Shield", async () => {
+  it("exposes all 20 tools including opendive_list_windows, inspects SoM #N elements with window metadata, and respects Privacy Shield", async () => {
     const tmpDir = makeSafeTempDirSync("opendive-mcp-som-");
     cleanupCallbacks.push(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
@@ -47,7 +47,10 @@ describe("OpenDive MCP Server (Full Desktop Agent Tools)", () => {
     const listResp = await mcp.handleRequest({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     const tools = (listResp?.result as { tools: Array<{ name: string }> }).tools;
     const names = tools.map((t) => t.name);
+    expect(names).toHaveLength(20);
     for (const expected of [
+      "opendive_permissions",
+      "opendive_list_windows",
       "opendive_observe",
       "opendive_prompt",
       "opendive_execute_dsl",
@@ -72,11 +75,25 @@ describe("OpenDive MCP Server (Full Desktop Agent Tools)", () => {
     });
     const somOut = parseToolOutput<{
       ok: boolean;
+      windowId?: string;
+      frontmostWindow?: { id: string; app: string; bundleId?: string };
+      windows: Array<{
+        id: string;
+        windowId: string;
+        pid?: number;
+        bundleId?: string;
+        bounds?: { x: number; y: number; width: number; height: number };
+      }>;
+      bounds?: { x: number; y: number; width: number; height: number };
       elementCount: number;
       elements: Array<{ somId: number; label: string; center: { x: number; y: number } }>;
       somSummary: string;
     }>(somResp);
     expect(somOut.ok).toBe(true);
+    expect(somOut.windowId).toBe(somOut.frontmostWindow?.id);
+    expect(somOut.bounds).toBeDefined();
+    expect(somOut.windows[0].windowId).toBe(somOut.windows[0].id);
+    expect(somOut.windows[0].bounds).toBeDefined();
     expect(somOut.elementCount).toBeGreaterThanOrEqual(1);
     expect(somOut.elements[0].label).toContain("Remove");
     expect(somOut.somSummary).toContain("[#");
@@ -89,9 +106,14 @@ describe("OpenDive MCP Server (Full Desktop Agent Tools)", () => {
       method: "tools/call",
       params: { name: "opendive_som_inspect", arguments: {} }
     });
-    const blockedOut = parseToolOutput<{ ok: boolean; privacyBlocked?: { app: string } }>(blockedSom);
+    const blockedOut = parseToolOutput<{
+      ok: boolean;
+      privacyBlocked?: { app: string };
+      frontmostWindow?: Record<string, unknown>;
+    }>(blockedSom);
     expect(blockedOut.ok).toBe(false);
     expect(blockedOut.privacyBlocked?.app).toContain("Bitwarden");
+    expect("bounds" in blockedOut).toBe(false);
     expect((blockedSom?.result as { isError?: boolean }).isError).toBe(true);
   });
 
@@ -317,7 +339,8 @@ describe("OpenDive MCP Server (Full Desktop Agent Tools)", () => {
           JSON.stringify({
             tabs: [
               { id: "tab-1", title: "OpenDive Docs", active: activeTabId === "tab-1" },
-              { id: "tab-2", title: "GitHub PRs", active: activeTabId === "tab-2" }
+              { id: "tab-2", title: "GitHub PRs", active: activeTabId === "tab-2" },
+              { id: "tab-3", title: "Secret Vault (Incognito)", url: "https://vault.example", active: false }
             ]
           })
         );
@@ -341,9 +364,23 @@ describe("OpenDive MCP Server (Full Desktop Agent Tools)", () => {
       method: "tools/call",
       params: { name: "opendive_browser_tabs", arguments: { action: "list" } }
     });
-    const tabsOut = parseToolOutput<{ ok: boolean; tabs: Array<{ id: string }> }>(listTabs);
+    const tabsOut = parseToolOutput<{ ok: boolean; tabs: Array<{ id: string }>; filteredCount?: number }>(listTabs);
     expect(tabsOut.ok).toBe(true);
     expect(tabsOut.tabs).toHaveLength(2);
+    expect(tabsOut.tabs.map((t) => t.id)).not.toContain("tab-3");
+    expect(tabsOut.filteredCount).toBe(1);
+
+    const blockedHttpSwitch = await liveMcp.handleRequest({
+      jsonrpc: "2.0",
+      id: 33,
+      method: "tools/call",
+      params: {
+        name: "opendive_browser_tabs",
+        arguments: { action: "switch", title: "Secret Vault (Incognito)" }
+      }
+    });
+    expect((blockedHttpSwitch?.result as { isError?: boolean }).isError).toBe(true);
+    expect(parseToolOutput<{ ok: boolean; code: string }>(blockedHttpSwitch).code).toBe("PRIVACY_BLOCKED");
 
     const switchResp = await liveMcp.handleRequest({
       jsonrpc: "2.0",
@@ -412,6 +449,29 @@ describe("OpenDive MCP Server (Full Desktop Agent Tools)", () => {
       params: { name: "opendive_history_query", arguments: {} }
     });
     expect(parseToolOutput<{ ok: boolean; total: number }>(histResp).total).toBeGreaterThanOrEqual(1);
+
+    // Background window targeting in --mode http MUST fail clearly with HTTP_BACKGROUND_UNSUPPORTED
+    for (const [toolName, toolArgs] of [
+      ["opendive_list_windows", {}],
+      ["opendive_observe", { windowId: "12345" }],
+      ["opendive_som_inspect", { pid: 4321 }],
+      ["opendive_click", { windowId: "12345", x: 10, y: 10 }],
+      ["opendive_type", { text: "hello", background: true }],
+      ["opendive_press_key", { key: "a", pid: 4321 }],
+      ["opendive_scroll", { deltaY: -120, windowId: "12345" }]
+    ] as const) {
+      const bgResp = await mcp.handleRequest({
+        jsonrpc: "2.0",
+        id: `http-bg-${toolName}`,
+        method: "tools/call",
+        params: { name: toolName, arguments: toolArgs }
+      });
+      expect((bgResp?.result as { isError?: boolean }).isError, `${toolName} isError`).toBe(true);
+      const bgOut = parseToolOutput<{ ok: boolean; code: string; hint?: string }>(bgResp);
+      expect(bgOut.ok).toBe(false);
+      expect(bgOut.code).toBe("HTTP_BACKGROUND_UNSUPPORTED");
+      expect(bgOut.hint).toBeTruthy();
+    }
   }, 15_000);
 });
 

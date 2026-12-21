@@ -37,14 +37,43 @@ export function redactSecretText(input: string): string {
 }
 
 /**
- * Returns a redacted shallow clone of WindowInfo (title redacted), leaving the original intact.
+ * Returns a redacted shallow clone of WindowInfo, leaving the original intact.
+ * For privacy-blocked or incognito windows, clears `title` to "" and strips `bounds`
+ * and coordinate fields (`x`, `y`, `width`, `height`) so protected window metadata
+ * never leaks outbound. Ordinary window titles are passed through high-confidence
+ * secret redaction regexes.
  */
-export function redactWindowInfo(win: WindowInfo | null): WindowInfo | null {
+export function redactWindowInfo<T extends WindowInfo>(win: T | null): T | null {
   if (!win) return null;
+  if (win.privacyBlocked || win.isPrivateOrIncognito) {
+    const {
+      bounds: _dropBounds,
+      x: _dropX,
+      y: _dropY,
+      width: _dropWidth,
+      height: _dropHeight,
+      ...rest
+    } = win as T & { bounds?: unknown };
+    return {
+      ...rest,
+      title: ""
+    } as unknown as T;
+  }
   return {
     ...win,
     title: redactSecretText(win.title)
   };
+}
+
+/**
+ * Returns a redacted clone of a window list, applying `redactWindowInfo` to each entry
+ * without mutating the input array or any original WindowInfo object.
+ */
+export function redactWindowList<T extends WindowInfo>(windows: readonly T[]): T[] {
+  if (!Array.isArray(windows)) return [];
+  return windows
+    .map((w) => redactWindowInfo(w))
+    .filter((w): w is T => w !== null);
 }
 
 /**
@@ -73,8 +102,11 @@ export function redactDesktopSnapshot(snapshot: DesktopSnapshot): DesktopSnapsho
   return {
     ...snapshot,
     frontmostWindow: redactWindowInfo(snapshot.frontmostWindow),
+    ...(snapshot.targetWindow !== undefined
+      ? { targetWindow: redactWindowInfo(snapshot.targetWindow) }
+      : {}),
     windows: Array.isArray(snapshot.windows)
-      ? snapshot.windows.map((w) => redactWindowInfo(w)!)
+      ? redactWindowList(snapshot.windows)
       : [],
     elements: Array.isArray(snapshot.elements)
       ? snapshot.elements.map((el) => redactAxElement(el))

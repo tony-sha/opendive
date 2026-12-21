@@ -19,7 +19,7 @@
   <p>
     <strong><a href="#mcp-server-quick-start">MCP Quick Start</a></strong>
     &nbsp;·&nbsp;
-    <strong><a href="#mcp-tools">19 MCP Tools</a></strong>
+    <strong><a href="#mcp-tools">20 MCP Tools</a></strong>
     &nbsp;·&nbsp;
     <strong><a href="#benchmark-eval">Measured Benchmarks</a></strong>
     &nbsp;·&nbsp;
@@ -177,8 +177,9 @@ OpenDive's stdio MCP server supports protocol negotiation (`2025-11-25`, `2025-0
 | Tool | Purpose |
 | --- | --- |
 | `opendive_permissions` | Report Screen Recording, Accessibility, Secure Event Input, bridge compile status/hash, and active security policy |
-| `opendive_observe` | Capture active window, visible AX elements, and Privacy Shield status (`includeImage: false` by default) |
-| `opendive_som_inspect` | Return Set-of-Mark (`#N`) UI elements with coordinates, optional filter/limit, and optional compressed image block |
+| `opendive_list_windows` | Enumerate visible desktop windows with canonical `CGWindowID` (`windowId`), `pid`, `app`, `bundleId`, `title`, and `bounds` (titles and bounds stripped for privacy-blocked/incognito windows) |
+| `opendive_observe` | Capture active window or a targeted background window (`windowId`/`pid`/`background`/`includeMenuBar`), visible AX elements, and Privacy Shield status (`includeImage: false` by default) |
+| `opendive_som_inspect` | Return Set-of-Mark (`#N`) UI elements with coordinates and window metadata (`windowId`/`pid`/`bundleId`/`bounds`), supporting optional background targeting and compressed image block |
 | `opendive_ask_screen` | Read-only visual Q&A over the current screen without moving the cursor or pressing keys |
 | `opendive_list_macros` | List saved parameterized slash macros and replayable workflows |
 | `opendive_history_query` | Query local SQLite task history and step records (with outbound secret redaction) |
@@ -205,6 +206,33 @@ OpenDive's stdio MCP server supports protocol negotiation (`2025-11-25`, `2025-0
 | `opendive_clear_annotations` | Clear active Inkwash strokes and annotation cards (`--read-only` blocked) |
 | `opendive_run_macro` | Replay a saved local macro by ID or name through the Safety Gate (`--read-only` blocked) |
 | `opendive_stop` | Emergency stop (releases all held keys/mouse buttons; **always allowed**, even in `--read-only`) |
+
+### Background Focus-Free Window Control
+
+In standalone session mode (`--mode session`, default), you can observe and interact with occluded or background windows without moving the user's cursor, activating the window, or modifying the clipboard. Passing `windowId` or `pid` automatically defaults to `background: true`.
+
+1. **Discover target windows** with `opendive_list_windows`:
+   ```json
+   {
+     "name": "opendive_list_windows",
+     "arguments": { "app": "Notes", "includeMinimized": false }
+   }
+   ```
+2. **Capture or act on the background window** using the returned canonical `windowId` (decimal `CGWindowID` string) across `opendive_observe`, `opendive_som_inspect`, `opendive_click`, `opendive_type`, `opendive_press_key`, and `opendive_scroll` (plus optional `pageId` for CDP-enabled browser pages):
+   ```json
+   {
+     "name": "opendive_observe",
+     "arguments": { "windowId": "12345", "includeImage": true }
+   }
+   ```
+   ```json
+   {
+     "name": "opendive_click",
+     "arguments": { "windowId": "12345", "elementId": "el_btn_save" }
+   }
+   ```
+
+> **Strict zero-focus contract:** Background mode never falls back to foreground activation, global HID events, `cliclick`, or clipboard paste. If an action cannot run safely in the background (for example, opening an app/URL or pressing a key when Secure Event Input is enabled), OpenDive fails closed with `{ "ok": false, "code": "REQUIRES_FOREGROUND" }`. Passing `windowId`, `pid`, or `background: true` in `--mode http` returns `{ "ok": false, "code": "HTTP_BACKGROUND_UNSUPPORTED" }`.
 
 ---
 
