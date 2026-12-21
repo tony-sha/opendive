@@ -28,6 +28,7 @@ import {
 } from "../adapters/cdp-bridge.js";
 import type { DesktopAdapter } from "../adapters/types.js";
 import { evaluateAppGuardrailDetail, type AppGuardrailsConfig } from "./app-guardrails.js";
+import type { BackgroundControlErrorCode } from "./background-errors.js";
 import { InstantCommandMatcher, type InstantMatch } from "./instant-commands.js";
 import { checkPrivacyShield } from "./safety.js";
 import { findSmallestAxElementAtPoint } from "./som.js";
@@ -84,9 +85,13 @@ export interface HybridFastPathMatch extends InstantMatch {
 
 export interface HybridDispatchResult {
   channel: HistoryStepChannel;
-  method: string;
+  method: "requires_foreground" | "post_to_pid" | (string & {});
   usedAxDirect: boolean;
   usedVisionFallback: boolean;
+  ok?: boolean;
+  requiresForeground?: boolean;
+  code?: BackgroundControlErrorCode | string;
+  error?: string;
 }
 
 export interface BrowserActionExecutionOptions {
@@ -114,6 +119,12 @@ export interface HybridDispatchClickOptions {
   forceCgEvent?: boolean;
   signal?: AbortSignal;
   isCurrent?: () => boolean;
+  windowId?: string;
+  pid?: number;
+  background?: boolean;
+  allowGlobalFallback?: boolean;
+  targetWindow?: WindowInfo | null;
+  pageId?: string;
 }
 
 export interface HybridDispatchTextOptions {
@@ -121,6 +132,12 @@ export interface HybridDispatchTextOptions {
   focusByClick?: boolean;
   signal?: AbortSignal;
   isCurrent?: () => boolean;
+  windowId?: string;
+  pid?: number;
+  background?: boolean;
+  allowGlobalFallback?: boolean;
+  targetWindow?: WindowInfo | null;
+  pageId?: string;
 }
 
 export const PRESSABLE_AX_ROLES = new Set<string>([

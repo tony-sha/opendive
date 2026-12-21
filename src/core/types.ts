@@ -45,7 +45,11 @@ export interface DisplayInfo {
 }
 
 export interface WindowInfo {
+  /** Canonical decimal CGWindowID string (e.g. "12345"); falls back to decimal PID only when CGWindowID is 0. */
   id: string;
+  cgWindowId?: number;
+  pid?: number;
+  displayId?: number;
   app: string;
   bundleId?: string;
   title: string;
@@ -54,6 +58,9 @@ export interface WindowInfo {
   width: number;
   height: number;
   focused: boolean;
+  isOnScreen?: boolean;
+  minimized?: boolean;
+  privacyBlocked?: boolean;
   isPrivateOrIncognito?: boolean;
   hasSecureInput?: boolean;
 }
@@ -92,6 +99,8 @@ export interface DesktopSnapshot {
   secondaryCollageHeight?: number;
   cursor: Point;
   frontmostWindow: WindowInfo | null;
+  targetWindow?: WindowInfo | null;
+  captureScope?: "screen" | "window";
   windows: WindowInfo[];
   elements: AxElement[];
   frameDataUrl?: string;

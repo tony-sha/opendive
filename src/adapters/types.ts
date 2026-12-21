@@ -1,4 +1,5 @@
 import type { AppGuardrailsConfig } from "../core/app-guardrails.js";
+import type { BackgroundControlErrorCode } from "../core/background-errors.js";
 import type { ActionSnapshotSummary } from "../core/post-action-verify.js";
 import type {
   AxElement,
@@ -10,6 +11,34 @@ import type {
   Point,
   WindowInfo
 } from "../core/types.js";
+
+export interface ListWindowsOptions {
+  app?: string;
+  includeMinimized?: boolean;
+  includePrivacyBlocked?: boolean;
+}
+
+export interface BridgeWindowItem {
+  windowId: string;
+  cgWindowId: number;
+  pid: number;
+  app: string;
+  bundleId?: string;
+  title: string;
+  bounds?: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  };
+  displayId?: number;
+  isOnScreen?: boolean;
+  minimized?: boolean;
+  isFrontmost?: boolean;
+  privacyBlocked?: boolean;
+  hasSecureInput?: boolean;
+  isPrivateOrIncognito?: boolean;
+}
 
 export interface CaptureSnapshotOptions {
   maxImageEdge?: number;
@@ -24,6 +53,11 @@ export interface CaptureSnapshotOptions {
   maxBase64Chars?: number;
   skipAxElements?: boolean;
   liveFrame?: boolean;
+  windowId?: string;
+  pid?: number;
+  background?: boolean;
+  allowGlobalFallback?: boolean;
+  includeMenuBar?: boolean;
 }
 
 export interface AxPressTarget {
@@ -32,6 +66,11 @@ export interface AxPressTarget {
   role?: string;
   title?: string;
   index?: number;
+  windowId?: string;
+  pid?: number;
+  background?: boolean;
+  allowGlobalFallback?: boolean;
+  includeMenuBar?: boolean;
 }
 
 export interface AxSetValueOptions {
@@ -42,12 +81,19 @@ export interface AxSetValueOptions {
   index?: number;
   focus?: boolean;
   submit?: boolean;
+  windowId?: string;
+  pid?: number;
+  background?: boolean;
+  allowGlobalFallback?: boolean;
 }
 
 export interface AxActionResult {
   ok: boolean;
   fallbackNeeded?: boolean;
   method?: string;
+  code?: BackgroundControlErrorCode | string;
+  requiresForeground?: boolean;
+  privacyBlocked?: boolean;
   reason?: string;
   role?: string;
   title?: string;
@@ -57,6 +103,10 @@ export interface ClickDispatchOptions {
   somId?: number;
   element?: AxElement;
   skipAx?: boolean;
+  windowId?: string;
+  pid?: number;
+  background?: boolean;
+  allowGlobalFallback?: boolean;
 }
 
 export interface TypeDispatchOptions {
@@ -67,6 +117,48 @@ export interface TypeDispatchOptions {
   submit?: boolean;
   preferAx?: boolean;
   skipAx?: boolean;
+  windowId?: string;
+  pid?: number;
+  background?: boolean;
+  allowGlobalFallback?: boolean;
+}
+
+export interface ScrollDispatchOptions {
+  windowId?: string;
+  pid?: number;
+  background?: boolean;
+  allowGlobalFallback?: boolean;
+  pageId?: string;
+}
+
+export interface PressKeyDispatchOptions {
+  windowId?: string;
+  pid?: number;
+  background?: boolean;
+  allowGlobalFallback?: boolean;
+  pageId?: string;
+}
+
+export interface PostKeyToPidOptions {
+  pid: number;
+  windowId?: string;
+  key: string;
+  modifiers?: string[];
+}
+
+export interface PostTextToPidOptions {
+  pid: number;
+  windowId?: string;
+  text: string;
+}
+
+export interface PostToPidResult {
+  ok: boolean;
+  method?: "post_to_pid";
+  code?: BackgroundControlErrorCode | string;
+  requiresForeground?: boolean;
+  privacyBlocked?: boolean;
+  error?: string;
 }
 
 export interface AdapterGuardrailsPayload {
@@ -109,6 +201,7 @@ export interface BridgeStatusInfo {
 export interface DesktopAdapter {
   readonly platform: PlatformName;
   getFrontmostWindow?(): Promise<WindowInfo | null>;
+  listWindows?(options?: ListWindowsOptions): Promise<WindowInfo[]>;
   captureSnapshot(drawCursorInVideo: boolean, options?: CaptureSnapshotOptions): Promise<DesktopSnapshot>;
   move(x: number, y: number): Promise<void>;
   click(
@@ -121,9 +214,11 @@ export interface DesktopAdapter {
   mouseDown(x: number, y: number, button: MouseButton): Promise<void>;
   mouseUp(x: number, y: number, button: MouseButton): Promise<void>;
   drag(from: Point, to: Point): Promise<void>;
-  scroll(dy: number, dx: number): Promise<void>;
+  scroll(dy: number, dx: number, options?: ScrollDispatchOptions): Promise<void>;
   typeText(text: string, delayMs: number, options?: TypeDispatchOptions): Promise<void>;
-  pressKey(chord: string): Promise<void>;
+  pressKey(chord: string, options?: PressKeyDispatchOptions): Promise<void>;
+  postKeyToPid?(options: PostKeyToPidOptions): Promise<PostToPidResult>;
+  postTextToPid?(options: PostTextToPidOptions): Promise<PostToPidResult>;
   keyDown(key: string): Promise<void>;
   keyUp(key: string): Promise<void>;
   releaseAll(): Promise<void>;
