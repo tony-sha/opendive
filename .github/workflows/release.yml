@@ -111,6 +111,12 @@ jobs:
             echo "Error: package.json version ($PKG_VER) does not match tag ($TAG_VER)." >&2
             exit 1
           fi
+          SERVER_VER="$(node -p 'require("./server.json").version')"
+          SERVER_PKG_VER="$(node -p 'require("./server.json").packages?.[0]?.version ?? ""')"
+          if [[ "$SERVER_VER" != "$TAG_VER" || "$SERVER_PKG_VER" != "$TAG_VER" ]]; then
+            echo "Error: server.json versions (version=$SERVER_VER, packages[0].version=$SERVER_PKG_VER) do not match tag ($TAG_VER)." >&2
+            exit 1
+          fi
           if npm view "${PKG_NAME}@${TAG_VER}" version --registry https://registry.npmjs.org/ >/dev/null 2>&1; then
             echo "${PKG_NAME}@${TAG_VER} is already published on npm; skipping publish."
             echo "should_publish=false" >> "$GITHUB_OUTPUT"

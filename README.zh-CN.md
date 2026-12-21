@@ -11,7 +11,7 @@
     <a href="./README.zh-CN.md"><img src="https://img.shields.io/badge/lang-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-38bdf8?style=flat-square" alt="简体中文" /></a>
     <a href="https://glama.ai/mcp/servers/@tony-sha/opendive"><img src="https://img.shields.io/badge/Glama-MCP%20Directory-6366f1?style=flat-square" alt="Glama MCP Directory" /></a>
     <a href="https://www.npmjs.com/package/opendive-mcp"><img src="https://img.shields.io/badge/npm-opendive--mcp-cb3837?style=flat-square" alt="npm 包 opendive-mcp" /></a>
-    <a href="https://github.com/tony-sha/opendive/releases/tag/v1.0.2"><img src="https://img.shields.io/badge/release-v1.0.2-10b981?style=flat-square" alt="Release v1.0.2" /></a>
+    <a href="https://github.com/tony-sha/opendive/releases/tag/v1.1.0"><img src="https://img.shields.io/badge/release-v1.1.0-10b981?style=flat-square" alt="Release v1.1.0" /></a>
     <a href="https://github.com/tony-sha/opendive/releases/latest"><img src="https://img.shields.io/github/v/release/tony-sha/opendive?label=%E4%B8%8B%E8%BD%BD%20.dmg&color=0ea5e9&style=flat-square" alt="最新发布" /></a>
     <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-1e293b?style=flat-square" alt="macOS 14+ Apple Silicon" />
   </p>
@@ -25,7 +25,7 @@
     &nbsp;·&nbsp;
     <strong><a href="https://glama.ai/mcp/servers/@tony-sha/opendive">Glama Inspector</a></strong>
     &nbsp;·&nbsp;
-    <strong><a href="https://github.com/tony-sha/opendive/releases/download/v1.0.2/OpenDive-v1.0.2-arm64.dmg">下载 .dmg</a></strong>
+    <strong><a href="https://github.com/tony-sha/opendive/releases/download/v1.1.0/OpenDive-v1.1.0-arm64.dmg">下载 .dmg</a></strong>
     &nbsp;·&nbsp;
     <a href="https://tony-sha.github.io/opendive/?lang=zh">官方网站</a>
     &nbsp;·&nbsp;
@@ -271,7 +271,7 @@ npx tsx eval/runner.ts --provider openai:gpt-4o --provider anthropic:claude-sonn
 
 ### 方式一：直接下载 `.dmg`（推荐，无需 Xcode 和 Node.js）
 
-1. 前往 **[GitHub Releases](https://github.com/tony-sha/opendive/releases/latest)** 下载 **`OpenDive-v1.0.2-arm64.dmg`**（支持 Apple Silicon `arm64`，macOS 14+）。
+1. 前往 **[GitHub Releases](https://github.com/tony-sha/opendive/releases/latest)** 下载 **`OpenDive-v1.1.0-arm64.dmg`**（支持 Apple Silicon `arm64`，macOS 14+）。
 2. 可选对照 `SHA256SUMS.txt` 校验哈希，双击打开 `.dmg` 并将 **`OpenDive.app`** 拖入 **`Applications`（应用程序）**。
 3. **首次打开 Gatekeeper 放行说明**：
    > **提示：** 当前发布构建使用本地 / ad-hoc 签名，尚未经过 Apple `Developer ID Application` 公证（Notarization）。从浏览器下载后首次打开如遇 Gatekeeper 拦截，请在终端执行一次解除隔离属性：
@@ -306,7 +306,7 @@ npm test
 npm run test:smoke
 npm run eval
 
-# 编译安装全自包含 OpenDive.app 并生成 native/macos/build/OpenDive-v1.0.2-arm64.dmg
+# 编译安装全自包含 OpenDive.app 并生成 native/macos/build/OpenDive-v1.1.0-arm64.dmg
 OPENDIVE_INSTALL_APP=1 npm run mac:dmg
 ```
 
