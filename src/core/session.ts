@@ -6,6 +6,7 @@
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
+  validateHttpUrl,
   type BrowserBridgeOptions,
   type BrowserTabInfo
 } from "../adapters/browser-bridge.js";
@@ -22,7 +23,10 @@ import { WorkflowEngine } from "./workflow-engine.js";
 import {
   evaluateAppGuardrailDetail,
   loadAppGuardrails,
+  MCP_DEFAULT_BLOCKED_BUNDLE_IDS,
+  MCP_DEFAULT_BLOCKED_EXACT_APP_NAMES,
   normalizeAppGuardrailsConfig,
+  PROTECTED_EXACT_APP_NAMES,
   resolveGuardrailsPath,
   type AppGuardrailsConfig
 } from "./app-guardrails.js";
@@ -76,6 +80,7 @@ import {
   HybridExecutor,
   INPUT_AX_ROLES,
   isElectronOrBrowserWindow,
+  resolveMacOSAppCandidates,
   type BrowserFastPathAction,
   type HybridFastPathMatch
 } from "./hybrid-executor.js";
@@ -104,8 +109,11 @@ import {
   checkPrivacyShield,
   evaluateCommandSafety,
   isMessagingOrMailApp,
+  normalizeShortcutChord,
   PhysicalInputGuard,
-  resolveApprovalPolicy
+  PROTECTED_BUNDLE_IDS,
+  resolveApprovalPolicy,
+  type McpSecurityProfile
 } from "./safety.js";
 import { formatSteerPromptContext, TaskSteerController } from "./steer-controller.js";
 import {
@@ -138,6 +146,93 @@ import {
   type OpenDiveSettings,
   type Point
 } from "./types.js";
+
+export type HeadlessConfirmationMode = "interactive" | "fail_closed";
+
+export interface DesktopSessionOptions {
+  adapter: DesktopAdapter;
+  providerResolver: (spec: string, settings?: OpenDiveSettings) => PlannerProvider;
+  store?: OpenDiveMemoryStore;
+  historyDb?: HistoryDatabase;
+  settings?: Partial<OpenDiveSettings>;
+  browserBridgeOptions?: BrowserBridgeOptions;
+  cdpOptions?: CdpBridgeOptions;
+  clipboardOptions?: ReadClipboardContextOptions;
+  mcpManager?: McpClientManager;
+  memoryStore?: DesktopMemoryStore;
+  workflowEngine?: WorkflowEngine;
+  adaptiveRouter?: AdaptiveModelRouter;
+  availableProvidersResolver?: () => Array<string | ProviderDescriptor>;
+  liveAgent?: LiveCompanionAgent;
+  /** Controls confirmation behavior in headless MCP mode (default: "interactive"). */
+  headlessConfirmation?: HeadlessConfirmationMode;
+  /** Optional MCP security profile enforcing terminal/script/shortcut/allow/deny guardrails. */
+  mcpSecurityProfile?: McpSecurityProfile;
+}
+
+export type AtomicActionInput =
+  | {
+      kind: "click";
+      elementId?: string;
+      x?: number;
+      y?: number;
+      button?: "left" | "right" | "middle";
+      clicks?: number;
+    }
+  | {
+      kind: "type";
+      text: string;
+      elementId?: string;
+      x?: number;
+      y?: number;
+      submit?: boolean;
+    }
+  | {
+      kind: "press_key";
+      key: string;
+      modifiers?: string[];
+    }
+  | {
+      kind: "scroll";
+      deltaY: number;
+      deltaX?: number;
+      x?: number;
+      y?: number;
+    }
+  | {
+      kind: "open_app";
+      app: string;
+    }
+  | {
+      kind: "open_url";
+      url: string;
+    };
+
+export interface AtomicActionResult {
+  ok: boolean;
+  action: AtomicActionInput["kind"];
+  method?: string;
+  channel?: HistoryStepChannel;
+  code?: string;
+  reason?: string;
+  durationMs: number;
+  target?: Point;
+  elementId?: string;
+}
+
+interface ConfirmationOutcome {
+  approved: boolean;
+  code?: "CONFIRMATION_REQUIRED";
+  reason?: string;
+}
+
+function createAbortError(signal: AbortSignal): Error {
+  const reason = signal.reason;
+  if (reason instanceof Error) return reason;
+  const err = new Error(typeof reason === "string" && reason ? reason : "Operation cancelled");
+  err.name = "AbortError";
+  return err;
+}
 
 export interface OverlayStateSnapshot {
   strokes: InkStroke[];
@@ -177,6 +272,8 @@ export class DesktopSession extends EventEmitter {
   private availableProvidersResolver?: () => Array<string | ProviderDescriptor>;
   private liveAgent?: LiveCompanionAgent;
   private inMemoryGuardrails: AppGuardrailsConfig | null = null;
+  private readonly headlessConfirmation: HeadlessConfirmationMode;
+  private mcpSecurityProfile?: McpSecurityProfile;
   private readonly browserBridgeOptions?: BrowserBridgeOptions;
   private readonly cdpOptions?: CdpBridgeOptions;
   private readonly clipboardOptions?: ReadClipboardContextOptions;
@@ -208,25 +305,25 @@ export class DesktopSession extends EventEmitter {
   private pendingRestoreFocusApp: string | null = null;
   private lastInputFocusPoint: Point | null = null;
 
-  constructor(options: {
-    adapter: DesktopAdapter;
-    providerResolver: (spec: string, settings?: OpenDiveSettings) => PlannerProvider;
-    store?: OpenDiveMemoryStore;
-    historyDb?: HistoryDatabase;
-    settings?: Partial<OpenDiveSettings>;
-    browserBridgeOptions?: BrowserBridgeOptions;
-    cdpOptions?: CdpBridgeOptions;
-    clipboardOptions?: ReadClipboardContextOptions;
-    mcpManager?: McpClientManager;
-    memoryStore?: DesktopMemoryStore;
-    workflowEngine?: WorkflowEngine;
-    adaptiveRouter?: AdaptiveModelRouter;
-    availableProvidersResolver?: () => Array<string | ProviderDescriptor>;
-    liveAgent?: LiveCompanionAgent;
-  }) {
+  constructor(options: DesktopSessionOptions) {
     super();
     this.sessionId = `od_${crypto.randomBytes(6).toString("hex")}`;
     this.adapter = options.adapter;
+    this.headlessConfirmation = options.headlessConfirmation ?? "interactive";
+    this.mcpSecurityProfile = options.mcpSecurityProfile
+      ? {
+          enabled: options.mcpSecurityProfile.enabled,
+          ...(options.mcpSecurityProfile.allowTerminal !== undefined
+            ? { allowTerminal: options.mcpSecurityProfile.allowTerminal }
+            : {}),
+          ...(options.mcpSecurityProfile.allowApps
+            ? { allowApps: [...options.mcpSecurityProfile.allowApps] }
+            : {}),
+          ...(options.mcpSecurityProfile.denyApps
+            ? { denyApps: [...options.mcpSecurityProfile.denyApps] }
+            : {})
+        }
+      : undefined;
     this.providerResolver = options.providerResolver;
     this.browserBridgeOptions = options.browserBridgeOptions;
     this.cdpOptions = options.cdpOptions;
@@ -467,7 +564,7 @@ export class DesktopSession extends EventEmitter {
         typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
           ? Math.round(options.timeoutMs)
           : 15000;
-      return await this.awaitConfirmation(
+      const outcome = await this.awaitConfirmation(
         {
           id: `cfm_${crypto.randomBytes(4).toString("hex")}`,
           x: options.x ?? this.lastCursor.x,
@@ -480,6 +577,7 @@ export class DesktopSession extends EventEmitter {
         },
         localAbort.signal
       );
+      return outcome.approved;
     } finally {
       if (options.signal) {
         options.signal.removeEventListener("abort", onExternalAbort);
@@ -497,6 +595,68 @@ export class DesktopSession extends EventEmitter {
       return loadAppGuardrails({ persistPath });
     }
     return this.inMemoryGuardrails ?? { alwaysConfirmApps: [], blockedApps: [] };
+  }
+
+  getHeadlessConfirmation(): HeadlessConfirmationMode {
+    return this.headlessConfirmation;
+  }
+
+  getMcpSecurityProfile(): McpSecurityProfile | undefined {
+    return this.mcpSecurityProfile ? { ...this.mcpSecurityProfile } : undefined;
+  }
+
+  setMcpSecurityProfile(profile?: McpSecurityProfile): void {
+    this.mcpSecurityProfile = profile
+      ? {
+          enabled: profile.enabled,
+          ...(profile.allowTerminal !== undefined ? { allowTerminal: profile.allowTerminal } : {}),
+          ...(profile.allowApps ? { allowApps: [...profile.allowApps] } : {}),
+          ...(profile.denyApps ? { denyApps: [...profile.denyApps] } : {})
+        }
+      : undefined;
+  }
+
+  /**
+   * Returns effective guardrails combining user `guardrails.json`, permanent protected apps,
+   * and MCP security profile rules (terminals, script engines, denyApps) when enabled.
+   */
+  getEffectiveAppGuardrails(): AppGuardrailsConfig {
+    const base = this.getAppGuardrails();
+    if (!this.mcpSecurityProfile?.enabled) {
+      return base;
+    }
+    const blockedBundleIds = [
+      ...(base.blockedBundleIds ?? []),
+      ...Array.from(PROTECTED_BUNDLE_IDS),
+      ...(!this.mcpSecurityProfile.allowTerminal ? MCP_DEFAULT_BLOCKED_BUNDLE_IDS : [])
+    ];
+    const blockedExactAppNames = [
+      ...(base.blockedExactAppNames ?? []),
+      ...PROTECTED_EXACT_APP_NAMES,
+      ...(!this.mcpSecurityProfile.allowTerminal ? MCP_DEFAULT_BLOCKED_EXACT_APP_NAMES : [])
+    ];
+    const blockedApps = [
+      ...(base.blockedApps ?? []),
+      ...(this.mcpSecurityProfile.denyApps ?? [])
+    ];
+    return normalizeAppGuardrailsConfig({
+      alwaysConfirmApps: base.alwaysConfirmApps,
+      blockedApps,
+      blockedBundleIds,
+      blockedExactAppNames
+    });
+  }
+
+  async syncAdapterBlockedApps(): Promise<void> {
+    if (typeof this.adapter.setBlockedApps !== "function") return;
+    const effective = this.getEffectiveAppGuardrails();
+    await this.adapter.setBlockedApps({
+      blockedBundleIds: effective.blockedBundleIds ?? [],
+      blockedAppNames: Array.from(
+        new Set([...(effective.blockedExactAppNames ?? []), ...(effective.blockedApps ?? [])])
+      ),
+      blockedTitlePatterns: []
+    });
   }
 
   setAppGuardrails(config: AppGuardrailsConfig): void {
@@ -583,10 +743,20 @@ export class DesktopSession extends EventEmitter {
     return created;
   }
 
-  async observe(overrideOptions?: Partial<CaptureSnapshotOptions>): Promise<DesktopSnapshot> {
-    const guardrails = this.getAppGuardrails();
+  async observe(
+    overrideOptions?: Partial<CaptureSnapshotOptions> & { signal?: AbortSignal }
+  ): Promise<DesktopSnapshot> {
+    const signal = overrideOptions?.signal;
+    if (signal?.aborted) {
+      throw createAbortError(signal);
+    }
+    const { signal: _signal, ...captureOverrides } = overrideOptions ?? {};
+    const guardrails = this.getEffectiveAppGuardrails();
     if (this.adapter.getFrontmostWindow) {
       const preFrontmost = await this.adapter.getFrontmostWindow().catch(() => null);
+      if (signal?.aborted) {
+        throw createAbortError(signal);
+      }
       if (preFrontmost) {
         const prePrivacy = checkPrivacyShield(preFrontmost, this.settings.privacyShield);
         const preGuardrail = !prePrivacy.blocked
@@ -633,14 +803,17 @@ export class DesktopSession extends EventEmitter {
       maxImageEdge: isFastest ? 1280 : 1440,
       jpegQuality: isFastest ? 0.55 : 0.68,
       somEnabled: this.settings.somEnabled ?? true,
-      focusWindowCrop: overrideOptions?.cropRegion
-        ? (overrideOptions.focusWindowCrop ?? false)
+      focusWindowCrop: captureOverrides.cropRegion
+        ? (captureOverrides.focusWindowCrop ?? false)
         : (this.settings.focusWindowCrop ?? true),
       includeSecondaryDisplays: Boolean(this.settings.includeSecondaryDisplays),
       privacyShield: this.settings.privacyShield,
       guardrails,
-      ...overrideOptions
+      ...captureOverrides
     });
+    if (signal?.aborted) {
+      throw createAbortError(signal);
+    }
     const privacy = checkPrivacyShield(snap.frontmostWindow, this.settings.privacyShield);
     const guardrail = !privacy.blocked
       ? evaluateAppGuardrailDetail(
@@ -665,8 +838,8 @@ export class DesktopSession extends EventEmitter {
       snap.thumbnailDataUrl = undefined;
       snap.elements = [];
       snap.cropRegion = undefined;
-    } else if (overrideOptions?.cropRegion && !snap.cropRegion) {
-      snap.cropRegion = overrideOptions.cropRegion;
+    } else if (captureOverrides.cropRegion && !snap.cropRegion) {
+      snap.cropRegion = captureOverrides.cropRegion;
     }
     if (!snap.privacyBlocked) {
       this.frameFence.recordSnapshot(snap);
@@ -996,10 +1169,49 @@ export class DesktopSession extends EventEmitter {
             leadingApp
           )
         ) {
-          await this.adapter.openApp(leadingApp).catch(() => {});
-          await this.sleepInterruptible(260, abort.signal);
-          if (!abort.signal.aborted) {
-            snapshot = await this.observe();
+          const launchSafety = evaluateCommandSafety(
+            { kind: "open_app", raw: `open ${leadingApp}`, app: leadingApp },
+            this.settings.mode,
+            this.settings,
+            snapshot,
+            {
+              guardrails: this.getEffectiveAppGuardrails(),
+              mcpSecurityProfile: this.mcpSecurityProfile,
+              targetAppCandidates: resolveMacOSAppCandidates(leadingApp)
+            }
+          );
+          if (launchSafety.decision === "block") {
+            const reason = launchSafety.reason ?? `Blocked launching "${leadingApp}"`;
+            this.setLabel(reason);
+            if (source === "mcp") {
+              cleanupExternalAbort();
+              if (this.activeAbort === abort) {
+                this.activeAbort = null;
+                this.launcherState = "visible";
+              }
+              const blockedResult: CommandResult & { code?: string } = {
+                index: 0,
+                raw: `open ${leadingApp}`,
+                ok: false,
+                skipped: true,
+                reason,
+                code: launchSafety.code ?? "PRIVACY_BLOCKED",
+                durationMs: 0
+              };
+              return {
+                taskId: 0,
+                results: [blockedResult],
+                usedInstant: false,
+                usedMacro: false,
+                accelHits: createEmptyAccelHits()
+              };
+            }
+          } else if (launchSafety.decision === "allow") {
+            await this.adapter.openApp(leadingApp).catch(() => {});
+            await this.sleepInterruptible(260, abort.signal);
+            if (!abort.signal.aborted) {
+              snapshot = await this.observe();
+            }
           }
         }
         observationMs = Math.round((performance.now() - tObsStart) * 10) / 10;
@@ -1991,7 +2203,11 @@ export class DesktopSession extends EventEmitter {
    * Replays a saved local macro by ID through the full Safety Gate & Confirm Review flow
    * with zero LLM latency. Accepts optional pre-rendered commands for parameterized macros.
    */
-  async runMacro(macroId: string, overrideCommands?: string[]): Promise<MacroRunResult> {
+  async runMacro(
+    macroId: string,
+    overrideCommands?: string[],
+    options?: { signal?: AbortSignal }
+  ): Promise<MacroRunResult> {
     const storedMacro = this.store.getMacro(macroId);
     if (!storedMacro) {
       throw new Error(`Macro not found: ${macroId}`);
@@ -2000,6 +2216,25 @@ export class DesktopSession extends EventEmitter {
       ? { ...storedMacro, commands: overrideCommands }
       : storedMacro;
 
+    if (options?.signal?.aborted) {
+      return {
+        macro,
+        taskId: 0,
+        results: [
+          {
+            index: 0,
+            raw: `macro:${macro.id}`,
+            ok: false,
+            skipped: true,
+            reason: "Operation cancelled",
+            durationMs: 0
+          }
+        ],
+        okCount: 0,
+        totalDurationMs: 0
+      };
+    }
+
     if (this.activeAbort) {
       this.activeAbort.abort(new Error("Superseded by macro execution"));
       this.activeAbort = null;
@@ -2007,6 +2242,10 @@ export class DesktopSession extends EventEmitter {
 
     const tStart = performance.now();
     const abort = new AbortController();
+    const onExternalAbort = () => abort.abort(options?.signal?.reason);
+    if (options?.signal) {
+      options.signal.addEventListener("abort", onExternalAbort, { once: true });
+    }
     this.activeAbort = abort;
     this.launcherState = "working";
     this.steerController.startRun({ maxTurns: 1, stepLabel: `[Macro] ${macro.name}` });
@@ -2019,7 +2258,33 @@ export class DesktopSession extends EventEmitter {
     this.lastRightClickAt = undefined;
 
     const tObsStart = performance.now();
-    const snapshot = await this.observe();
+    const snapshot = await this.observe({ signal: abort.signal }).catch(() => null);
+    if (!snapshot || abort.signal.aborted) {
+      if (options?.signal) {
+        options.signal.removeEventListener("abort", onExternalAbort);
+      }
+      if (this.activeAbort === abort) {
+        this.steerController.finishRun("aborted");
+        this.activeAbort = null;
+        this.launcherState = "visible";
+      }
+      return {
+        macro,
+        taskId: 0,
+        results: [
+          {
+            index: 0,
+            raw: `macro:${macro.id}`,
+            ok: false,
+            skipped: true,
+            reason: "Operation cancelled",
+            durationMs: Math.round((performance.now() - tStart) * 10) / 10
+          }
+        ],
+        okCount: 0,
+        totalDurationMs: Math.round((performance.now() - tStart) * 10) / 10
+      };
+    }
     const observationMs = Math.round((performance.now() - tObsStart) * 10) / 10;
 
     const task = this.store.createTask(`Macro: ${macro.name}`);
@@ -2610,7 +2875,11 @@ export class DesktopSession extends EventEmitter {
         turn: params.turn,
         lines: [rawLine]
       });
-      const canUseApprovedConfirm = turnExplicitConfirmApproved && parsedKind !== "confirm" && !isPassiveKind;
+      const canUseApprovedConfirm =
+        this.headlessConfirmation !== "fail_closed" &&
+        turnExplicitConfirmApproved &&
+        parsedKind !== "confirm" &&
+        !isPassiveKind;
       const res = await this.executeRawLine(
         rawLine,
         lineIdx++,
@@ -2651,7 +2920,11 @@ export class DesktopSession extends EventEmitter {
         reachedDone = true;
         turnTerminal = true;
         turnAbort.abort(new Error("Confirmation cancelled"));
-      } else if (parsedKind === "confirm" && res.ok) {
+      } else if (
+        this.headlessConfirmation !== "fail_closed" &&
+        parsedKind === "confirm" &&
+        res.ok
+      ) {
         turnExplicitConfirmApproved = true;
       } else if (parsedKind && !isPassiveKind) {
         turnExplicitConfirmApproved = false;
@@ -2762,9 +3035,17 @@ export class DesktopSession extends EventEmitter {
    */
   async executeDslBatch(
     lines: string[],
-    source: "instant" | "model" | "mcp" = "mcp"
+    source: "instant" | "model" | "mcp" = "mcp",
+    options?: { signal?: AbortSignal }
   ): Promise<CommandResult[]> {
+    if (options?.signal?.aborted) {
+      return [];
+    }
     const abort = new AbortController();
+    const onExternalAbort = () => abort.abort(options?.signal?.reason);
+    if (options?.signal) {
+      options.signal.addEventListener("abort", onExternalAbort, { once: true });
+    }
     this.activeAbort = abort;
     this.launcherState = "working";
     this.activeTaskInstruction = "";
@@ -2796,7 +3077,10 @@ export class DesktopSession extends EventEmitter {
           parsedKind === "wait" ||
           parsedKind === "move";
         const canUseApprovedConfirm =
-          batchExplicitConfirmApproved && parsedKind !== "confirm" && !isPassiveKind;
+          this.headlessConfirmation !== "fail_closed" &&
+          batchExplicitConfirmApproved &&
+          parsedKind !== "confirm" &&
+          !isPassiveKind;
         const res = await this.executeRawLine(
           lines[i],
           i,
@@ -2812,23 +3096,32 @@ export class DesktopSession extends EventEmitter {
           this.setLabel(this.isEnglish() ? "Cancelled during confirmation" : "确认已取消");
           break;
         }
-        if (parsedKind === "confirm" && res.ok) {
+        if (
+          this.headlessConfirmation !== "fail_closed" &&
+          parsedKind === "confirm" &&
+          res.ok
+        ) {
           batchExplicitConfirmApproved = true;
         } else if (parsedKind && !isPassiveKind) {
           batchExplicitConfirmApproved = false;
         }
       }
     } finally {
+      if (options?.signal) {
+        options.signal.removeEventListener("abort", onExternalAbort);
+      }
       if (this.activeAbort === abort) {
         this.activeAbort = null;
         this.launcherState = "visible";
       }
       this.emitEvent("computer.command.results", { results });
       this.emitEvent("overlay.state", { ...this.getOverlayState() });
-      this.emitEvent("desktop.state", {
-        snapshot: await this.observe(),
-        sandboxState: this.adapter.getCustomState?.() ?? null
-      });
+      if (!abort.signal.aborted) {
+        this.emitEvent("desktop.state", {
+          snapshot: await this.observe(),
+          sandboxState: this.adapter.getCustomState?.() ?? null
+        });
+      }
     }
     return results;
   }
@@ -2942,7 +3235,7 @@ export class DesktopSession extends EventEmitter {
     if (needsConfirm) {
       const reason = guardEval.reason ?? `Confirm browser action: ${rawDesc}`;
       this.emitEvent("computer.safety.finished", { command: rawDesc, decision: "confirm", reason });
-      const approved = await this.awaitConfirmation(
+      const confirmOutcome = await this.awaitConfirmation(
         {
           id: `cfm_${crypto.randomBytes(4).toString("hex")}`,
           x: this.lastCursor.x,
@@ -2955,20 +3248,24 @@ export class DesktopSession extends EventEmitter {
         },
         signal
       );
-      if (!approved) {
-        const cancelReason = "Action cancelled during confirmation review";
+      if (!confirmOutcome.approved) {
+        const cancelReason = confirmOutcome.code
+          ? `${confirmOutcome.code}: ${confirmOutcome.reason ?? reason}`
+          : "Action cancelled during confirmation review";
         const durationMs = Math.round((performance.now() - tStart) * 10) / 10;
         this.recordHistoryStep(rawDesc, "instant", durationMs, false, cancelReason);
+        const cancelledRes: CommandResult & { code?: string } = {
+          index: 0,
+          raw: rawDesc,
+          ok: false,
+          skipped: true,
+          confirmCancelled: true,
+          ...(confirmOutcome.code ? { code: confirmOutcome.code } : {}),
+          reason: cancelReason,
+          durationMs
+        };
         return {
-          result: {
-            index: 0,
-            raw: rawDesc,
-            ok: false,
-            skipped: true,
-            confirmCancelled: true,
-            reason: cancelReason,
-            durationMs
-          },
+          result: cancelledRes,
           summaryText: cancelReason
         };
       }
@@ -3345,13 +3642,20 @@ export class DesktopSession extends EventEmitter {
 
     // Safety evaluation (ALWAYS enforced before any hybrid/AX/vision dispatch)
     this.emitEvent("computer.safety.started", { command: cmd.raw, mode: this.settings.mode });
+    const effectiveGuardrails = this.getEffectiveAppGuardrails();
+    const targetAppCandidates =
+      cmd.kind === "open_app" ? resolveMacOSAppCandidates(cmd.app) : undefined;
     let verdict = evaluateCommandSafety(cmd, this.settings.mode, this.settings, snapshot, {
       taskInstruction: this.activeTaskInstruction,
       hasTypedInTask: this.hasTypedInCurrentTask,
       lastRightClickAt: this.lastRightClickAt,
       lastCursor: this.lastCursor,
       resolvedElement,
-      justApprovedExplicitConfirm: execOptions?.justApprovedExplicitConfirm
+      justApprovedExplicitConfirm:
+        this.headlessConfirmation === "fail_closed" ? false : execOptions?.justApprovedExplicitConfirm,
+      guardrails: effectiveGuardrails,
+      mcpSecurityProfile: this.mcpSecurityProfile,
+      targetAppCandidates
     });
 
     const guardrail = evaluateAppGuardrailDetail(
@@ -3360,7 +3664,7 @@ export class DesktopSession extends EventEmitter {
         bundleId: snapshot.frontmostWindow?.bundleId,
         windowTitle: snapshot.frontmostWindow?.title
       },
-      this.getAppGuardrails()
+      effectiveGuardrails
     );
     const exemptFromGuardrail =
       cmd.kind === "release" ||
@@ -3370,12 +3674,12 @@ export class DesktopSession extends EventEmitter {
     if (!exemptFromGuardrail && guardrail.decision === "block") {
       verdict = {
         decision: "block",
+        code: "PRIVACY_BLOCKED",
         reason: guardrail.reason ?? "Blocked by app guardrail"
       };
     } else if (
       guardrail.decision === "always_confirm" &&
       verdict.decision === "allow" &&
-      !execOptions?.justApprovedExplicitConfirm &&
       (cmd.kind === "click" ||
         cmd.kind === "down" ||
         cmd.kind === "drag" ||
@@ -3388,6 +3692,7 @@ export class DesktopSession extends EventEmitter {
     ) {
       verdict = {
         decision: "confirm",
+        code: "CONFIRMATION_REQUIRED",
         reason: guardrail.reason ?? "App guardrail requires confirmation",
         confirmMs: 6000,
         target:
@@ -3408,14 +3713,16 @@ export class DesktopSession extends EventEmitter {
       const durationMs = Math.round((performance.now() - tStart) * 10) / 10;
       const thumb = await this.resolveStepThumbnail(snapshot);
       this.recordHistoryStep(cmd.raw, execOptions?.channelOverride ?? "vision", durationMs, false, verdict.reason, thumb);
-      return {
+      const blockedRes: CommandResult & { code?: string } = {
         index,
         raw: rawLine,
         ok: false,
         skipped: true,
+        ...(verdict.code ? { code: verdict.code } : {}),
         reason: verdict.reason,
         durationMs
       };
+      return blockedRes;
     }
 
     if (verdict.decision === "dry_run") {
@@ -3449,7 +3756,7 @@ export class DesktopSession extends EventEmitter {
       const target = verdict.target ?? snapshot.cursor;
       const ms = verdict.confirmMs ?? 5000;
       const preConfirmApp = snapshot.frontmostWindow?.app ?? snapshot.frontmostWindow?.bundleId ?? null;
-      const approved = await this.awaitConfirmation({
+      const confirmOutcome = await this.awaitConfirmation({
         id: `cfm_${crypto.randomBytes(4).toString("hex")}`,
         x: target.x,
         y: target.y,
@@ -3460,24 +3767,28 @@ export class DesktopSession extends EventEmitter {
         commandRaw: cmd.raw
       }, signal);
 
-      if (!approved) {
+      if (!confirmOutcome.approved) {
         this.pendingRestoreFocusApp = null;
         this.holdState.heldKeys.clear();
         this.holdState.heldMouseButtons.clear();
         await this.adapter.releaseAll().catch(() => {});
         const durationMs = Math.round((performance.now() - tStart) * 10) / 10;
-        const reason = "Action cancelled during confirmation review";
+        const reason = confirmOutcome.code
+          ? `${confirmOutcome.code}: ${confirmOutcome.reason ?? verdict.reason ?? "Confirmation required"}`
+          : "Action cancelled during confirmation review";
         const thumb = await this.resolveStepThumbnail(snapshot);
         this.recordHistoryStep(cmd.raw, execOptions?.channelOverride ?? "vision", durationMs, false, reason, thumb);
-        return {
+        const cancelledRes: CommandResult & { code?: string } = {
           index,
           raw: rawLine,
           ok: false,
           skipped: true,
           confirmCancelled: true,
+          ...(confirmOutcome.code ? { code: confirmOutcome.code } : {}),
           reason,
           durationMs
         };
+        return cancelledRes;
       }
       if (preConfirmApp && !/opendive/i.test(preConfirmApp)) {
         this.pendingRestoreFocusApp = preConfirmApp;
@@ -3775,11 +4086,432 @@ export class DesktopSession extends EventEmitter {
     };
   }
 
-  private awaitConfirmation(prompt: ConfirmPrompt, signal: AbortSignal): Promise<boolean> {
+  /**
+   * Executes a single atomic MCP desktop action (click, type, press_key, scroll, open_app, open_url)
+   * through the full Safety Gate, effective guardrails, MCP security profile, headless confirmation,
+   * and HybridExecutor AX-first dispatch path.
+   */
+  async executeAtomicAction(
+    action: AtomicActionInput,
+    options?: { signal?: AbortSignal }
+  ): Promise<AtomicActionResult> {
+    const tStart = performance.now();
+    const signal = options?.signal ?? new AbortController().signal;
+    const elapsed = () => Math.round((performance.now() - tStart) * 10) / 10;
+
+    if (signal.aborted) {
+      return {
+        ok: false,
+        action: action.kind,
+        code: "ABORTED",
+        reason: "Operation cancelled",
+        durationMs: elapsed()
+      };
+    }
+
+    // Look up unredacted element from internal lastSnapshot cache BEFORE any fresh observe
+    const cachedElement =
+      "elementId" in action && typeof action.elementId === "string" && action.elementId.trim()
+        ? this.lastSnapshot?.elements.find((e) => e.id === action.elementId!.trim())
+        : undefined;
+
+    if ("elementId" in action && typeof action.elementId === "string" && action.elementId.trim() && !cachedElement) {
+      return {
+        ok: false,
+        action: action.kind,
+        code: "EXECUTION_ERROR",
+        reason: `Element ID not found in current snapshot: ${action.elementId}`,
+        durationMs: elapsed()
+      };
+    }
+
+    let snapshot: DesktopSnapshot;
+    try {
+      snapshot = await this.observe({ signal });
+    } catch (err) {
+      if (signal.aborted) {
+        return {
+          ok: false,
+          action: action.kind,
+          code: "ABORTED",
+          reason: err instanceof Error ? err.message : "Operation cancelled",
+          durationMs: elapsed()
+        };
+      }
+      throw err;
+    }
+
+    // Prefer fresh element with the same ID if still present (raw unredacted), else fall back to cached if same window
+    let resolvedElement = cachedElement;
+    if (cachedElement) {
+      const freshMatch = snapshot.elements.find((e) => e.id === cachedElement.id);
+      if (freshMatch) {
+        resolvedElement = freshMatch;
+      }
+    }
+
+    const effectiveGuardrails = this.getEffectiveAppGuardrails();
+    let cmd: OpenDiveCommand;
+    let targetPoint: Point | undefined;
+    let targetAppCandidates: string[] | undefined;
+
+    switch (action.kind) {
+      case "click": {
+        const button = action.button ?? "left";
+        const count =
+          typeof action.clicks === "number" && Number.isFinite(action.clicks)
+            ? Math.max(1, Math.min(3, Math.round(action.clicks)))
+            : 1;
+        if (resolvedElement) {
+          targetPoint = getElementCenter(resolvedElement);
+        } else if (action.x !== undefined && action.y !== undefined) {
+          targetPoint = { x: Math.round(action.x), y: Math.round(action.y) };
+        } else {
+          targetPoint = { ...snapshot.cursor };
+        }
+        cmd = {
+          kind: "click",
+          raw: `click ${button} ${targetPoint.x},${targetPoint.y}`,
+          button,
+          count,
+          x: targetPoint.x,
+          y: targetPoint.y,
+          ...(resolvedElement?.somId !== undefined ? { somId: resolvedElement.somId } : {})
+        };
+        break;
+      }
+      case "type": {
+        if (resolvedElement) {
+          targetPoint = getElementCenter(resolvedElement);
+        } else if (action.x !== undefined && action.y !== undefined) {
+          targetPoint = { x: Math.round(action.x), y: Math.round(action.y) };
+        }
+        cmd = {
+          kind: "text",
+          raw: `text ${action.text}`,
+          content: action.text,
+          ...(resolvedElement?.somId !== undefined ? { somId: resolvedElement.somId } : {}),
+          ...(targetPoint ? { x: targetPoint.x, y: targetPoint.y } : {}),
+          ...(action.submit ? { submit: true } : {})
+        };
+        break;
+      }
+      case "press_key": {
+        const rawKey = action.key.trim();
+        const mods = Array.isArray(action.modifiers)
+          ? action.modifiers.map((m) => String(m).trim()).filter(Boolean)
+          : [];
+        const rawChord = mods.length > 0 ? `${mods.join("+")}+${rawKey}` : rawKey;
+        const normalized = normalizeShortcutChord(rawChord) || rawChord.toLowerCase();
+        const adapterChord = normalized.replace(/\bbacktick\b/g, "`");
+        cmd = {
+          kind: "press",
+          raw: `press ${rawChord}`,
+          chord: adapterChord
+        };
+        break;
+      }
+      case "scroll": {
+        const dy = Math.round(action.deltaY);
+        const dx = Math.round(action.deltaX ?? 0);
+        if (action.x !== undefined && action.y !== undefined) {
+          targetPoint = { x: Math.round(action.x), y: Math.round(action.y) };
+        }
+        cmd = {
+          kind: "scroll",
+          raw: `scroll ${dy}${dx !== 0 ? ` ${dx}` : ""}`,
+          dy,
+          dx
+        };
+        break;
+      }
+      case "open_app": {
+        const appName = action.app.trim();
+        targetAppCandidates = resolveMacOSAppCandidates(appName);
+        cmd = {
+          kind: "open_app",
+          raw: `open ${appName}`,
+          app: appName
+        };
+        break;
+      }
+      case "open_url": {
+        const validated = validateHttpUrl(action.url);
+        if (!validated.ok) {
+          return {
+            ok: false,
+            action: "open_url",
+            code: "PRIVACY_BLOCKED",
+            reason: `Blocked unsafe URL scheme in open_url: ${validated.error}`,
+            durationMs: elapsed()
+          };
+        }
+        cmd = {
+          kind: "open_url",
+          raw: `open_url ${validated.url}`,
+          url: validated.url
+        };
+        break;
+      }
+    }
+
+    this.emitEvent("computer.safety.started", { command: cmd.raw, mode: this.settings.mode });
+    let verdict = evaluateCommandSafety(cmd, this.settings.mode, this.settings, snapshot, {
+      lastCursor: this.lastCursor,
+      resolvedElement,
+      guardrails: effectiveGuardrails,
+      mcpSecurityProfile: this.mcpSecurityProfile,
+      targetAppCandidates
+    });
+
+    const frontmostGuardrail = evaluateAppGuardrailDetail(
+      {
+        appName: snapshot.frontmostWindow?.app,
+        bundleId: snapshot.frontmostWindow?.bundleId,
+        windowTitle: snapshot.frontmostWindow?.title
+      },
+      effectiveGuardrails
+    );
+    if (frontmostGuardrail.decision === "block") {
+      verdict = {
+        decision: "block",
+        code: "PRIVACY_BLOCKED",
+        reason: frontmostGuardrail.reason ?? "Blocked by app guardrail"
+      };
+    } else if (frontmostGuardrail.decision === "always_confirm" && verdict.decision === "allow") {
+      verdict = {
+        decision: "confirm",
+        code: "CONFIRMATION_REQUIRED",
+        reason: frontmostGuardrail.reason ?? "App guardrail requires confirmation",
+        confirmMs: 6000,
+        target: targetPoint ?? snapshot.cursor
+      };
+    }
+
+    // For opendive_type({ submit: true }), explicitly evaluate Enter-key submit safety in Node
+    // BEFORE dispatching submit: true to the native adapter.
+    if (action.kind === "type" && action.submit === true && verdict.decision === "allow") {
+      const enterVerdict = evaluateCommandSafety(
+        { kind: "press", raw: "press enter", chord: "enter" },
+        this.settings.mode,
+        this.settings,
+        snapshot,
+        {
+          lastCursor: this.lastCursor,
+          resolvedElement,
+          guardrails: effectiveGuardrails,
+          mcpSecurityProfile: this.mcpSecurityProfile
+        }
+      );
+      if (enterVerdict.decision === "block" || enterVerdict.decision === "confirm") {
+        verdict = enterVerdict;
+      }
+    }
+
+    this.emitEvent("computer.safety.finished", {
+      command: cmd.raw,
+      decision: verdict.decision,
+      reason: verdict.reason
+    });
+
+    if (verdict.decision === "block") {
+      return {
+        ok: false,
+        action: action.kind,
+        code: verdict.code ?? "PRIVACY_BLOCKED",
+        reason: verdict.reason ?? "Blocked by safety gate",
+        durationMs: elapsed(),
+        ...(targetPoint ? { target: targetPoint } : {}),
+        ...(resolvedElement ? { elementId: resolvedElement.id } : {})
+      };
+    }
+
+    if (verdict.decision === "dry_run") {
+      return {
+        ok: true,
+        action: action.kind,
+        method: "dry_run",
+        reason: verdict.reason,
+        durationMs: elapsed(),
+        ...(targetPoint ? { target: targetPoint } : {}),
+        ...(resolvedElement ? { elementId: resolvedElement.id } : {})
+      };
+    }
+
+    if (verdict.decision === "confirm") {
+      const confirmTarget = verdict.target ?? targetPoint ?? snapshot.cursor;
+      const confirmOutcome = await this.awaitConfirmation(
+        {
+          id: `cfm_${crypto.randomBytes(4).toString("hex")}`,
+          x: confirmTarget.x,
+          y: confirmTarget.y,
+          durationMs: verdict.confirmMs ?? 6000,
+          timeoutMs: verdict.confirmMs ?? 6000,
+          startedAt: Date.now(),
+          reason: verdict.reason ?? "Confirm sensitive action",
+          commandRaw: cmd.raw
+        },
+        signal
+      );
+      if (!confirmOutcome.approved) {
+        return {
+          ok: false,
+          action: action.kind,
+          code: confirmOutcome.code ?? "CONFIRMATION_REQUIRED",
+          reason: confirmOutcome.reason ?? verdict.reason ?? "Confirmation required",
+          durationMs: elapsed(),
+          ...(targetPoint ? { target: targetPoint } : {}),
+          ...(resolvedElement ? { elementId: resolvedElement.id } : {})
+        };
+      }
+    }
+
+    if (signal.aborted) {
+      return {
+        ok: false,
+        action: action.kind,
+        code: "ABORTED",
+        reason: "Operation cancelled",
+        durationMs: elapsed()
+      };
+    }
+
+    try {
+      switch (cmd.kind) {
+        case "click": {
+          const tx = cmd.x ?? snapshot.cursor.x;
+          const ty = cmd.y ?? snapshot.cursor.y;
+          this.inputGuard.recordSyntheticMove(tx, ty);
+          this.lastCursor = { x: Math.round(tx), y: Math.round(ty) };
+          const res = await this.hybridExecutor.dispatchClick(
+            this.adapter,
+            cmd,
+            snapshot,
+            resolvedElement
+          );
+          return {
+            ok: true,
+            action: "click",
+            method: res.method,
+            channel: res.channel,
+            target: { x: Math.round(tx), y: Math.round(ty) },
+            ...(resolvedElement ? { elementId: resolvedElement.id } : {}),
+            durationMs: elapsed()
+          };
+        }
+        case "text": {
+          const res = await this.hybridExecutor.dispatchText(
+            this.adapter,
+            cmd,
+            snapshot,
+            this.settings.textEventDelayMs,
+            resolvedElement,
+            { focusByClick: Boolean(targetPoint && !resolvedElement) }
+          );
+          return {
+            ok: true,
+            action: "type",
+            method: res.method,
+            channel: res.channel,
+            ...(targetPoint ? { target: targetPoint } : {}),
+            ...(resolvedElement ? { elementId: resolvedElement.id } : {}),
+            durationMs: elapsed()
+          };
+        }
+        case "press": {
+          await this.adapter.pressKey(cmd.chord);
+          return {
+            ok: true,
+            action: "press_key",
+            method: "press",
+            channel: "vision",
+            durationMs: elapsed()
+          };
+        }
+        case "scroll": {
+          if (targetPoint) {
+            this.inputGuard.recordSyntheticMove(targetPoint.x, targetPoint.y);
+            this.lastCursor = { ...targetPoint };
+            await this.adapter.move(targetPoint.x, targetPoint.y);
+          }
+          await this.adapter.scroll(cmd.dy, cmd.dx);
+          return {
+            ok: true,
+            action: "scroll",
+            method: "scroll",
+            channel: "vision",
+            ...(targetPoint ? { target: targetPoint } : {}),
+            durationMs: elapsed()
+          };
+        }
+        case "open_app": {
+          await this.adapter.openApp(cmd.app);
+          return {
+            ok: true,
+            action: "open_app",
+            method: "open_app",
+            channel: "vision",
+            durationMs: elapsed()
+          };
+        }
+        case "open_url": {
+          if (this.adapter.openUrl) {
+            await this.adapter.openUrl(cmd.url);
+          } else {
+            await this.adapter.openApp(cmd.url);
+          }
+          return {
+            ok: true,
+            action: "open_url",
+            method: "open_url",
+            channel: "instant",
+            durationMs: elapsed()
+          };
+        }
+        default:
+          return {
+            ok: false,
+            action: action.kind,
+            code: "EXECUTION_ERROR",
+            reason: `Unsupported atomic action: ${action.kind}`,
+            durationMs: elapsed()
+          };
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        action: action.kind,
+        code: signal.aborted ? "ABORTED" : "EXECUTION_ERROR",
+        reason: err instanceof Error ? err.message : String(err),
+        durationMs: elapsed()
+      };
+    }
+  }
+
+  private awaitConfirmation(prompt: ConfirmPrompt, signal: AbortSignal): Promise<ConfirmationOutcome> {
+    if (this.headlessConfirmation === "fail_closed") {
+      const reason = prompt.reason || "Interactive confirmation is unavailable in headless MCP mode";
+      this.emitEvent("confirm.cancel", {
+        id: prompt.id,
+        reason,
+        code: "CONFIRMATION_REQUIRED"
+      });
+      return Promise.resolve({
+        approved: false,
+        code: "CONFIRMATION_REQUIRED",
+        reason
+      });
+    }
+
     this.pendingConfirm = { ...prompt, timeoutMs: prompt.timeoutMs ?? prompt.durationMs };
 
-    return new Promise<boolean>((resolve) => {
-      this.pendingConfirmResolver = resolve;
+    return new Promise<ConfirmationOutcome>((resolve) => {
+      this.pendingConfirmResolver = (approved: boolean) => {
+        resolve({
+          approved,
+          ...(approved ? {} : { reason: "Action cancelled during confirmation review" })
+        });
+      };
 
       const onAbort = () => this.resolveConfirm(false, "aborted");
       signal.addEventListener("abort", onAbort, { once: true });

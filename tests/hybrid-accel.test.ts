@@ -386,7 +386,7 @@ rl.on("line", (line) => {
         "type",
         "open-url"
       ]);
-      expect(ops.find((o) => o.op === "open-url")?.url).toBe("https://github.com");
+      expect(ops.find((o) => o.op === "open-url")?.url).toBe("https://github.com/");
     } finally {
       adapter.dispose();
     }

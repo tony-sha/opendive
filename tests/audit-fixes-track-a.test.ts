@@ -933,12 +933,14 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     await jxaMac.pressKey(evilChord);
     await jxaMac.keyDown("shift");
     await jxaMac.keyUp("shift");
-    expect(osascriptCalls[0][0]).toBe("-l");
-    expect(osascriptCalls[0][1]).toBe("JavaScript");
-    expect(osascriptCalls[0][3]).not.toContain("do shell script");
-    expect(osascriptCalls[0][4]).toBe("--");
-    expect(osascriptCalls[1][5]).toBe("keydown");
-    expect(osascriptCalls[2][5]).toBe("keyup");
+    const keyCalls = osascriptCalls.filter((args) => args[4] === "--");
+    expect(keyCalls).toHaveLength(3);
+    expect(keyCalls[0][0]).toBe("-l");
+    expect(keyCalls[0][1]).toBe("JavaScript");
+    expect(keyCalls[0][3]).not.toContain("do shell script");
+    expect(keyCalls[0][4]).toBe("--");
+    expect(keyCalls[1][5]).toBe("keydown");
+    expect(keyCalls[2][5]).toBe("keyup");
 
     // P1-2 + Feishu anti-duplicate 123123:
     // Mid-turn pause blocks 2nd line; ineffective press enter when draft stays in Lark box triggers cmd+a before re-typing

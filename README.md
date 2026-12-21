@@ -2,30 +2,34 @@
   <img src="docs/assets/icon.png" alt="OpenDive Blossom Icon" width="128" height="128" />
 
   <h1>OpenDive</h1>
-  <p><strong>Real-Time Computer Use, Full-Duplex Live Companion &amp; Liquid Glass Desktop Agent for macOS</strong></p>
-  <p>Self-Contained macOS Menu Bar App · Apple Porcelain Light &amp; Obsidian Dark · Local Desktop Memory · Adaptive Model Router · 48-Cell Live Eval</p>
+  <p><strong>Native macOS Computer-Use MCP Server &amp; Real-Time Desktop Agent</strong></p>
+  <p>ScreenCaptureKit + AXUIElement + CGEvent · Sub-10ms Local AX Control · Privacy Shield &amp; Read-Only Mode · Self-Contained Liquid Glass Menu Bar App</p>
 
   <p>
     <a href="https://tony-sha.github.io/opendive/"><img src="https://img.shields.io/badge/Website-opendive.pages-2563eb?style=flat-square" alt="Official Website" /></a>
     <a href="./README.md"><img src="https://img.shields.io/badge/lang-English-0ea5e9?style=flat-square" alt="English" /></a>
     <a href="./README.zh-CN.md"><img src="https://img.shields.io/badge/lang-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-38bdf8?style=flat-square" alt="简体中文" /></a>
+    <a href="https://glama.ai/mcp/servers/@tony-sha/opendive"><img src="https://img.shields.io/badge/Glama-MCP%20Directory-6366f1?style=flat-square" alt="Glama MCP Directory" /></a>
+    <a href="https://www.npmjs.com/package/opendive-mcp"><img src="https://img.shields.io/badge/npm-opendive--mcp-cb3837?style=flat-square" alt="npm package opendive-mcp" /></a>
     <a href="https://github.com/tony-sha/opendive/releases/tag/v1.0.2"><img src="https://img.shields.io/badge/release-v1.0.2-10b981?style=flat-square" alt="Release v1.0.2" /></a>
     <a href="https://github.com/tony-sha/opendive/releases/latest"><img src="https://img.shields.io/github/v/release/tony-sha/opendive?label=Download%20.dmg&color=0ea5e9&style=flat-square" alt="Latest Release" /></a>
     <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-1e293b?style=flat-square" alt="macOS 14+ Apple Silicon" />
   </p>
 
   <p>
-    <strong><a href="https://tony-sha.github.io/opendive/">Official Website</a></strong>
+    <strong><a href="#mcp-server-quick-start">MCP Quick Start</a></strong>
     &nbsp;·&nbsp;
-    <strong><a href="https://tony-sha.github.io/opendive/skydive-alternative/">vs OpenAI Skydive</a></strong>
+    <strong><a href="#mcp-tools">MCP Tools</a></strong>
     &nbsp;·&nbsp;
-    <strong><a href="https://github.com/tony-sha/opendive/releases/download/v1.0.2/OpenDive-v1.0.2-arm64.dmg">Download OpenDive-v1.0.2-arm64.dmg</a></strong>
+    <strong><a href="#security--privacy-shield">Security &amp; Privacy</a></strong>
     &nbsp;·&nbsp;
-    <a href="#whats-new-in-v100">What's New in v1.0.0</a>
+    <strong><a href="https://glama.ai/mcp/servers/@tony-sha/opendive">Glama Inspector</a></strong>
     &nbsp;·&nbsp;
-    <a href="#installation">Installation</a>
+    <strong><a href="https://github.com/tony-sha/opendive/releases/download/v1.0.2/OpenDive-v1.0.2-arm64.dmg">Download .dmg</a></strong>
     &nbsp;·&nbsp;
-    <a href="#benchmark-eval">Benchmark &amp; Leaderboard</a>
+    <a href="https://tony-sha.github.io/opendive/">Official Website</a>
+    &nbsp;·&nbsp;
+    <a href="#benchmark-eval">Benchmark</a>
     &nbsp;·&nbsp;
     <a href="docs/REVERSE_ENGINEERING.md">Architecture Spec</a>
   </p>
@@ -42,14 +46,180 @@
 
 ---
 
-**OpenDive (`opendive`)** is an open-source native macOS alternative to OpenAI Skydive featuring a **2–30× faster 4-channel hybrid execution engine**. It pairs a zero-dependency Swift/AppKit macOS menu bar app & multi-display Liquid Glass HUD with a full-duplex multimodal **Live Companion**, **100% local `0600` SQLite Personal Desktop Memory**, a **Composable Multi-Step Workflow Engine**, a **History-Driven Adaptive Model Router**, **Skill Packs (`.opendive-pack.json`)**, and a streamlined **4-Tab Control Center** styled in **Apple Porcelain Light** (default), **Obsidian Dark**, or **Follow System**.
+**OpenDive (`opendive-mcp`)** is an open-source **native macOS Computer-Use MCP Server & real-time desktop agent** (MIT license). It gives Claude Desktop, Cursor, Claude Code, Codex, and any stdio MCP client fast, structured desktop observation and control through a persistent Swift daemon (`ScreenCaptureKit` + `AXUIElement` + `CGEvent`) — backed by a strict **Privacy Shield**, **default terminal anti-injection blocking**, **`--read-only` mode**, **fail-closed confirmations**, and outbound secret redaction.
 
-## Preview
+It also ships as a self-contained macOS menu bar app (`OpenDive.app`) featuring a **Liquid Glass HUD**, optional full-duplex **Live Companion**, **100% local `0600` SQLite Personal Desktop Memory**, a **Composable Multi-Step Workflow Engine**, and a **4-Tab Control Center** in **Apple Porcelain Light**, **Obsidian Dark**, or **Follow System**.
+
+---
+
+## MCP Server Quick Start
+
+> **Release status note:** The `opendive-mcp` npm package and Official MCP Registry manifest (`server.json`, `io.github.tony-sha/opendive`) are prepared in this repo for the upcoming `v1.1.0` release pipeline. Until `v1.1.0` is published on npm, you can also run directly from source or install the desktop app via `.dmg` / Homebrew Cask (see [Alternative MCP Setups](#alternative-mcp-setups) below).
+
+### One-Line Config (`npx -y opendive-mcp`)
+
+Requires **macOS 14+** (for native desktop control) and **Node.js 22+**. On first launch from npm or source, `opendive-mcp` compiles `OpenDiveBridge.swift` locally with Xcode Command Line Tools (`xcode-select --install`, full Xcode is **not** required) — so it runs cleanly with no Gatekeeper quarantine popup.
+
+#### Claude Desktop (`~/Library/Application Support/Claude/claude_desktop_config.json`)
+
+```json
+{
+  "mcpServers": {
+    "opendive": {
+      "command": "npx",
+      "args": ["-y", "opendive-mcp"]
+    }
+  }
+}
+```
+
+#### Cursor (`.cursor/mcp.json` or `~/.cursor/mcp.json`)
+
+```json
+{
+  "mcpServers": {
+    "opendive": {
+      "command": "npx",
+      "args": ["-y", "opendive-mcp"]
+    }
+  }
+}
+```
+
+#### Claude Code
+
+```bash
+claude mcp add opendive -- npx -y opendive-mcp
+```
+
+#### Codex CLI (`~/.codex/config.toml`)
+
+```toml
+[mcp_servers.opendive]
+command = "npx"
+args = ["-y", "opendive-mcp"]
+```
+
+#### Read-Only Inspection Config (Recommended First Run)
+
+```json
+{
+  "mcpServers": {
+    "opendive": {
+      "command": "npx",
+      "args": ["-y", "opendive-mcp", "--read-only"]
+    }
+  }
+}
+```
+
+### Alternative MCP Setups
+
+- **Homebrew Cask** (exposes `opendive-mcp` using the bundled Node.js runtime & prebuilt Swift bridge from `v1.1.0+`):
+  ```bash
+  brew tap tony-sha/tap
+  brew install --cask opendive
+  ```
+- **From source (zero Gatekeeper quarantine)**:
+  ```bash
+  git clone https://github.com/tony-sha/opendive.git
+  cd opendive
+  npm ci
+  npm run build:server
+  node ./dist-server/mcp/cli.js --help
+  ```
+- **Connect to a running OpenDive desktop HTTP server** (`http://127.0.0.1:8765`):
+  ```bash
+  npx -y opendive-mcp --mode http --server-url http://127.0.0.1:8765
+  ```
+
+### CLI Options
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--mode <session\|http\|auto>` | `session` (`http` if `--server-url` is set) | Standalone direct native session, local HTTP proxy, or auto-detect |
+| `--platform <auto\|macos\|sandbox>` | `auto` | Fails loudly on non-macOS unless `--platform sandbox` is explicitly passed |
+| `--read-only` | `false` | Hides and rejects mutating tools (`READ_ONLY_MODE`); `opendive_stop` always allowed |
+| `--allow-apps <csv>` | — | Extra app allowlist merged with local `guardrails.json` |
+| `--deny-apps <csv>` | — | Extra app denylist merged with local `guardrails.json` |
+| `--allow-terminal` | `false` | Opt-in to allow controlling terminal & scripting apps (blocked by default) |
+| `--bridge <path>` | auto-resolved | Explicit path to a prebuilt `opendive-mac-bridge` binary |
+| `--data-dir <path>` | OS default | Directory for persisted state, `guardrails.json`, and SQLite history |
+| `--server-url <url>` | — | Base URL of a running OpenDive HTTP server (`http://` or `https://`) |
+| `-v, --version` / `-h, --help` | — | Print version or usage and exit `0` without starting stdio transport |
+
+### Glama MCP Directory & Inspector
+
+<p>
+  <a href="https://glama.ai/mcp/servers/@tony-sha/opendive">
+    <img src="https://glama.ai/mcp/servers/@tony-sha/opendive/badges/card.svg" alt="OpenDive MCP server on Glama" />
+  </a>
+</p>
+
+Listed and verified via [`glama.json`](./glama.json) on the [Glama MCP Directory & Inspector](https://glama.ai/mcp/servers/@tony-sha/opendive).
+
+---
+
+## MCP Tools
+
+OpenDive's stdio MCP server supports protocol negotiation (`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`), `ping`, `notifications/cancelled`, strict FIFO execution serialization for shared desktop state, and MCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).
+
+### Read-Only & Diagnostics (available with `--read-only`)
+
+| Tool | Purpose |
+| --- | --- |
+| `opendive_permissions` | Report Screen Recording, Accessibility, Secure Event Input, bridge compile status/hash, and active security policy |
+| `opendive_observe` | Capture active window, visible AX elements, and Privacy Shield status (`includeImage: false` by default) |
+| `opendive_som_inspect` | Return Set-of-Mark (`#N`) UI elements with coordinates, optional filter/limit, and optional compressed image block |
+| `opendive_ask_screen` | Read-only visual Q&A over the current screen without moving the cursor or pressing keys |
+| `opendive_list_macros` | List saved parameterized slash macros and replayable workflows |
+| `opendive_history_query` | Query local SQLite task history and step records (with outbound secret redaction) |
+| `opendive_browser_tabs` | List open browser tabs (`action: "list"` is read-only; `action: "switch"` is rejected under `--read-only`) |
+
+### Atomic Desktop Control (disabled with `--read-only`)
+
+| Tool | Purpose |
+| --- | --- |
+| `opendive_click` | Click by `elementId` (AX-first `ax-press`) or `(x, y)` coordinates with button/click count |
+| `opendive_type` | Type text into the focused field or target `elementId` (`ax-set-value` first); optional `submit` passes safety checks |
+| `opendive_press_key` | Send keystrokes/shortcuts (blocks Spotlight `cmd+space` and IDE terminal `ctrl+\`` by default) |
+| `opendive_scroll` | Scroll vertically/horizontally at optional `(x, y)` coordinates |
+| `opendive_open_app` | Launch or focus an application (target app is validated against guardrails before launch) |
+| `opendive_open_url` | Open a URL restricted strictly to `http:` / `https:` schemes |
+
+### Workflows & Emergency Stop
+
+| Tool | Purpose |
+| --- | --- |
+| `opendive_execute_dsl` | Execute line-oriented OpenDive DSL batches through the Safety Gate (`--read-only` blocked) |
+| `opendive_prompt` | Run natural-language instructions through instant grammar or planner (`--read-only` blocked) |
+| `opendive_annotate` | Draw a frosted glass annotation card without moving the user's cursor (`--read-only` blocked) |
+| `opendive_clear_annotations` | Clear active Inkwash strokes and annotation cards (`--read-only` blocked) |
+| `opendive_run_macro` | Replay a saved local macro by ID or name through the Safety Gate (`--read-only` blocked) |
+| `opendive_stop` | Emergency stop (releases all held keys/mouse buttons; **always allowed**, even in `--read-only`) |
+
+---
+
+## Security & Privacy Shield
+
+OpenDive enforces defense-in-depth across both the Node.js MCP server and the native Swift daemon (`OpenDiveBridge.swift`):
+
+1. **`--read-only` Mode**: Removes mutating tools from `tools/list` and hard-rejects mutating `tools/call` requests (including `opendive_browser_tabs` with `action: "switch"`) with `isError: true` and `code: "READ_ONLY_MODE"`. `opendive_stop` always remains available.
+2. **Terminal & Scripting App Blocking (Default ON)**: To guard against prompt-injection escalation, MCP mode blocks launching or driving **Terminal / 终端**, **iTerm2**, **Warp**, **Alacritty**, **Kitty**, **Hyper**, **WezTerm**, **Ghostty**, **Script Editor / 脚本编辑器**, **Shortcuts / 快捷指令**, and **Automator / 自动操作**, as well as Spotlight (`cmd+space`) and IDE terminal (`ctrl+\``) shortcuts. Pass `--allow-terminal` only if you explicitly want to opt in.
+3. **Permanent Privacy Shield**: Password managers and sensitive system apps (**1Password**, **Bitwarden**, **KeePassXC**, **Dashlane**, **LastPass**, **Keychain Access / 钥匙串访问**, **Passwords / 密码**, **System Settings / 系统设置**) are permanently blocked by exact Bundle ID / app name (never loose window-title substring matching) in both Node and Swift. Pointer actions also hit-test the target `(x, y)` coordinates, and text input checks `IsSecureEventInputEnabled()` and `AXSecureTextField`. Input `release` is always exempted so keys or mouse buttons can never get stuck.
+4. **Headless Fail-Closed Confirmation**: In standalone MCP mode, actions requiring human confirmation immediately return `{ ok: false, code: "CONFIRMATION_REQUIRED" }` instead of stalling waiting for a UI click.
+5. **Outbound Secret Redaction**: Window titles, AX element labels/values, SoM summaries, and history query text redact high-confidence secret patterns (`sk-...`, `sk-ant-...`, `ghp_...`, `github_pat_...`, `AKIA...`, `Bearer ...`, private key headers) to `[REDACTED_SECRET]`.
+   > **Image privacy caveat:** `includeImage: true` is **off by default**. When enabled, screenshot pixels are returned as an MCP image content block and **cannot** be regex-redacted.
+6. **macOS 15+ Permission Restart Note**: Open **System Settings → Privacy & Security** and grant **Screen Recording** and **Accessibility** to your MCP host app (Claude Desktop, Cursor, or Terminal). On macOS 15+, **restart the host app** after granting permissions so TCC refreshes its cache.
+
+---
+
+## Preview (Desktop App)
 
 <p align="center">
   <img src="docs/assets/console-preview.png" alt="OpenDive v1.0.0 Apple Porcelain Light 4-Tab Control Center" width="100%" />
 </p>
-<p align="center"><em>v1.0.0 Apple Porcelain Light 4-Tab Workspace: 4/4 privacy permissions pill, Live Companion fluid orb stage, Smart Model Routing, and Recent Activity.</em></p>
+<p align="center"><em>Apple Porcelain Light 4-Tab Workspace: privacy permissions pill, Live Companion fluid orb stage, Smart Model Routing, and Recent Activity.</em></p>
 
 | Activity &amp; Insights · Channel Efficiency &amp; Eval Leaderboard | Automation · Skill Packs Store (`.opendive-pack.json`) |
 | :---: | :---: |
@@ -61,43 +231,20 @@
 
 ---
 
-## What's New in v1.0.0
+## Core Desktop Agent Capabilities
 
-- **Apple Porcelain Light (Default) + Obsidian Dark + Follow System**: Unified multi-theme design across the Web Control Center and native Swift/AppKit floating HUD (`GlassComposer`, `AskResultPanel`, `ConfirmRingPanel`, and Live Dynamic Island capsule), persisted locally and synced in real time.
-- **4-Tab Minimal Control Center & 10-Row Apple-Native Menu Bar**: Reorganized from 6 tabs into 4 crisp workspaces — **Workspace**, **Automation** (Macros / Workflows / Skill Packs), **Memory & Safety** (Desktop Memory / Guardrails / Playbooks & MCP & CDP), and **Activity & Insights** (History / Benchmark & Leaderboard) — paired with an Apple-native 10-row macOS status bar menu.
-- **Optional Full-Duplex Live Companion (Beta)**: Real-time multimodal voice + vision companion supporting **Qwen3.8-Omni Realtime**, **Gemini Live**, and **OpenAI Realtime**, featuring a fluid Voice Orb stage in Web UI, a top macOS Dynamic Island capsule, strict **Manual-Only / Zero Implicit Mic** safeguards, high-resolution screen inspection (`inspect_screen_hd`), and async background handoff to the main desktop execution engine (`delegate_desktop_task`).
-- **100% Local `0600` SQLite Personal Desktop Memory**: Zero-dependency `node:sqlite` memory store (`memory.sqlite3`, owner-only `0600`) for contacts, workspace paths, app preferences, and workflow habits — featuring automatic API key/secret blocking and strict **Incognito Mode** isolation.
-- **Composable Multi-Step Workflow Engine**: Orchestrates **7 step executors** (`ask_screen`, `browser_cdp`, `mcp_tool`, `macro`, `dsl_batch`, `desktop_prompt`, `confirm_gate`, plus `notify`) with conditional branching, retry policies, `confirm_gate` safety circuit breaking, and `Esc` emergency abort.
-- **History-Driven Adaptive Model Router & In-Process Eval Leaderboard**: Routes each task automatically across **Balanced / Fast / Cost-Saving / Accurate** strategies based on task category and historical success/latency, backed by an in-process 16-scenario / 48-cell cross-model evaluation runner (`POST /api/eval/run`, zero external CLI spawn).
-- **Skill Packs Store (`.opendive-pack.json`)**: Ships 3 curated built-in packs (**Developer Efficiency**, **Browser Research**, **Messaging Safe**), lossless bundle export (Playbooks + Macros + Workflows), and security pre-flight validation on import (`dryRun` preview + secret/shell rejection).
-- **In-App SHA-256 Verified Updater & GitHub Actions Release Pipeline**: Native Swift `InAppUpdater` verifies release DMG binaries against `SHA256SUMS.txt` using `CryptoKit` before replacing `/Applications/OpenDive.app`, automated alongside `.github/workflows/release.yml` and `packaging/homebrew/publish-tap.sh`.
-
----
-
-## Core Capabilities
-
-### 1. Native macOS Liquid Glass HUD & Multi-Display Control
-- **Self-Contained Menu Bar App (`OpenDive.app`)**: Zero runtime dependencies — bundles an `arm64` Node.js runtime, pre-built 4-Tab Web Control Center & Realtime Server, and native `opendive-mac-bridge` (`ScreenCaptureKit` + `AXUIElement` + `CGEvent`), with `LocalServerSupervisor` auto-recovery, LaunchAgent launch-at-login, grouped model switching, and SHA-256 verified **Check for Updates**.
-- **Multi-Screen Targeted Capture (`builtin` / `external` / `all`)**: Target a specific display or capture secondary-display collage strips without losing active-window follow behavior.
-- **Zero Implicit Mic & 3-Tier Approval Policy**: Microphone activates strictly on explicit user action. Target-anchored radial `ConfirmRingPanel` enforces **Ask for approval**, **Auto-approve safe actions** *(default)*, or **Full access**.
-- **Smooth AI Cursor, Interactive Cards & Live Step Pill**: Smooth `AgentCursorPanel` with live action pill, hover-to-dismiss `×` frosted annotation cards, and a compact progress pill supporting **Pause / Resume / mid-flight Steer**.
-
-### 2. Grounding Precision, Speed Channels & Safety Guardrails
-- **3-Tier Semantic Target Resolver (`click_target` / `type_target`)**: **L1** local AX fuzzy matching (0ms, $0) → **L2** text-only Decider over compact AX trees → **L3** full vision Set-of-Mark (`#N`) + 2× zoom-crop fallback.
-- **`DisplayFrameFence` + AX Incremental Diff + Post-Action `focused-state`**: Uses `pgrid1` perceptual block fingerprints to abort stale clicks on mid-flight window switches, prunes stale screenshots, and verifies post-action focus in sub-10ms.
-- **Focus-Free Chrome/Arc CDP & App Playbooks**: Inspect tabs and drive Chrome/Arc DOM directly over CDP without stealing window focus, accelerated by built-in App Playbooks, external stdio/SSE MCP servers, and isolated `CGEvent` modifier state.
-- **Pre-Capture Privacy Shield & CSRF Protection**: Password managers, incognito windows, and blocked apps halt capture **before** pixels leave the screen; all local HTTP/WebSocket routes enforce strict loopback `Host`/`Origin` CSRF checks.
-
-### 3. Multi-Turn Ask Screen, Record by Demonstration & Local SQLite Storage
-- **Multi-Turn Read-Only Ask Screen (`? ...` / `问：...`)**: Inspect any display without moving the cursor, ask follow-up questions inside `AskResultPanel`, and click **Convert to Action** to execute.
-- **Record by Demonstration (`{{param}}` Macros)**: Capture real clicks and keystrokes into parameterized `/` slash macros with auto-extracted `{{placeholders}}`, automatic blank-name inference, and 0ms `/macro arg` replay.
-- **Zero-Dependency `node:sqlite` History & Memory**: Stores task timelines (`history.sqlite3`) with 320px thumbnails and personal desktop memory (`memory.sqlite3`), protected by `0600` file permissions and **Incognito Mode** isolation.
+- **Self-Contained Menu Bar App (`OpenDive.app`)**: Zero external runtime dependencies — bundles an `arm64` Node.js runtime, pre-built 4-Tab Web Control Center & Realtime Server, and native `opendive-mac-bridge`, with `LocalServerSupervisor` auto-recovery, launch-at-login, grouped model switching, and SHA-256 verified **Check for Updates**.
+- **Apple Porcelain Light / Obsidian Dark / Follow System**: Unified multi-theme design across the Web Control Center and native Swift/AppKit floating HUD (`GlassComposer`, `AskResultPanel`, `ConfirmRingPanel`, and Live Dynamic Island capsule).
+- **Optional Full-Duplex Live Companion (Beta)**: Real-time multimodal voice + vision companion supporting **Qwen3.8-Omni Realtime**, **Gemini Live**, and **OpenAI Realtime**, with strict **Manual-Only / Zero Implicit Mic** safeguards.
+- **3-Tier Semantic Target Resolver & Speed Channels**: **L1** local AX fuzzy matching → **L2** text-only Decider over compact AX trees → **L3** vision Set-of-Mark (`#N`) + 2× zoom-crop fallback, paired with `DisplayFrameFence`, Chrome/Arc CDP DOM access, and App Playbooks.
+- **100% Local `0600` SQLite Memory & History**: Zero-dependency `node:sqlite` storage (`memory.sqlite3`, `history.sqlite3`) with owner-only `0600` permissions, secret blocking, and **Incognito Mode** isolation.
+- **Multi-Turn Ask Screen & Record by Demonstration**: Read-only `? ...` / `问：...` screen Q&A with one-click **Convert to Action**, plus parameterized `/` slash macros recorded from real demonstrations.
 
 ---
 
 ## Benchmark & Eval
 
-OpenDive v1.0.0 runs both a 16-scenario bilingual (`en-US` / `zh-CN`) desktop control suite (`npm run eval`) and a 48-cell cross-model matrix (`npm run eval:matrix`) spanning 8 categories (`messaging`, `browser`, `form`, `safety`, `ask`, `voice`, `macro`, `resilience`) — plus in-process execution directly from **Activity & Insights → Insights**.
+OpenDive includes a 16-scenario bilingual (`en-US` / `zh-CN`) desktop control suite (`npm run eval`) and a 48-cell cross-model matrix (`npm run eval:matrix`) spanning 8 categories (`messaging`, `browser`, `form`, `safety`, `ask`, `voice`, `macro`, `resilience`).
 
 ```bash
 # Deterministic offline 16-scenario benchmark (< 2s, $0)
@@ -116,18 +263,18 @@ npx tsx eval/runner.ts --provider openai:gpt-4o --provider anthropic:claude-sonn
 | `demo:balanced` | offline | **16/16 (100%)** | **16/16 (100%)** | 0.81 | 10.6ms | 416.8ms | 18,167 | $0.0365 | 90.0 |
 | `demo:accurate` | offline | **16/16 (100%)** | **16/16 (100%)** | 0.81 | 13.3ms | 416.7ms | 18,167 | $0.0365 | 76.5 |
 
-*Verified verification gates on v1.0.1: `npm run typecheck` ✅ · `npm run build` ✅ · `npm test` (34 test files / 288 tests) ✅ · `npm run test:smoke` (7/7 E2E checks) ✅ · `npm run eval` (16/16) ✅ · `npm run eval:matrix` (48/48) ✅ · `swiftc -O -warnings-as-errors` (0 warnings) ✅.*
+*Last verified release gates recorded on v1.0.1: `npm run typecheck` ✅ · `npm run build` ✅ · `npm test` (34 test files / 288 tests) ✅ · `npm run test:smoke` (7/7 E2E checks) ✅ · `npm run eval` (16/16) ✅ · `npm run eval:matrix` (48/48) ✅ · `swiftc -O -warnings-as-errors` (0 warnings) ✅.*
 
 ---
 
-## Installation
+## Installation (Desktop App)
 
 ### Option 1: Download `.dmg` (Recommended — No Xcode or Node.js Required)
 
 1. Download **`OpenDive-v1.0.2-arm64.dmg`** from **[GitHub Releases](https://github.com/tony-sha/opendive/releases/latest)** (Apple Silicon `arm64`, macOS 14+).
 2. Verify checksum against `SHA256SUMS.txt` (optional), open the `.dmg`, and drag **`OpenDive.app`** into **`/Applications`**.
 3. **First-Launch Gatekeeper Notice**:
-   > **Note:** Locally signed builds are not yet notarized with an Apple `Developer ID Application` certificate. If macOS Gatekeeper blocks the first launch of a browser-downloaded `.dmg`, clear the quarantine attribute once in Terminal:
+   > **Note:** Release builds are currently ad-hoc/locally signed and are **not** notarized with an Apple `Developer ID Application` certificate. If macOS Gatekeeper blocks the first launch of a browser-downloaded `.dmg`, clear the quarantine attribute once in Terminal:
    > ```bash
    > xattr -cr /Applications/OpenDive.app
    > ```
@@ -152,38 +299,29 @@ Only **Xcode Command Line Tools** (`xcode-select --install` — **full `Xcode.ap
 ```bash
 git clone https://github.com/tony-sha/opendive.git
 cd opendive
-npm install
+npm ci
 npm run typecheck
 npm run build
 npm test
 npm run test:smoke
 npm run eval
-npm run eval:matrix
 
 # Build & install self-contained OpenDive.app + native/macos/build/OpenDive-v1.0.2-arm64.dmg
 OPENDIVE_INSTALL_APP=1 npm run mac:dmg
 ```
 
-#### Developer Launch & Code Signing / Notarization
+#### Optional Developer ID Signing & Notarization
 
 ```bash
-# Run in development mode (launches local server + native overlay)
-OPENAI_API_KEY="sk-..." npm run mac:start
-
-# Sign with Developer ID Application + Hardened Runtime + Apple Notarization
 OPENDIVE_CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
 OPENDIVE_NOTARIZE_PROFILE="opendive-notary" \
 OPENDIVE_INSTALL_APP=1 \
 npm run mac:dmg
 ```
 
-Store notarization credentials once via `xcrun notarytool store-credentials "opendive-notary" --apple-id ... --team-id ... --password ...`. `native/macos/build-mac.sh` verifies `codesign --verify --deep --strict` and signs the embedded `Contents/Helpers/node` runtime with minimal JIT entitlements (`native/macos/node-entitlements.plist`).
-
 ---
 
-## CLI, MCP Server & Shortcuts
-
-OpenDive includes an interactive virtual desktop sandbox, Linux X11 & Windows adapters, a self-healing `doctor --fix` CLI, and a **12-tool JSON-RPC 2.0 Stdio MCP Server**:
+## CLI, Shortcuts & Architecture
 
 ```bash
 # Zero-key interactive CLI sandbox demo
@@ -196,18 +334,16 @@ npm start
 npx opendive doctor
 npx opendive doctor --fix
 
-# Start the 12-tool JSON-RPC 2.0 Stdio MCP Server
-npx opendive mcp
+# Run the stdio MCP server via the unified CLI
+npx opendive mcp --read-only
 ```
 
-- **Built-in MCP Tools (`opendive mcp`)**: `opendive_observe`, `opendive_prompt`, `opendive_execute_dsl`, `opendive_annotate`, `opendive_clear_annotations`, `opendive_stop`, `opendive_som_inspect`, `opendive_ask_screen`, `opendive_list_macros`, `opendive_run_macro`, `opendive_history_query`, and `opendive_browser_tabs`.
-- **Shortcuts**:
+- **Global Shortcuts**:
   - **`Control + Space`**: Toggle floating Liquid Glass composer anywhere on macOS.
   - **`↑` / `↓`** · **`Tab`** · **`/`**: Browse prompt history, accept ghost-text suggestion, or autocomplete parameterized slash macros (`/macro arg`).
   - **`? ...` / `问：...`**: Read-only multi-turn Ask Screen with zero cursor interference and one-click **Convert to Action**.
-  - **`Esc`** / **`Esc × 2`**: Clear active Inkwash annotations (`Esc`) or trigger immediate hardware-priority emergency stop (`Esc × 2` or physical mouse move).
+  - **`Esc`** / **`Esc × 2`**: Clear active Inkwash annotations (`Esc`) or trigger immediate emergency stop (`Esc × 2` or physical mouse move).
 - **Architecture Spec**: See [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md) for the `/realtime/od` protocol and `settings.sock` NDJSON architecture.
-
 ---
 
 ## License

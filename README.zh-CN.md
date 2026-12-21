@@ -2,30 +2,34 @@
   <img src="docs/assets/icon.png" alt="OpenDive Blossom 图标" width="128" height="128" />
 
   <h1>OpenDive</h1>
-  <p><strong>面向 macOS 的实时桌面操控、全双工 Live 实时陪伴与液态玻璃悬浮 AI 助手</strong></p>
-  <p>零依赖自包含独立菜单栏应用 · Apple 瓷白浅色 / 黑曜石深色多主题 · 本地桌面记忆 · 自适应智能路由 · 48 项横向评测</p>
+  <p><strong>macOS 原生极速 Computer-Use MCP Server &amp; 实时桌面 Agent</strong></p>
+  <p>ScreenCaptureKit + AXUIElement + CGEvent · 本地 AX 极速操控 · 隐私护栏与只读安全模式 · 零依赖液态玻璃菜单栏应用</p>
 
   <p>
     <a href="https://tony-sha.github.io/opendive/?lang=zh"><img src="https://img.shields.io/badge/%E5%AE%98%E7%BD%91-OpenDive%20Website-2563eb?style=flat-square" alt="官方网站" /></a>
     <a href="./README.md"><img src="https://img.shields.io/badge/lang-English-0ea5e9?style=flat-square" alt="English" /></a>
     <a href="./README.zh-CN.md"><img src="https://img.shields.io/badge/lang-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-38bdf8?style=flat-square" alt="简体中文" /></a>
+    <a href="https://glama.ai/mcp/servers/@tony-sha/opendive"><img src="https://img.shields.io/badge/Glama-MCP%20Directory-6366f1?style=flat-square" alt="Glama MCP Directory" /></a>
+    <a href="https://www.npmjs.com/package/opendive-mcp"><img src="https://img.shields.io/badge/npm-opendive--mcp-cb3837?style=flat-square" alt="npm 包 opendive-mcp" /></a>
     <a href="https://github.com/tony-sha/opendive/releases/tag/v1.0.2"><img src="https://img.shields.io/badge/release-v1.0.2-10b981?style=flat-square" alt="Release v1.0.2" /></a>
     <a href="https://github.com/tony-sha/opendive/releases/latest"><img src="https://img.shields.io/github/v/release/tony-sha/opendive?label=%E4%B8%8B%E8%BD%BD%20.dmg&color=0ea5e9&style=flat-square" alt="最新发布" /></a>
     <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-1e293b?style=flat-square" alt="macOS 14+ Apple Silicon" />
   </p>
 
   <p>
-    <strong><a href="https://tony-sha.github.io/opendive/?lang=zh">官方网站</a></strong>
+    <strong><a href="#mcp-server-快速接入">MCP 快速接入</a></strong>
     &nbsp;·&nbsp;
-    <strong><a href="https://tony-sha.github.io/opendive/skydive-alternative/?lang=zh">对比 OpenAI Skydive</a></strong>
+    <strong><a href="#mcp-工具清单">MCP 工具清单</a></strong>
     &nbsp;·&nbsp;
-    <strong><a href="https://github.com/tony-sha/opendive/releases/download/v1.0.2/OpenDive-v1.0.2-arm64.dmg">下载 OpenDive-v1.0.2-arm64.dmg</a></strong>
+    <strong><a href="#安全与隐私护栏">安全与隐私护栏</a></strong>
     &nbsp;·&nbsp;
-    <a href="#v100-全新旗舰能力">v1.0.0 全新能力</a>
+    <strong><a href="https://glama.ai/mcp/servers/@tony-sha/opendive">Glama Inspector</a></strong>
     &nbsp;·&nbsp;
-    <a href="#安装方式">安装方式</a>
+    <strong><a href="https://github.com/tony-sha/opendive/releases/download/v1.0.2/OpenDive-v1.0.2-arm64.dmg">下载 .dmg</a></strong>
     &nbsp;·&nbsp;
-    <a href="#量化评测基准与榜单-eval">量化评测与榜单</a>
+    <a href="https://tony-sha.github.io/opendive/?lang=zh">官方网站</a>
+    &nbsp;·&nbsp;
+    <a href="#量化评测基准与榜单-eval">评测基准</a>
     &nbsp;·&nbsp;
     <a href="docs/REVERSE_ENGINEERING.md">逆向架构规范</a>
   </p>
@@ -42,14 +46,180 @@
 
 ---
 
-**OpenDive (`opendive`)** 是一款面向 macOS 的开源 OpenAI Skydive 原生平替，搭载 **2–30× 加速的四通道混合执行引擎**。它将零依赖 Swift/AppKit 原生 macOS 菜单栏与多屏 Liquid Glass 悬浮叠加层，和**可选全双工多模态 Live 实时陪伴**、**100% 本地 `0600` SQLite 个人桌面记忆**、**可编排多步工作流引擎**、**历史驱动自适应模型路由**、**技能包商店（`.opendive-pack.json`）** 以及全新 **Apple 瓷白浅色（默认）/ 深空黑曜石 / 跟随系统** 4-Tab 极简控制中心融为一体。
+**OpenDive (`opendive-mcp`)** 是一款开源的 **macOS 原生极速 Computer-Use MCP Server 与实时桌面 Agent**（MIT 协议）。它通过常驻 Swift 守护进程（`ScreenCaptureKit` + `AXUIElement` + `CGEvent`）为 Claude Desktop、Cursor、Claude Code、Codex 及任何 stdio MCP 客户端提供结构化屏幕观察与原子键鼠操控，并内建 **隐私护栏（Privacy Shield）**、**默认终端/脚本防注入拦截**、**`--read-only` 只读模式**、**Fail-Closed 确认熔断**与出站密钥正则脱敏。
 
-## 界面预览
+同时，它也提供零依赖自包含的 macOS 菜单栏独立应用（`OpenDive.app`），内置 **Liquid Glass 悬浮 HUD**、可选全双工 **Live 实时陪伴**、**100% 本地 `0600` SQLite 个人桌面记忆**、**可编排多步工作流引擎**与支持 **Apple 瓷白浅色 / 深空黑曜石 / 跟随系统** 的 4-Tab 极简控制中心。
+
+---
+
+## MCP Server 快速接入
+
+> **发版进度说明：** `opendive-mcp` npm 公开包与 Official MCP Registry 清单（`server.json`，`io.github.tony-sha/opendive`）已在仓库内就绪，计划随 `v1.1.0` 发版流水线同步上线。在 `v1.1.0` 正式发布至 npm 前，也可通过下方源码方式或 `.dmg` / Homebrew Cask 直接使用。
+
+### 一键配置（`npx -y opendive-mcp`）
+
+运行原生桌面操控需 **macOS 14+** 与 **Node.js 22+**。从 npm 或源码首次启动时，`opendive-mcp` 会调用本机 Xcode 命令行工具（`xcode-select --install`，**无需安装完整版 `Xcode.app`**）按需编译 `OpenDiveBridge.swift`，全程零 Gatekeeper 隔离弹窗。
+
+#### Claude Desktop（`~/Library/Application Support/Claude/claude_desktop_config.json`）
+
+```json
+{
+  "mcpServers": {
+    "opendive": {
+      "command": "npx",
+      "args": ["-y", "opendive-mcp"]
+    }
+  }
+}
+```
+
+#### Cursor（`.cursor/mcp.json` 或 `~/.cursor/mcp.json`）
+
+```json
+{
+  "mcpServers": {
+    "opendive": {
+      "command": "npx",
+      "args": ["-y", "opendive-mcp"]
+    }
+  }
+}
+```
+
+#### Claude Code
+
+```bash
+claude mcp add opendive -- npx -y opendive-mcp
+```
+
+#### Codex CLI（`~/.codex/config.toml`）
+
+```toml
+[mcp_servers.opendive]
+command = "npx"
+args = ["-y", "opendive-mcp"]
+```
+
+#### 只读安全模式配置（推荐首次接入使用）
+
+```json
+{
+  "mcpServers": {
+    "opendive": {
+      "command": "npx",
+      "args": ["-y", "opendive-mcp", "--read-only"]
+    }
+  }
+}
+```
+
+### 其他接入方式
+
+- **Homebrew Cask**（`v1.1.0+` 起自动暴露包内 `opendive-mcp`，复用内置 Node.js 与预编译 Swift 守护进程）：
+  ```bash
+  brew tap tony-sha/tap
+  brew install --cask opendive
+  ```
+- **源码构建（零 Gatekeeper 拦截）**：
+  ```bash
+  git clone https://github.com/tony-sha/opendive.git
+  cd opendive
+  npm ci
+  npm run build:server
+  node ./dist-server/mcp/cli.js --help
+  ```
+- **连接运行中的 OpenDive 本地 HTTP 服务**（`http://127.0.0.1:8765`）：
+  ```bash
+  npx -y opendive-mcp --mode http --server-url http://127.0.0.1:8765
+  ```
+
+### CLI 参数说明
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--mode <session\|http\|auto>` | `session`（传 `--server-url` 时默认 `http`） | 独立直连原生会话、代理本地 HTTP 服务或自动探测 |
+| `--platform <auto\|macos\|sandbox>` | `auto` | 非 macOS 默认明确报错，绝不静默退化到虚拟沙盒；测试可显式传 `sandbox` |
+| `--read-only` | `false` | 隐藏并硬拒所有写操作工具（`READ_ONLY_MODE`）；`opendive_stop` 始终放行 |
+| `--allow-apps <csv>` | — | 附加应用白名单（与本地 `guardrails.json` 叠加） |
+| `--deny-apps <csv>` | — | 附加应用黑名单（与本地 `guardrails.json` 叠加） |
+| `--allow-terminal` | `false` | 显式放开终端与脚本引擎拦截（默认拦截） |
+| `--bridge <path>` | 自动解析 | 指定预编译的 `opendive-mac-bridge` 二进制路径 |
+| `--data-dir <path>` | 系统默认 | 指定本地状态、`guardrails.json` 与 SQLite 历史目录 |
+| `--server-url <url>` | — | 本地 OpenDive HTTP 服务地址（仅允许 `http://` / `https://`） |
+| `-v, --version` / `-h, --help` | — | 输出版本号或帮助信息并立即以 `0` 退出 |
+
+### Glama MCP Directory 与 Inspector
+
+<p>
+  <a href="https://glama.ai/mcp/servers/@tony-sha/opendive">
+    <img src="https://glama.ai/mcp/servers/@tony-sha/opendive/badges/card.svg" alt="Glama 上的 OpenDive MCP Server" />
+  </a>
+</p>
+
+已通过 [`glama.json`](./glama.json) 接入 [Glama MCP Directory & Inspector](https://glama.ai/mcp/servers/@tony-sha/opendive)。
+
+---
+
+## MCP 工具清单
+
+OpenDive stdio MCP Server 支持协议版本协商（`2025-11-25`、`2025-06-18`、`2025-03-26`、`2024-11-05`）、`ping`、`notifications/cancelled`、共享桌面状态严格 FIFO 串行队列，以及完整 MCP Tool Annotations（`readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`）。
+
+### 只读与诊断工具（`--read-only` 下可用）
+
+| 工具名 | 功能 |
+| --- | --- |
+| `opendive_permissions` | 查看录屏/辅助功能/安全输入状态、bridge 编译状态与哈希、当前安全策略 |
+| `opendive_observe` | 采集当前前台窗口、可见 AX 控件与隐私护栏状态（默认 `includeImage: false`） |
+| `opendive_som_inspect` | 返回带坐标的 Set-of-Mark (`#N`) 控件清单，支持过滤、数量上限与可选压缩截图 |
+| `opendive_ask_screen` | 只读看屏问答，零鼠标移动与键盘操作 |
+| `opendive_list_macros` | 列出本地保存的参数化斜杠宏与可回放工作流 |
+| `opendive_history_query` | 查询本地 SQLite 任务历史与步骤明细（自动脱敏密钥特征） |
+| `opendive_browser_tabs` | 查看浏览器标签页（`action: "list"` 只读；`action: "switch"` 在 `--read-only` 下拒绝） |
+
+### 原子操控工具（`--read-only` 下隐藏并硬拒）
+
+| 工具名 | 功能 |
+| --- | --- |
+| `opendive_click` | 按 `elementId`（优先 AX `ax-press`）或坐标 `(x, y)` 执行点击 |
+| `opendive_type` | 向焦点控件或指定 `elementId` 输入文本（优先 `ax-set-value`）；`submit` 前过安全评估 |
+| `opendive_press_key` | 发送按键/快捷键（MCP 默认拦截 Spotlight `cmd+space` 与 IDE 终端 `ctrl+\``） |
+| `opendive_scroll` | 在当前或指定 `(x, y)` 坐标执行垂直/水平滚动 |
+| `opendive_open_app` | 启动或切换目标应用（启动前先校验目标应用护栏） |
+| `opendive_open_url` | 打开 URL，双层严格限定仅允许 `http:` / `https:` 协议 |
+
+### 工作流与急停工具
+
+| 工具名 | 功能 |
+| --- | --- |
+| `opendive_execute_dsl` | 经安全门禁执行 OpenDive 行级 DSL 批量指令（`--read-only` 禁用） |
+| `opendive_prompt` | 通过快速语法或规划器执行自然语言桌面指令（`--read-only` 禁用） |
+| `opendive_annotate` | 在屏幕放置磨砂玻璃标注卡，不移动用户鼠标（`--read-only` 禁用） |
+| `opendive_clear_annotations` | 清除屏幕上的水墨标注与标注卡（`--read-only` 禁用） |
+| `opendive_run_macro` | 按 ID 或名称回放本地宏，全程过安全门禁（`--read-only` 禁用） |
+| `opendive_stop` | 紧急急停并释放所有按下的键鼠状态（**始终放行**，包括 `--read-only` 模式） |
+
+---
+
+## 安全与隐私护栏
+
+OpenDive 在 Node.js MCP Server 与原生 Swift 守护进程（`OpenDiveBridge.swift`）两层同步执行纵深防御：
+
+1. **`--read-only` 只读模式**：从 `tools/list` 隐藏写操作工具，并在 `tools/call` 服务端硬拒写操作（含 `opendive_browser_tabs` 的 `switch`），统一返回 `isError: true` 与 `code: "READ_ONLY_MODE"`；`opendive_stop` 始终放行。
+2. **默认拦截终端与脚本引擎（防提示词注入提权）**：MCP 模式下默认拦截启动或操控 **终端 / Terminal**、**iTerm2**、**Warp**、**Alacritty**、**Kitty**、**Hyper**、**WezTerm**、**Ghostty**、**脚本编辑器 / Script Editor**、**快捷指令 / Shortcuts**、**自动操作 / Automator**，以及 `cmd+space`（Spotlight）与 `ctrl+\``（IDE 内置终端）快捷键；仅当显式传入 `--allow-terminal` 时放开。
+3. **永久隐私护栏（Privacy Shield）**：在 Node 与 Swift 双层按精确 Bundle ID / 应用名（不对窗口标题做宽泛子串匹配，避免误伤普通浏览器标签页）永久拦截密码管理器与敏感系统应用（**1Password**、**Bitwarden**、**KeePassXC**、**Dashlane**、**LastPass**、**钥匙串访问 / Keychain Access**、**密码 / Passwords**、**系统设置 / System Settings**）。带坐标操作会额外命中检测目标位置进程，键盘输入检查 `IsSecureEventInputEnabled()` 与 `AXSecureTextField`；`release` 指令永久豁免以防按键/鼠标卡死。
+4. **无头 Fail-Closed 确认**：独立 MCP 模式下，需要人工确认的高危操作立即返回 `{ ok: false, code: "CONFIRMATION_REQUIRED" }`，绝不无限挂起等待 UI 点击。
+5. **出站密钥正则脱敏**：窗口标题、控件文本/值、SoM 摘要与历史查询结果自动将高置信度密钥特征（`sk-...`、`sk-ant-...`、`ghp_...`、`github_pat_...`、`AKIA...`、`Bearer ...`、私钥头）替换为 `[REDACTED_SECRET]`。
+   > **截图隐私提示：** `includeImage: true` **默认关闭**。开启后截图像素会作为 MCP image 内容块返回，**无法**对像素内容做正则脱敏。
+6. **macOS 15+ 权限重启提示**：前往 **「系统设置 → 隐私与安全性」** 为 MCP 宿主应用（Claude Desktop、Cursor 或终端）开启 **录屏与系统录音** 与 **辅助功能** 后，请**重启宿主应用**以使 macOS 15+ 刷新权限缓存。
+
+---
+
+## 界面预览（桌面应用）
 
 <p align="center">
   <img src="docs/assets/console-preview.png" alt="OpenDive v1.0.0 Apple 瓷白浅色 4-Tab 控制中心" width="100%" />
 </p>
-<p align="center"><em>v1.0.0 Apple 瓷白浅色 4-Tab 工作台：顶部 4/4 权限绿胶囊、Live 流体光球舞台、智能选模路由与近期活动。</em></p>
+<p align="center"><em>Apple 瓷白浅色 4-Tab 工作台：顶部隐私权限状态胶囊、Live 流体光球舞台、智能选模路由与近期活动。</em></p>
 
 | 活动与洞察 · 通道加速效率与多模型评测榜单 | 自动化 · 技能包商店（`.opendive-pack.json`）与工作流 |
 | :---: | :---: |
@@ -61,43 +231,20 @@
 
 ---
 
-## v1.0.0 全新旗舰能力
+## 桌面 Agent 核心能力
 
-- **Apple 瓷白浅色（默认）+ 深空黑曜石 + 跟随系统**：全端统一多主题视觉系统，覆盖 Web 控制中心与 macOS 原生悬浮 HUD（`GlassComposer`、`AskResultPanel`、`ConfirmRingPanel` 及顶部灵动岛胶囊），本地持久化并跨端实时同步。
-- **4-Tab 极简控制中心 & 10 行 Apple 原生 macOS 菜单栏**：精简重组为 **工作台**、**自动化**（斜杠宏 / 工作流 / 技能包）、**记忆与安全**（个人桌面记忆 / 应用护栏 / 策略与 MCP & CDP）与 **活动与洞察**（任务历史 / 效能与评测榜单），搭配仅 10 行的 Apple 原生风格状态栏菜单。
-- **可选全双工 Live 实时陪伴（Beta）**：原生支持 **Qwen3.8-Omni Realtime**、**Gemini Live** 与 **OpenAI Realtime** 全双工音视频陪伴，内置 Web 流体光球舞台与 macOS 顶部灵动岛胶囊，严守**仅手动开启·零隐式开麦**，支持高清看屏（`inspect_screen_hd`）并将复杂桌面动作异步委派给后台主力引擎（`delegate_desktop_task`）。
-- **100% 本地 `0600` SQLite 个人桌面记忆**：零 C++ 依赖 `node:sqlite` 本地记忆库（`memory.sqlite3`，严格 `0600` 权限），自动沉淀联系人别名、常用目录、应用偏好与操作习惯，内置 API 密钥/私钥正则拦截与**无痕模式隔离**。
-- **可编排多步工作流引擎**：支持 **7 种执行器**（`ask_screen`、`browser_cdp`、`mcp_tool`、`macro`、`dsl_batch`、`desktop_prompt`、`confirm_gate` + `notify`）串联编排，具备条件分支、重试策略、`confirm_gate` 确认门熔断与 `Esc` 急停。
-- **历史驱动自适应模型路由 & 进程内多模型评测榜单**：按任务类型与**均衡 / 极速 / 省钱 / 高精度**策略自动选择最优模型与加速通道；内置进程内 16 场景 / 48 矩阵评测引擎（`POST /api/eval/run`，零外部进程依赖）。
-- **技能包商店（`.opendive-pack.json`）**：内置 3 套精选效率包（**开发者效率包**、**浏览器研究包**、**安全消息包**），支持一键无损导出（Playbooks + Macros + Workflows）及导入前安全预检（`dryRun` 预览 + 密钥/Shell 注入拦截）。
-- **应用内 SHA-256 强校验更新 & GitHub Actions 自动发版流水线**：原生 Swift `InAppUpdater` 使用 `CryptoKit` 逐字节核验 `SHA256SUMS.txt` 后热更新 `/Applications/OpenDive.app`，并与 `.github/workflows/release.yml` 及 `packaging/homebrew/publish-tap.sh` 形成完整发版闭环。
-
----
-
-## 核心能力
-
-### 1. 原生 macOS Liquid Glass HUD 与多屏体验
-- **零依赖独立菜单栏 App（`OpenDive.app`）**：内置 `arm64` Node.js 运行时、已构建 4-Tab 控制中心与服务端，以及原生 `opendive-mac-bridge`（`ScreenCaptureKit` + `AXUIElement` + `CGEvent`）；支持 `LocalServerSupervisor` 崩溃自拉起、开机自启、菜单栏分组切模型与 SHA-256 校验更新。
-- **多屏定向看屏（`builtin` / `external` / `all`）**：悬浮指令条与叠加层自动跟随活动窗口所在显示器，支持指定内置屏/外接屏/拼图采集上下文。
-- **零隐式开麦 & 三档安全批准策略**：麦克风严格按需手动触发；高危操作坐标原地弹出径向 `ConfirmRingPanel` 倒计时确认环，支持**请求批准**、**帮我批准** *（默认）*、**完全访问权限**三档策略。
-- **平滑 AI 虚拟光标、可单条清除标注卡 & 执行态进度胶囊**：带实时动作胶囊的平滑 `AgentCursorPanel`、可单点 `×` 消除的磨砂标注卡，以及支持**暂停 / 继续 / 中途改口令 Steer** 的进度胶囊。
-
-### 2. 操控准确率、速度引擎与安全护栏
-- **三层语义目标解析器（`click_target` / `type_target`）**：**L1** 本地 AX 模糊匹配（0ms、零模型开销）→ **L2** 纯文本 Decider 推理精简控件树 → **L3** 视觉 SoM (`#N`) + 2× 局部放大兜底。
-- **`DisplayFrameFence` + AX 增量 Diff + `focused-state` 轻校验**：基于 `pgrid1` 感知分块指纹在切窗时自动熔断过期点击，裁剪旧截图降低 Token 消耗，并在动作后以 <10ms 核验焦点状态。
-- **Chrome / Arc CDP 极速无焦点通道 & App Playbooks**：通过 CDP 直连网页 DOM 而不抢占窗口焦点，结合内置应用快捷键常识库、外部 stdio/SSE MCP 工具与独立 `CGEvent` 修饰键隔离。
-- **抓屏前前置隐私护栏 & 防 CSRF 本地服务**：密码管理器、无痕窗口与自定义屏蔽应用会在**截图发生前**前置拦截；本地 HTTP/WebSocket 接口强制校验 `Host`/`Origin` 防跨站 CSRF。
-
-### 3. 多轮只读问屏、演示录宏与零依赖 SQLite 存储
-- **多轮只读问屏（`? ...` / `问：...`）**：零鼠标移动查看当前屏幕并在悬浮 `AskResultPanel` 卡片内连续追问，随时点击**「转为执行」**转化为桌面操控。
-- **演示录制参数化宏（Record by Demonstration）**：真实操作录屏自动抽取 `{{参数}}` 占位符，留空自动智能命名，支持 `/宏名 参数` 0ms 本地秒跑回放。
-- **内置 `node:sqlite` 任务历史与个人记忆**：零 C++ 依赖保存带 320px 步骤缩略图的时间线（`history.sqlite3`）与个人桌面记忆（`memory.sqlite3`），全量 `0600` 权限保护并支持**无痕模式**与关键词定向清理。
+- **零依赖独立菜单栏 App（`OpenDive.app`）**：内置 `arm64` Node.js 运行时、4-Tab Web 控制中心与原生 `opendive-mac-bridge`，支持 `LocalServerSupervisor` 崩溃自拉起、开机自启、分组切模型与 SHA-256 校验更新。
+- **Apple 瓷白浅色 / 深空黑曜石 / 跟随系统**：全端统一多主题视觉系统，覆盖 Web 控制中心与原生 Swift/AppKit 悬浮 HUD。
+- **可选全双工 Live 实时陪伴（Beta）**：支持 **Qwen3.8-Omni Realtime**、**Gemini Live** 与 **OpenAI Realtime**，严守**仅手动开启·零隐式开麦**。
+- **三层语义目标解析器与加速通道**：**L1** 本地 AX 模糊匹配 → **L2** 纯文本 Decider 精简控件树推理 → **L3** 视觉 SoM (`#N`) + 2× 放大兜底，结合 `DisplayFrameFence`、Chrome/Arc CDP 与 App Playbooks。
+- **100% 本地 `0600` SQLite 存储**：内置 `node:sqlite` 桌面记忆（`memory.sqlite3`）与任务历史（`history.sqlite3`），全量 `0600` 权限保护、密钥拦截与**无痕模式**隔离。
+- **多轮只读问屏与演示录宏**：支持 `? ...` / `问：...` 零鼠标干扰追问并一键转为执行，以及参数化 `/` 斜杠宏录制回放。
 
 ---
 
 ## 量化评测基准与榜单（`eval/`）
 
-OpenDive v1.0.0 内置 16 场景中英文桌面操控评测（`npm run eval`）与 48 项跨模型矩阵榜单（`npm run eval:matrix`），覆盖 `messaging`、`browser`、`form`、`safety`、`ask`、`voice`、`macro`、`resilience` 共 8 大类别，并支持在控制台 **活动与洞察 → 效能与评测** 中进程内直接跑分：
+OpenDive 内置 16 场景中英文桌面操控评测（`npm run eval`）与 48 项跨模型矩阵榜单（`npm run eval:matrix`），覆盖 `messaging`、`browser`、`form`、`safety`、`ask`、`voice`、`macro`、`resilience` 共 8 大类别。
 
 ```bash
 # 运行离线确定性 16 场景回归基准（< 2 秒，零费用）
@@ -116,18 +263,18 @@ npx tsx eval/runner.ts --provider openai:gpt-4o --provider anthropic:claude-sonn
 | `demo:balanced` | 离线基准 | **16/16 (100%)** | **16/16 (100%)** | 0.81 | 10.6ms | 416.8ms | 18,167 | $0.0365 | 90.0 |
 | `demo:accurate` | 离线基准 | **16/16 (100%)** | **16/16 (100%)** | 0.81 | 13.3ms | 416.7ms | 18,167 | $0.0365 | 76.5 |
 
-*v1.0.1 实测质量门禁全绿：`npm run typecheck` ✅ · `npm run build` ✅ · `npm test`（34 测试文件 / 288 单测）✅ · `npm run test:smoke`（7/7 E2E 冒烟）✅ · `npm run eval`（16/16）✅ · `npm run eval:matrix`（48/48）✅ · `swiftc -O -warnings-as-errors`（0 警告）✅。*
+*最近已核验发版质量门禁记录（v1.0.1）：`npm run typecheck` ✅ · `npm run build` ✅ · `npm test`（34 测试文件 / 288 单测）✅ · `npm run test:smoke`（7/7 E2E 冒烟）✅ · `npm run eval`（16/16）✅ · `npm run eval:matrix`（48/48）✅ · `swiftc -O -warnings-as-errors`（0 警告）✅。*
 
 ---
 
-## 安装方式
+## 安装方式（桌面应用）
 
 ### 方式一：直接下载 `.dmg`（推荐，无需 Xcode 和 Node.js）
 
 1. 前往 **[GitHub Releases](https://github.com/tony-sha/opendive/releases/latest)** 下载 **`OpenDive-v1.0.2-arm64.dmg`**（支持 Apple Silicon `arm64`，macOS 14+）。
 2. 可选对照 `SHA256SUMS.txt` 校验哈希，双击打开 `.dmg` 并将 **`OpenDive.app`** 拖入 **`Applications`（应用程序）**。
 3. **首次打开 Gatekeeper 放行说明**：
-   > **提示：** 本地签名构建尚未经过 Apple 公证（Notarization）。从浏览器下载后首次打开时，如 macOS Gatekeeper 拦截提示「无法验证开发者」或「已损坏」，请在终端执行一次解除隔离属性：
+   > **提示：** 当前发布构建使用本地 / ad-hoc 签名，尚未经过 Apple `Developer ID Application` 公证（Notarization）。从浏览器下载后首次打开如遇 Gatekeeper 拦截，请在终端执行一次解除隔离属性：
    > ```bash
    > xattr -cr /Applications/OpenDive.app
    > ```
@@ -147,43 +294,34 @@ xattr -cr /Applications/OpenDive.app
 
 ### 方式三：从源码编译
 
-在 macOS 上编译全自包含 `.app` 与 `.dmg` 仅需 **Xcode 命令行工具**（`xcode-select --install`，**无需安装完整版 `Xcode.app`**）和 **Node.js 22+**：
+在 macOS 上编译仅需 **Xcode 命令行工具**（`xcode-select --install`，**无需安装完整版 `Xcode.app`**）与 **Node.js 22+**：
 
 ```bash
 git clone https://github.com/tony-sha/opendive.git
 cd opendive
-npm install
+npm ci
 npm run typecheck
 npm run build
 npm test
 npm run test:smoke
 npm run eval
-npm run eval:matrix
 
 # 编译安装全自包含 OpenDive.app 并生成 native/macos/build/OpenDive-v1.0.2-arm64.dmg
 OPENDIVE_INSTALL_APP=1 npm run mac:dmg
 ```
 
-#### 开发者调试运行与正式 `Developer ID Application` 签名/公证
+#### 可选：使用 Developer ID 签名与公证
 
 ```bash
-# 开发模式启动（拉起本地服务 + 原生悬浮窗）
-OPENAI_API_KEY="sk-..." npm run mac:start
-
-# 使用正式 Developer ID Application 证书开启 Hardened Runtime 并提交 Apple 公证
 OPENDIVE_CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
 OPENDIVE_NOTARIZE_PROFILE="opendive-notary" \
 OPENDIVE_INSTALL_APP=1 \
 npm run mac:dmg
 ```
 
-公证凭证可通过 `xcrun notarytool store-credentials "opendive-notary" --apple-id ... --team-id ... --password ...` 预先存入钥匙串。`native/macos/build-mac.sh` 会自动为内置 `Contents/Helpers/node` 附加最小 JIT Entitlements（`native/macos/node-entitlements.plist`），并严格通过 `codesign --verify --deep --strict` 校验。
-
 ---
 
-## CLI、MCP Server 与快捷键
-
-除原生 macOS 应用外，OpenDive 还提供交互式虚拟桌面沙箱、Linux X11 / Windows 适配器、`doctor --fix` 自检自愈及 **12 项工具的 JSON-RPC 2.0 Stdio MCP Server**：
+## CLI、快捷键与架构文档
 
 ```bash
 # 零密钥运行交互式 CLI 沙箱演示
@@ -196,18 +334,16 @@ npm start
 npx opendive doctor
 npx opendive doctor --fix
 
-# 启动 12 项工具的 JSON-RPC 2.0 Stdio MCP Server
-npx opendive mcp
+# 通过统一 CLI 启动只读 MCP Server
+npx opendive mcp --read-only
 ```
 
-- **内置 MCP 工具（`opendive mcp`）**：`opendive_observe`、`opendive_prompt`、`opendive_execute_dsl`、`opendive_annotate`、`opendive_clear_annotations`、`opendive_stop`、`opendive_som_inspect`、`opendive_ask_screen`、`opendive_list_macros`、`opendive_run_macro`、`opendive_history_query`、`opendive_browser_tabs`。
 - **全局快捷键**：
   - **`Control + Space`**：全局呼出 / 隐藏 Liquid Glass 悬浮指令条。
   - **`↑` / `↓`** · **`Tab`** · **`/`**：翻阅历史指令、采纳幽灵灰字补全、呼出斜杠宏与参数化宏（`/宏名 参数`）。
   - **`? ...` / `问：...`**：零鼠标干扰多轮只读问屏，支持一键**「转为执行」**。
-  - **`Esc`** / **连按两次 `Esc`**：单按清除水墨标注，连按两次 `Esc` 或物理移动鼠标立即硬件级急停。
+  - **`Esc`** / **连按两次 `Esc`**：单按清除水墨标注，连按两次 `Esc` 或物理移动鼠标立即急停。
 - **架构文档**：请参阅 [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md) 了解 `/realtime/od` 事件总线与 `settings.sock` NDJSON 协议细节。
-
 ---
 
 ## 许可证

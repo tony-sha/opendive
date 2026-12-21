@@ -11,6 +11,12 @@ import { fileURLToPath } from "node:url";
 import { SandboxDesktopAdapter } from "../adapters/sandbox.js";
 import { DesktopSession } from "../core/session.js";
 import type { ExecutionMode, PlatformName } from "../core/types.js";
+import {
+  formatMcpHelp,
+  parseMcpCliArgs,
+  readPackageVersion,
+  toMcpServerOptions
+} from "../mcp/cli.js";
 import { startMcpStdioServer } from "../mcp/server.js";
 import {
   discoverProviderCatalog,
@@ -502,8 +508,22 @@ async function main() {
   }
 
   if (cmd === "mcp") {
-    const serverUrl = getArg(args, "--server-url");
-    startMcpStdioServer(serverUrl ? { serverUrl } : {});
+    let parsed;
+    try {
+      parsed = parseMcpCliArgs(args);
+    } catch (err) {
+      process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+      process.exit(1);
+    }
+    if (parsed.help) {
+      process.stdout.write(`${formatMcpHelp("opendive mcp")}\n`);
+      process.exit(0);
+    }
+    if (parsed.version) {
+      process.stdout.write(`${readPackageVersion()}\n`);
+      process.exit(0);
+    }
+    startMcpStdioServer(toMcpServerOptions(parsed));
     return;
   }
 

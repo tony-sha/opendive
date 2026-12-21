@@ -331,4 +331,171 @@ rl.on("line", (line) => {
     expect(performClickBlock).toContain("u.flags = []");
     expect(performClickBlock).not.toContain("mouseEventSource: nil");
   });
+
+  it("resends set-guardrails automatically after bridge daemon respawn and exposes permissions", async () => {
+    const dir = makeSafeTempDirSync("opendive-respawn-");
+    tmpDirs.push(dir);
+    const logPath = path.join(dir, "rpc.log");
+    const bridgePath = path.join(dir, "mock-respawn-bridge.mjs");
+
+    fs.writeFileSync(
+      bridgePath,
+      `#!/usr/bin/env node
+import fs from "node:fs";
+import readline from "node:readline";
+process.stdout.write(JSON.stringify({ ready: true, capture: "mock", fps: 20, bridgeVersion: "1.1.0", sourceHash: "test" }) + "\\n");
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const req = JSON.parse(line);
+  fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(req) + "\\n");
+  if (req.op === "crash") {
+    process.stdout.write(JSON.stringify({ id: req.id, ok: true }) + "\\n");
+    process.exit(1);
+  }
+  if (req.op === "permissions") {
+    process.stdout.write(JSON.stringify({
+      id: req.id,
+      ok: true,
+      screenRecording: true,
+      accessibility: true,
+      secureEventInput: false,
+      pid: process.pid
+    }) + "\\n");
+    return;
+  }
+  process.stdout.write(JSON.stringify({ id: req.id, ok: true }) + "\\n");
+});
+`,
+      { mode: 0o755 }
+    );
+
+    const adapter = new MacOSDesktopAdapter(bridgePath);
+    try {
+      await adapter.setBlockedApps({
+        blockedBundleIds: ["com.apple.Terminal"],
+        blockedAppNames: ["Terminal", "终端"],
+        blockedTitlePatterns: ["Secret Vault"]
+      });
+
+      const perms1 = await adapter.getPermissions();
+      expect(perms1).toMatchObject({
+        screenRecording: true,
+        accessibility: true,
+        secureEventInput: false,
+        source: "bridge"
+      });
+      const firstPid = perms1.pid;
+
+      // Trigger daemon exit, then issue another call to trigger respawn
+      await (adapter as unknown as { rpc: (op: string) => Promise<unknown> }).rpc("crash");
+      await new Promise((r) => setTimeout(r, 80));
+
+      const perms2 = await adapter.getPermissions();
+      expect(perms2.source).toBe("bridge");
+      expect(perms2.pid).not.toBe(firstPid);
+
+      const logged = fs
+        .readFileSync(logPath, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as Record<string, unknown>);
+      const guardrailCalls = logged.filter((e) => e.op === "set-guardrails");
+      expect(guardrailCalls.length).toBeGreaterThanOrEqual(2);
+      for (const call of guardrailCalls) {
+        expect(call).toMatchObject({
+          blockedBundleIds: ["com.apple.Terminal"],
+          blockedAppNames: ["Terminal", "终端"],
+          blockedTitlePatterns: ["Secret Vault"]
+        });
+      }
+    } finally {
+      adapter.dispose();
+    }
+  });
+
+  it("enforces http/https validation and privacy guardrails on non-bridge fallback paths", async () => {
+    const calls: Array<{ file: string; args: readonly string[] }> = [];
+    let currentFrontmost = {
+      id: "1",
+      app: "Safari",
+      bundleId: "com.apple.Safari",
+      title: "Docs",
+      x: 0,
+      y: 0,
+      width: 1440,
+      height: 900,
+      focused: true
+    };
+
+    const adapter = new MacOSDesktopAdapter(undefined, {
+      disableBridge: true,
+      frontmostProbe: async () => currentFrontmost,
+      execFile: async (file, args) => {
+        calls.push({ file, args });
+        return { stdout: "" };
+      }
+    });
+
+    await adapter.setBlockedApps({
+      blockedBundleIds: ["com.apple.Terminal"],
+      blockedAppNames: ["Terminal", "终端"],
+      blockedTitlePatterns: ["TopSecret"]
+    });
+
+    // Reject unsafe URL schemes even in fallback mode
+    await expect(adapter.openUrl("file:///etc/passwd")).rejects.toThrow(/unsafe URL|Disallowed URL protocol/i);
+    await expect(adapter.openUrl("javascript:alert(1)")).rejects.toThrow(/unsafe URL|Disallowed URL protocol/i);
+    expect(calls).toHaveLength(0);
+
+    // Allow https URL when frontmost app is safe
+    await adapter.openUrl("https://example.com");
+    expect(calls[calls.length - 1]).toEqual({ file: "open", args: ["https://example.com/"] });
+
+    // Reject blocked target app in openApp fallback
+    await expect(adapter.openApp("终端")).rejects.toThrow(/Blocked|Privacy Shield/i);
+    await expect(adapter.openApp("com.apple.Passwords")).rejects.toThrow(/Blocked|Privacy Shield/i);
+
+    // Reject sensitive input when frontmost app hits exact guardrail or title pattern
+    currentFrontmost = { ...currentFrontmost, app: "Terminal", bundleId: "com.apple.Terminal", title: "zsh" };
+    await expect(adapter.typeText("echo hi", 0)).rejects.toThrow(/Blocked/i);
+    await expect(adapter.click(100, 100, "left", 1)).rejects.toThrow(/Blocked/i);
+
+    // Window title substring "Terminal" in Safari must NOT be blocked by blockedAppNames!
+    currentFrontmost = { ...currentFrontmost, app: "Safari", bundleId: "com.apple.Safari", title: "Using Terminal on macOS" };
+    await adapter.click(100, 100, "left", 1);
+    expect(calls[calls.length - 1]?.file).toBe("cliclick");
+
+    // Explicit blockedTitlePatterns MUST block matching title
+    currentFrontmost = { ...currentFrontmost, app: "Safari", bundleId: "com.apple.Safari", title: "TopSecret Notes" };
+    await expect(adapter.pressKey("enter")).rejects.toThrow(/Blocked/i);
+
+    // releaseAll must remain permanently exempt
+    await expect(adapter.releaseAll()).resolves.toBeUndefined();
+  });
+
+  it("includes v1.1.0 privacy shield, timeout, version, permissions, set-guardrails, keydown/keyup, and release exemption in OpenDiveBridge.swift", () => {
+    const swiftPath = path.resolve(process.cwd(), "native/macos/OpenDiveBridge.swift");
+    const swift = fs.readFileSync(swiftPath, "utf8");
+
+    expect(swift).toContain("com.lastpass.lastpass");
+    expect(swift).toContain("com.apple.keychainaccess");
+    expect(swift).toContain("com.apple.passwords");
+    expect(swift).toContain("com.apple.systempreferences");
+    expect(swift).toContain("AXUIElementSetMessagingTimeout(systemWide, 0.25)");
+    expect(swift).toContain("CGPreflightScreenCaptureAccess()");
+    expect(swift).toContain("AXIsProcessTrusted()");
+    expect(swift).toContain("IsSecureEventInputEnabled()");
+    expect(swift).toContain('case "set-guardrails":');
+    expect(swift).toContain('case "permissions":');
+    expect(swift).toContain('case "version":');
+    expect(swift).toContain('case "keydown":');
+    expect(swift).toContain('case "keyup":');
+    expect(swift).toContain('case "--version", "version":');
+
+    // release MUST be exempt from checkInputPrivacyShield
+    const releaseStart = swift.indexOf('case "release":');
+    const releaseSlice = swift.slice(releaseStart, swift.indexOf('case "open":', releaseStart));
+    expect(releaseSlice).toContain("releaseAllInputs()");
+    expect(releaseSlice).not.toContain("checkInputPrivacyShield");
+  });
 });

@@ -69,6 +69,43 @@ export interface TypeDispatchOptions {
   skipAx?: boolean;
 }
 
+export interface AdapterGuardrailsPayload {
+  blockedBundleIds?: string[];
+  blockedAppNames?: string[];
+  blockedTitlePatterns?: string[];
+}
+
+export interface AdapterPermissionsInfo {
+  screenRecording: boolean;
+  accessibility: boolean;
+  secureEventInput: boolean;
+  pid?: number;
+  source?: "bridge" | "fallback" | "sandbox";
+  error?: string;
+}
+
+export type BridgeEngineState =
+  | "ready"
+  | "compiling"
+  | "missing"
+  | "fallback"
+  | "unavailable"
+  | "sandbox";
+
+export interface BridgeStatusInfo {
+  state: BridgeEngineState;
+  bridgePath: string | null;
+  expectedHash: string;
+  actualHash: string | null;
+  hashMatched: boolean;
+  bridgeVersion: string | null;
+  capabilities: string[];
+  source: "explicit" | "bundle" | "build" | "cache" | "path" | "compiled" | "none";
+  compiling: boolean;
+  error?: string;
+  hint?: string;
+}
+
 export interface DesktopAdapter {
   readonly platform: PlatformName;
   getFrontmostWindow?(): Promise<WindowInfo | null>;
@@ -97,4 +134,8 @@ export interface DesktopAdapter {
   focusWindow?(windowId: string): Promise<void>;
   getFocusedState?(options?: { blockedApps?: string[] }): Promise<ActionSnapshotSummary | null>;
   getCustomState?(): Record<string, unknown>;
+  setBlockedApps?(guardrails: AdapterGuardrailsPayload): Promise<void> | void;
+  getPermissions?(): Promise<AdapterPermissionsInfo>;
+  ensureBridge?(): Promise<BridgeStatusInfo>;
+  dispose?(): Promise<void> | void;
 }

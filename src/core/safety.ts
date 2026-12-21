@@ -2,6 +2,15 @@
 // Incorporates exact password-manager bundle IDs and safety invariants recovered from Skydive.app
 
 import { validateHttpUrl } from "../adapters/browser-bridge.js";
+import {
+  evaluateAppGuardrailDetail,
+  expandTargetAppCandidates,
+  MCP_DEFAULT_BLOCKED_BUNDLE_IDS,
+  MCP_DEFAULT_BLOCKED_EXACT_APP_NAMES,
+  normalizeExactAppName,
+  PROTECTED_EXACT_APP_NAMES,
+  type AppGuardrailsConfig
+} from "./app-guardrails.js";
 import type {
   ApprovalPolicy,
   AxElement,
@@ -15,10 +24,14 @@ import type {
 
 /**
  * Exact hardcoded password manager & sensitive app bundle identifiers recovered
- * from Skydive.app 26.1214.1002552, extended with cross-platform equivalents.
+ * from Skydive.app 26.1214.1002552, extended with cross-platform & macOS 15+ equivalents.
+ * All entries are lowercase because `checkPrivacyShield` normalizes `bundleId.toLowerCase()`.
  */
 export const PROTECTED_BUNDLE_IDS = new Set<string>([
   "com.apple.keychainaccess",
+  "com.apple.passwords",
+  "com.apple.systempreferences",
+  "com.lastpass.lastpass",
   "com.bitwarden.desktop",
   "com.dashlane.dashlanephonefinal",
   "com.nordsec.nordpass",
@@ -29,9 +42,22 @@ export const PROTECTED_BUNDLE_IDS = new Set<string>([
   "org.keepassxc.keepassxc"
 ]);
 
+const PROTECTED_EXACT_APP_NAME_SET = new Set<string>(
+  PROTECTED_EXACT_APP_NAMES.map((n) => normalizeExactAppName(n))
+);
+
+const MCP_TERMINAL_BUNDLE_ID_SET = new Set<string>(
+  MCP_DEFAULT_BLOCKED_BUNDLE_IDS.map((id) => id.trim().toLowerCase())
+);
+
+const MCP_TERMINAL_EXACT_APP_NAME_SET = new Set<string>(
+  MCP_DEFAULT_BLOCKED_EXACT_APP_NAMES.map((n) => normalizeExactAppName(n))
+);
+
 export const PROTECTED_APP_PATTERNS = [
   /bitwarden/i,
   /1password/i,
+  /lastpass/i,
   /dashlane/i,
   /nordpass/i,
   /proton\s*pass/i,
@@ -39,6 +65,13 @@ export const PROTECTED_APP_PATTERNS = [
   /keepass/i,
   /password\s*vault/i
 ];
+
+export interface McpSecurityProfile {
+  enabled: boolean;
+  allowTerminal?: boolean;
+  allowApps?: string[];
+  denyApps?: string[];
+}
 
 export const PRIVATE_WINDOW_TITLE_PATTERNS = [
   /\(incognito\)/i,
@@ -71,6 +104,17 @@ const INPUT_POSTING_KINDS = new Set<OpenDiveCommand["kind"]>([
 
 const RISKY_TEXT_PATTERNS = [
   { regex: /\brm\s+-rf\b|\bsudo\s+rm\b|\bmkfs\b|\bdd\s+if=/i, reason: "Destructive shell command" },
+  {
+    regex: /\b(?:curl|wget)\b[^|\n]*\|\s*(?:\/(?:usr\/)?bin\/)?(?:sh|bash|zsh)\b/i,
+    reason: "Piped remote script execution"
+  },
+  { regex: /\bosascript\s+-e\b/i, reason: "Inline AppleScript execution" },
+  { regex: /\b(?:bash|sh|zsh)\s+-c\b/i, reason: "Inline shell command execution" },
+  { regex: /\bcat\s+~\/\.ssh\//i, reason: "SSH directory access" },
+  {
+    regex: /\bsecurity\s+find-(?:generic|internet)-password\b/i,
+    reason: "macOS Keychain password lookup"
+  },
   {
     regex: /(?<![a-z])(pay|checkout|transfer|wire|purchase|confirm\s+payment)(?![a-z])|确认支付|转账|付款/i,
     reason: "Financial or payment action"
@@ -222,7 +266,18 @@ export function checkPrivacyShield(
   if (win.bundleId && PROTECTED_BUNDLE_IDS.has(win.bundleId.toLowerCase())) {
     return {
       blocked: true,
-      reason: `Protected password manager (${win.bundleId}) excluded by Privacy Shield`,
+      reason: `Protected password manager / system app (${win.bundleId}) excluded by Privacy Shield`,
+      app: win.app,
+      bundleId: win.bundleId
+    };
+  }
+
+  // Exact app name match (never matched against windowTitle substrings to avoid false positives)
+  const exactApp = win.app ? normalizeExactAppName(win.app) : "";
+  if (exactApp && PROTECTED_EXACT_APP_NAME_SET.has(exactApp)) {
+    return {
+      blocked: true,
+      reason: `Protected app (${win.app}) excluded by Privacy Shield`,
       app: win.app,
       bundleId: win.bundleId
     };
@@ -252,6 +307,78 @@ export function checkPrivacyShield(
   return { blocked: false };
 }
 
+/**
+ * Normalizes a shortcut chord into canonical sorted modifiers + key form
+ * (e.g. "Command+Space" -> "cmd+space", "Control+`" -> "ctrl+backtick").
+ */
+export function normalizeShortcutChord(rawChord: string): string {
+  const parts = rawChord
+    .trim()
+    .toLowerCase()
+    .split("+")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return "";
+
+  const modOrder = ["ctrl", "alt", "shift", "cmd"];
+  const mods = new Set<string>();
+  let key = "";
+
+  for (const part of parts) {
+    if (part === "cmd" || part === "command" || part === "meta" || part === "super" || part === "⌘") {
+      mods.add("cmd");
+    } else if (part === "ctrl" || part === "control" || part === "⌃") {
+      mods.add("ctrl");
+    } else if (part === "alt" || part === "option" || part === "opt" || part === "⌥") {
+      mods.add("alt");
+    } else if (part === "shift" || part === "⇧") {
+      mods.add("shift");
+    } else if (part === "`" || part === "backtick" || part === "grave" || part === "backquote") {
+      key = "backtick";
+    } else if (part === " " || part === "spacebar") {
+      key = "space";
+    } else {
+      key = part;
+    }
+  }
+
+  const orderedMods = modOrder.filter((m) => mods.has(m));
+  return key ? [...orderedMods, key].join("+") : orderedMods.join("+");
+}
+
+function isTerminalBundleOrExactName(appName?: string | null, bundleId?: string | null): boolean {
+  const b = typeof bundleId === "string" ? bundleId.trim().toLowerCase() : "";
+  if (b && MCP_TERMINAL_BUNDLE_ID_SET.has(b)) {
+    return true;
+  }
+  const a = typeof appName === "string" ? normalizeExactAppName(appName) : "";
+  if (a && MCP_TERMINAL_EXACT_APP_NAME_SET.has(a)) {
+    return true;
+  }
+  return false;
+}
+
+function matchesAppRuleEntry(entry: string, appName?: string | null, bundleId?: string | null): boolean {
+  const rule = entry.trim().toLowerCase();
+  if (!rule) return false;
+  const b = typeof bundleId === "string" ? bundleId.trim().toLowerCase() : "";
+  if (b && (b === rule || (rule.includes(".") && b.includes(rule)))) {
+    return true;
+  }
+  const exactRule = normalizeExactAppName(entry);
+  const a = typeof appName === "string" ? normalizeExactAppName(appName) : "";
+  if (a && (a === exactRule || a === rule)) {
+    return true;
+  }
+  if (exactRule && expandTargetAppCandidates(entry).some((cand) => {
+    const cLower = cand.toLowerCase();
+    return (b && b === cLower) || (a && a === normalizeExactAppName(cand));
+  })) {
+    return true;
+  }
+  return false;
+}
+
 export interface SafetyEvaluationContext {
   taskInstruction?: string;
   hasTypedInTask?: boolean;
@@ -259,6 +386,9 @@ export interface SafetyEvaluationContext {
   lastCursor?: Point;
   resolvedElement?: AxElement;
   justApprovedExplicitConfirm?: boolean;
+  mcpSecurityProfile?: McpSecurityProfile;
+  guardrails?: AppGuardrailsConfig | null;
+  targetAppCandidates?: string[];
 }
 
 export function isMessagingOrMailApp(win: WindowInfo | null): boolean {
@@ -355,6 +485,7 @@ function resolveConfirmTarget(
 
 export interface SafetyVerdict {
   decision: "allow" | "dry_run" | "confirm" | "block";
+  code?: string;
   reason?: string;
   confirmMs?: number;
   target?: { x: number; y: number };
@@ -367,13 +498,183 @@ export function evaluateCommandSafety(
   snapshot: DesktopSnapshot,
   context?: SafetyEvaluationContext
 ): SafetyVerdict {
+  const isExemptFromWindowBlock =
+    cmd.kind === "release" ||
+    cmd.kind === "erase" ||
+    cmd.kind === "label" ||
+    cmd.kind === "speak";
+
   // 1. Privacy Shield: never inspect, click, type, or draw over password managers or secure inputs
   const privacy = checkPrivacyShield(snapshot.frontmostWindow, settings.privacyShield);
-  if (privacy.blocked && cmd.kind !== "release" && cmd.kind !== "erase" && cmd.kind !== "label" && cmd.kind !== "speak") {
+  if (privacy.blocked && !isExemptFromWindowBlock) {
     return {
       decision: "block",
+      code: "PRIVACY_BLOCKED",
       reason: privacy.reason ?? "Blocked by Privacy Shield"
     };
+  }
+
+  // 1b. MCP Security Profile on frontmost window (terminals, denyApps, allowApps)
+  const mcpProfile = context?.mcpSecurityProfile;
+  if (mcpProfile?.enabled && !isExemptFromWindowBlock && snapshot.frontmostWindow) {
+    const fw = snapshot.frontmostWindow;
+    if (!mcpProfile.allowTerminal && isTerminalBundleOrExactName(fw.app, fw.bundleId)) {
+      return {
+        decision: "block",
+        code: "TERMINAL_BLOCKED",
+        reason: `MCP mode blocks terminal/script app "${fw.app}" (${fw.bundleId ?? "exact match"}). Pass --allow-terminal to opt in.`
+      };
+    }
+    if (
+      mcpProfile.denyApps &&
+      mcpProfile.denyApps.length > 0 &&
+      mcpProfile.denyApps.some((rule) => matchesAppRuleEntry(rule, fw.app, fw.bundleId))
+    ) {
+      return {
+        decision: "block",
+        code: "PRIVACY_BLOCKED",
+        reason: `MCP deny list blocks app "${fw.app}".`
+      };
+    }
+    if (
+      cmd.kind !== "open_app" &&
+      mcpProfile.allowApps &&
+      mcpProfile.allowApps.length > 0 &&
+      !mcpProfile.allowApps.some((rule) => matchesAppRuleEntry(rule, fw.app, fw.bundleId))
+    ) {
+      return {
+        decision: "block",
+        code: "PRIVACY_BLOCKED",
+        reason: `MCP allow list does not permit interacting with "${fw.app}".`
+      };
+    }
+  }
+
+  // 1c. Target-app safety check for open_app (blocks launching protected/terminal/denied apps)
+  let targetAlwaysConfirmReason: string | null = null;
+  if (cmd.kind === "open_app") {
+    const candidateSet = new Set<string>();
+    const candidates: string[] = [];
+    for (const c of [
+      ...expandTargetAppCandidates(cmd.app),
+      ...(context?.targetAppCandidates ?? [])
+    ]) {
+      const clean = c.trim();
+      if (!clean) continue;
+      const lower = clean.toLowerCase();
+      if (candidateSet.has(lower)) continue;
+      candidateSet.add(lower);
+      candidates.push(clean);
+    }
+
+    for (const cand of candidates) {
+      const isBundleId = cand.includes(".") && !/\s/.test(cand) && !cand.toLowerCase().endsWith(".app");
+      const targetWin: WindowInfo = {
+        id: "target_app",
+        app: isBundleId ? "" : cand,
+        bundleId: isBundleId ? cand : undefined,
+        title: "",
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        focused: true
+      };
+      const targetPrivacy = checkPrivacyShield(targetWin, settings.privacyShield);
+      if (targetPrivacy.blocked) {
+        return {
+          decision: "block",
+          code: "PRIVACY_BLOCKED",
+          reason: targetPrivacy.reason ?? `Blocked launching protected app "${cmd.app}"`
+        };
+      }
+
+      if (mcpProfile?.enabled) {
+        if (
+          mcpProfile.denyApps &&
+          mcpProfile.denyApps.length > 0 &&
+          mcpProfile.denyApps.some((rule) =>
+            matchesAppRuleEntry(rule, targetWin.app, targetWin.bundleId)
+          )
+        ) {
+          return {
+            decision: "block",
+            code: "PRIVACY_BLOCKED",
+            reason: `MCP deny list blocks launching "${cmd.app}".`
+          };
+        }
+        if (
+          !mcpProfile.allowTerminal &&
+          isTerminalBundleOrExactName(targetWin.app, targetWin.bundleId)
+        ) {
+          return {
+            decision: "block",
+            code: "TERMINAL_BLOCKED",
+            reason: `MCP mode blocks launching terminal/script app "${cmd.app}". Pass --allow-terminal to opt in.`
+          };
+        }
+      }
+
+      if (context?.guardrails) {
+        const gEval = evaluateAppGuardrailDetail(
+          { appName: targetWin.app || cmd.app, bundleId: targetWin.bundleId, windowTitle: "" },
+          context.guardrails
+        );
+        if (gEval.decision === "block") {
+          const isTermRule = isTerminalBundleOrExactName(targetWin.app, targetWin.bundleId);
+          return {
+            decision: "block",
+            code: isTermRule ? "TERMINAL_BLOCKED" : "PRIVACY_BLOCKED",
+            reason: gEval.reason ?? `Blocked launching "${cmd.app}" by app guardrail`
+          };
+        }
+        if (gEval.decision === "always_confirm" && !targetAlwaysConfirmReason) {
+          targetAlwaysConfirmReason = gEval.reason;
+        }
+      }
+    }
+
+    if (
+      mcpProfile?.enabled &&
+      mcpProfile.allowApps &&
+      mcpProfile.allowApps.length > 0 &&
+      !candidates.some((cand) => {
+        const isBundleId = cand.includes(".") && !/\s/.test(cand) && !cand.toLowerCase().endsWith(".app");
+        return mcpProfile.allowApps!.some((rule) =>
+          matchesAppRuleEntry(rule, isBundleId ? "" : cand, isBundleId ? cand : undefined)
+        );
+      })
+    ) {
+      return {
+        decision: "block",
+        code: "PRIVACY_BLOCKED",
+        reason: `MCP allow list does not permit launching "${cmd.app}".`
+      };
+    }
+  }
+
+  // 1d. MCP shortcut guardrails: block Spotlight (cmd+space) & IDE terminal (ctrl+backtick) unless allowTerminal.
+  // Explicitly KEEP cmd+backtick allowed (native macOS window switcher within the same app).
+  if (
+    mcpProfile?.enabled &&
+    !mcpProfile.allowTerminal &&
+    (cmd.kind === "press" || cmd.kind === "keydown")
+  ) {
+    const normalizedChord = normalizeShortcutChord(cmd.kind === "press" ? cmd.chord : cmd.key);
+    if (normalizedChord === "cmd+space") {
+      return {
+        decision: "block",
+        code: "PRIVACY_BLOCKED",
+        reason: "MCP mode blocks Spotlight shortcut (cmd+space) to prevent bypassing app guardrails."
+      };
+    }
+    if (normalizedChord === "ctrl+backtick") {
+      return {
+        decision: "block",
+        code: "TERMINAL_BLOCKED",
+        reason: "MCP mode blocks IDE terminal shortcut (ctrl+backtick). Pass --allow-terminal to opt in."
+      };
+    }
   }
 
   // 2. Guide mode: strictly refuses every input-posting command (only allows annotations, ink, label, speak, sleep, wait)
@@ -390,6 +691,7 @@ export function evaluateCommandSafety(
     if (!validated.ok) {
       return {
         decision: "block",
+        code: "PRIVACY_BLOCKED",
         reason: `Blocked unsafe URL scheme in open_url: ${validated.error}`
       };
     }
@@ -404,6 +706,17 @@ export function evaluateCommandSafety(
   }
 
   const policy = resolveApprovalPolicy(settings);
+
+  // Target app always_confirm rule (when not full_access)
+  if (targetAlwaysConfirmReason && policy !== "full_access") {
+    return {
+      decision: "confirm",
+      code: "CONFIRMATION_REQUIRED",
+      reason: targetAlwaysConfirmReason,
+      confirmMs: 6000,
+      target: snapshot.cursor
+    };
+  }
 
   // 4. Explicit confirm command triggers review ring unless policy is full_access
   if (cmd.kind === "confirm") {

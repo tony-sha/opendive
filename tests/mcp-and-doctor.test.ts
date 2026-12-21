@@ -281,6 +281,7 @@ describe("OpenDive MCP Server (Full Desktop Agent Tools)", () => {
 
     // 1. Offline / unreachable server returns clear error without crashing
     const offlineMcp = new OpenDiveMcpServer(session, {
+      mode: "http",
       serverUrl: "http://127.0.0.1:1",
       httpTimeoutMs: 800
     });
@@ -330,6 +331,7 @@ describe("OpenDive MCP Server (Full Desktop Agent Tools)", () => {
 
     const addr = mockBrowserServer.address() as net.AddressInfo;
     const liveMcp = new OpenDiveMcpServer(session, {
+      mode: "http",
       serverUrl: `http://127.0.0.1:${addr.port}`
     });
 

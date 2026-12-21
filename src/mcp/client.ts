@@ -603,18 +603,81 @@ function defaultSpawnFn(
   return spawn(command, args, options);
 }
 
+export const DEFAULT_MAX_STDIO_MESSAGE_BYTES = 16 * 1024 * 1024;
+const MAX_CONTENT_LENGTH_HEADER_BYTES = 16 * 1024;
+
+export type StdioJsonRpcFraming = "ndjson" | "content-length";
+
+export interface StdioJsonRpcParseError {
+  raw: string;
+  error: Error;
+  framing: StdioJsonRpcFraming;
+  oversized?: boolean;
+}
+
+export interface StdioJsonRpcReaderOptions {
+  /** Maximum allowed JSON-RPC message body size in bytes (default: 16 MiB). */
+  maxMessageBytes?: number;
+  /** Optional parse/framing error callback (client omits it to tolerate noisy stdout). */
+  onParseError?: (info: StdioJsonRpcParseError) => void;
+}
+
 /**
  * Parses incoming JSON-RPC messages supporting both newline-delimited JSON (NDJSON)
  * and Content-Length framed LSP-style streams.
  */
-class StdioJsonRpcReader {
-  private buffer = Buffer.alloc(0);
+export class StdioJsonRpcReader {
+  private buffer: Buffer = Buffer.alloc(0);
+  private readonly maxMessageBytes: number;
+  private readonly onParseError?: (info: StdioJsonRpcParseError) => void;
+  private lastFraming: StdioJsonRpcFraming = "ndjson";
+  private discardRemainingBytes = 0;
+  private discardingNdjsonLine = false;
 
-  push(chunk: Buffer | string, onMessage: (msg: JsonRpcResponseMsg) => void): void {
+  constructor(options: StdioJsonRpcReaderOptions = {}) {
+    const rawMax = options.maxMessageBytes;
+    this.maxMessageBytes =
+      typeof rawMax === "number" && Number.isFinite(rawMax) && rawMax > 0
+        ? Math.floor(rawMax)
+        : DEFAULT_MAX_STDIO_MESSAGE_BYTES;
+    this.onParseError = options.onParseError;
+  }
+
+  getLastFraming(): StdioJsonRpcFraming {
+    return this.lastFraming;
+  }
+
+  push(
+    chunk: Buffer | string,
+    onMessage: (msg: JsonRpcResponseMsg, framing: StdioJsonRpcFraming) => void
+  ): void {
     const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
-    this.buffer = Buffer.concat([this.buffer, bufChunk]);
+    if (bufChunk.length === 0) return;
+    this.buffer = this.buffer.length > 0 ? Buffer.concat([this.buffer, bufChunk]) : bufChunk;
 
     while (this.buffer.length > 0) {
+      // Drain remaining bytes of an oversized Content-Length body safely
+      if (this.discardRemainingBytes > 0) {
+        if (this.buffer.length <= this.discardRemainingBytes) {
+          this.discardRemainingBytes -= this.buffer.length;
+          this.buffer = Buffer.alloc(0);
+          break;
+        }
+        this.buffer = this.buffer.subarray(this.discardRemainingBytes);
+        this.discardRemainingBytes = 0;
+      }
+
+      // Drain remaining bytes of an oversized NDJSON line until newline
+      if (this.discardingNdjsonLine) {
+        const nlIdx = this.buffer.indexOf(0x0a);
+        if (nlIdx === -1) {
+          this.buffer = Buffer.alloc(0);
+          break;
+        }
+        this.buffer = this.buffer.subarray(nlIdx + 1);
+        this.discardingNdjsonLine = false;
+      }
+
       // Skip leading whitespace/newlines
       let start = 0;
       while (
@@ -638,43 +701,133 @@ class StdioJsonRpcReader {
         const altEnd = headerEnd === -1 ? this.buffer.indexOf("\n\n") : -1;
         const sepIdx = headerEnd !== -1 ? headerEnd : altEnd;
         const sepLen = headerEnd !== -1 ? 4 : 2;
-        if (sepIdx === -1) break;
+        if (sepIdx === -1) {
+          if (this.buffer.length > MAX_CONTENT_LENGTH_HEADER_BYTES) {
+            this.lastFraming = "content-length";
+            this.onParseError?.({
+              raw: "",
+              error: new Error(`Content-Length header exceeds ${MAX_CONTENT_LENGTH_HEADER_BYTES} bytes`),
+              framing: "content-length",
+              oversized: true
+            });
+            this.buffer = Buffer.alloc(0);
+          }
+          break;
+        }
 
+        this.lastFraming = "content-length";
         const headerText = this.buffer.subarray(0, sepIdx).toString("utf8");
-        const lenMatch = /content-length\s*:\s*(\d+)/i.exec(headerText);
+        const lenMatch = /content-length\s*:\s*(-?\d+)/i.exec(headerText);
         if (!lenMatch) {
           this.buffer = this.buffer.subarray(sepIdx + sepLen);
+          this.onParseError?.({
+            raw: headerText,
+            error: new Error("Invalid Content-Length header"),
+            framing: "content-length"
+          });
           continue;
         }
         const bodyLen = Number(lenMatch[1]);
+        if (!Number.isSafeInteger(bodyLen) || bodyLen < 0) {
+          this.buffer = this.buffer.subarray(sepIdx + sepLen);
+          this.onParseError?.({
+            raw: headerText,
+            error: new Error(`Invalid Content-Length value: ${lenMatch[1]}`),
+            framing: "content-length"
+          });
+          continue;
+        }
+        if (bodyLen > this.maxMessageBytes) {
+          this.onParseError?.({
+            raw: "",
+            error: new Error(
+              `JSON-RPC message exceeds maxMessageBytes (${bodyLen} > ${this.maxMessageBytes})`
+            ),
+            framing: "content-length",
+            oversized: true
+          });
+          const bodyStart = sepIdx + sepLen;
+          const available = this.buffer.length - bodyStart;
+          if (available >= bodyLen) {
+            this.buffer = this.buffer.subarray(bodyStart + bodyLen);
+          } else {
+            this.discardRemainingBytes = bodyLen - available;
+            this.buffer = Buffer.alloc(0);
+          }
+          continue;
+        }
         const totalNeeded = sepIdx + sepLen + bodyLen;
         if (this.buffer.length < totalNeeded) break;
 
         const bodyStr = this.buffer.subarray(sepIdx + sepLen, totalNeeded).toString("utf8");
         this.buffer = this.buffer.subarray(totalNeeded);
-        this.tryEmit(bodyStr, onMessage);
+        this.tryEmit(bodyStr, "content-length", onMessage);
         continue;
       }
 
       // NDJSON framing
       const nlIdx = this.buffer.indexOf(0x0a);
-      if (nlIdx === -1) break;
+      if (nlIdx === -1) {
+        if (this.buffer.length > this.maxMessageBytes) {
+          this.lastFraming = "ndjson";
+          this.onParseError?.({
+            raw: "",
+            error: new Error(
+              `NDJSON message exceeds maxMessageBytes (${this.buffer.length} > ${this.maxMessageBytes})`
+            ),
+            framing: "ndjson",
+            oversized: true
+          });
+          this.discardingNdjsonLine = true;
+          this.buffer = Buffer.alloc(0);
+        }
+        break;
+      }
+      if (nlIdx > this.maxMessageBytes) {
+        this.lastFraming = "ndjson";
+        this.onParseError?.({
+          raw: "",
+          error: new Error(
+            `NDJSON message exceeds maxMessageBytes (${nlIdx} > ${this.maxMessageBytes})`
+          ),
+          framing: "ndjson",
+          oversized: true
+        });
+        this.buffer = this.buffer.subarray(nlIdx + 1);
+        continue;
+      }
       const line = this.buffer.subarray(0, nlIdx).toString("utf8").trim();
       this.buffer = this.buffer.subarray(nlIdx + 1);
       if (line) {
-        this.tryEmit(line, onMessage);
+        this.lastFraming = "ndjson";
+        this.tryEmit(line, "ndjson", onMessage);
       }
     }
   }
 
-  private tryEmit(raw: string, onMessage: (msg: JsonRpcResponseMsg) => void): void {
+  private tryEmit(
+    raw: string,
+    framing: StdioJsonRpcFraming,
+    onMessage: (msg: JsonRpcResponseMsg, framing: StdioJsonRpcFraming) => void
+  ): void {
     try {
       const parsed = JSON.parse(raw) as JsonRpcResponseMsg;
-      if (parsed && typeof parsed === "object") {
-        onMessage(parsed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        onMessage(parsed, framing);
+      } else {
+        this.onParseError?.({
+          raw,
+          error: new Error("JSON-RPC message must be a JSON object"),
+          framing
+        });
       }
-    } catch {
-      // Ignore malformed/non-JSON lines printed to stdout by noisy servers
+    } catch (err) {
+      // Ignore malformed/non-JSON lines printed to stdout by noisy servers when no callback is provided
+      this.onParseError?.({
+        raw,
+        error: err instanceof Error ? err : new Error(String(err)),
+        framing
+      });
     }
   }
 }
