@@ -1,0 +1,333 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" width="1200" height="720" role="img" aria-labelledby="opendive-title opendive-desc">
+  <title id="opendive-title">OpenDive v1.1.0 — Native macOS Computer-Use MCP Server Overview</title>
+  <desc id="opendive-desc">Three-column architecture diagram showing MCP clients connecting via npx -y opendive-mcp to the native Swift daemon (ScreenCaptureKit, AXUIElement, CGEvent) with 4-channel hybrid routing and defense-in-depth safety shield, plus measured v1.1.0 latency bars and 19 annotated MCP tools.</desc>
+
+  <defs>
+    <linearGradient id="bgPorcelain" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8faff" />
+      <stop offset="50%" stop-color="#fdfeff" />
+      <stop offset="100%" stop-color="#f2f6fc" />
+    </linearGradient>
+    <radialGradient id="glowBlue" cx="12%" cy="10%" r="48%">
+      <stop offset="0%" stop-color="#2563eb" stop-opacity="0.11" />
+      <stop offset="100%" stop-color="#2563eb" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glowIndigo" cx="88%" cy="12%" r="44%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#6366f1" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glowGreen" cx="82%" cy="85%" r="36%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.09" />
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2563eb" />
+      <stop offset="100%" stop-color="#4f46e5" />
+    </linearGradient>
+    <linearGradient id="glassCard" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.96" />
+      <stop offset="100%" stop-color="#f6f9fe" stop-opacity="0.92" />
+    </linearGradient>
+    <linearGradient id="centerCard" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.98" />
+      <stop offset="100%" stop-color="#eef4ff" stop-opacity="0.94" />
+    </linearGradient>
+    <linearGradient id="shieldCard" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.96" />
+      <stop offset="100%" stop-color="#f0fdf7" stop-opacity="0.92" />
+    </linearGradient>
+    <linearGradient id="barGreen" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10b981" />
+      <stop offset="100%" stop-color="#0ea5e9" />
+    </linearGradient>
+    <linearGradient id="barBlue" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2563eb" />
+      <stop offset="100%" stop-color="#6366f1" />
+    </linearGradient>
+    <linearGradient id="barAmber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f59e0b" />
+      <stop offset="100%" stop-color="#f97316" />
+    </linearGradient>
+    <filter id="cardShadow" x="-6%" y="-6%" width="112%" height="116%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#0f172a" flood-opacity="0.06" />
+    </filter>
+    <filter id="shellShadow" x="-4%" y="-4%" width="108%" height="110%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#0f172a" flood-opacity="0.14" />
+    </filter>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", "Helvetica Neue", Arial, sans-serif; }
+      .mono { font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace; }
+    </style>
+  </defs>
+
+  <!-- Outer Rounded Porcelain Canvas (crisp on both GitHub Light & Dark themes) -->
+  <rect x="16" y="16" width="1168" height="688" rx="28" fill="url(#bgPorcelain)" stroke="#cfd9e6" stroke-width="1.5" filter="url(#shellShadow)" />
+  <rect x="16" y="16" width="1168" height="688" rx="28" fill="url(#glowBlue)" />
+  <rect x="16" y="16" width="1168" height="688" rx="28" fill="url(#glowIndigo)" />
+  <rect x="16" y="16" width="1168" height="688" rx="28" fill="url(#glowGreen)" />
+  <!-- Top liquid-glass specular edge -->
+  <path d="M44 17.5 H1156" stroke="#ffffff" stroke-opacity="0.9" stroke-width="1.5" stroke-linecap="round" />
+
+  <!-- ==================== HEADER ==================== -->
+  <g transform="translate(44, 42)">
+    <rect x="0" y="0" width="54" height="54" rx="14" fill="url(#brandGrad)" />
+    <!-- Geometric minimalist blossom / petal emblem -->
+    <g transform="translate(27,27)" fill="#ffffff" fill-opacity="0.94">
+      <circle cx="0" cy="-9" r="5.5" />
+      <circle cx="8.6" cy="-2.8" r="5.5" fill-opacity="0.88" />
+      <circle cx="5.3" cy="7.3" r="5.5" fill-opacity="0.84" />
+      <circle cx="-5.3" cy="7.3" r="5.5" fill-opacity="0.88" />
+      <circle cx="-8.6" cy="-2.8" r="5.5" fill-opacity="0.92" />
+      <circle cx="0" cy="0" r="3.4" fill="#2563eb" />
+    </g>
+  </g>
+
+  <text x="114" y="66" class="sans" font-size="22.5" font-weight="700" fill="#0f172a" letter-spacing="-0.4">OpenDive v1.1.0 — Native macOS Computer-Use MCP Server</text>
+  <text x="114" y="90" class="sans" font-size="13" font-weight="500" fill="#475569">ScreenCaptureKit + AXUIElement + CGEvent  ·  Zero-install stdio MCP  ·  MIT Open Source</text>
+
+  <!-- Right Status Pills -->
+  <g transform="translate(814, 52)">
+    <rect x="0" y="0" width="88" height="30" rx="15" fill="#fef2f2" stroke="#fecaca" stroke-width="1" />
+    <text x="44" y="19.5" text-anchor="middle" class="sans" font-size="11.5" font-weight="700" fill="#b91c1c">npm 1.1.0</text>
+
+    <rect x="96" y="0" width="82" height="30" rx="15" fill="#eef2ff" stroke="#c7d2fe" stroke-width="1" />
+    <text x="137" y="19.5" text-anchor="middle" class="sans" font-size="11.5" font-weight="700" fill="#4338ca">Glama · B</text>
+
+    <rect x="186" y="0" width="76" height="30" rx="15" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1" />
+    <text x="224" y="19.5" text-anchor="middle" class="sans" font-size="11.5" font-weight="700" fill="#1d4ed8">19 Tools</text>
+
+    <rect x="270" y="0" width="72" height="30" rx="15" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1" />
+    <text x="306" y="19.5" text-anchor="middle" class="sans" font-size="11.5" font-weight="700" fill="#334155">macOS 14+</text>
+  </g>
+
+  <line x1="44" y1="114" x2="1156" y2="114" stroke="#dce4ef" stroke-width="1" />
+
+  <!-- ==================== COLUMN 1: MCP CLIENTS ==================== -->
+  <g transform="translate(44, 134)">
+    <rect x="0" y="0" width="308" height="336" rx="22" fill="url(#glassCard)" stroke="#d8e2ee" stroke-width="1.2" filter="url(#cardShadow)" />
+    <rect x="18" y="20" width="114" height="22" rx="11" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1" />
+    <text x="75" y="34.5" text-anchor="middle" class="sans" font-size="10.2" font-weight="700" fill="#1d4ed8" letter-spacing="0.5">01 · MCP CLIENTS</text>
+
+    <text x="18" y="68" class="sans" font-size="16.5" font-weight="700" fill="#0f172a">One-Line Stdio Entry</text>
+    <text x="18" y="88" class="sans" font-size="11.3" fill="#64748b">Connect any MCP host in seconds</text>
+
+    <!-- 2x2 Client Grid -->
+    <g transform="translate(18, 104)">
+      <rect x="0" y="0" width="131" height="44" rx="12" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1" />
+      <circle cx="17" cy="22" r="4.5" fill="#2563eb" />
+      <text x="29" y="26" class="sans" font-size="11.5" font-weight="600" fill="#0f172a">Claude Desktop</text>
+
+      <rect x="141" y="0" width="131" height="44" rx="12" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1" />
+      <circle cx="158" cy="22" r="4.5" fill="#6366f1" />
+      <text x="170" y="26" class="sans" font-size="11.5" font-weight="600" fill="#0f172a">Cursor</text>
+
+      <rect x="0" y="54" width="131" height="44" rx="12" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1" />
+      <circle cx="17" cy="76" r="4.5" fill="#0ea5e9" />
+      <text x="29" y="80" class="sans" font-size="11.5" font-weight="600" fill="#0f172a">Claude Code</text>
+
+      <rect x="141" y="54" width="131" height="44" rx="12" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1" />
+      <circle cx="158" cy="76" r="4.5" fill="#10b981" />
+      <text x="170" y="80" class="sans" font-size="11.5" font-weight="600" fill="#0f172a">Codex CLI</text>
+    </g>
+
+    <!-- Terminal Code Box -->
+    <g transform="translate(18, 220)">
+      <rect x="0" y="0" width="272" height="62" rx="13" fill="#0f172a" />
+      <circle cx="16" cy="14" r="3" fill="#fb7185" />
+      <circle cx="27" cy="14" r="3" fill="#fbbf24" />
+      <circle cx="38" cy="14" r="3" fill="#34d399" />
+      <text x="256" y="17.5" text-anchor="end" class="sans" font-size="9.5" font-weight="600" fill="#64748b">STDIO</text>
+      <text x="14" y="38" class="mono" font-size="12" font-weight="600" fill="#38bdf8">$ <tspan fill="#f8fafc">npx -y opendive-mcp</tspan></text>
+      <text x="14" y="54" class="mono" font-size="10" fill="#94a3b8"># add <tspan fill="#6ee7b7">--read-only</tspan> for safe first run</text>
+    </g>
+
+    <!-- Footer metadata -->
+    <text x="18" y="305" class="mono" font-size="9.8" fill="#475569">io.github.tony-sha/opendive</text>
+    <text x="18" y="320" class="sans" font-size="9.9" fill="#64748b">MCP 2025-11-25 .. 2024-11-05 · FIFO Queue</text>
+  </g>
+
+  <!-- ==================== ARROW 1 ==================== -->
+  <g transform="translate(352, 280)">
+    <text x="31" y="4" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#2563eb">stdio</text>
+    <line x1="12" y1="20" x2="46" y2="20" stroke="#2563eb" stroke-width="2.2" stroke-linecap="round" />
+    <path d="M41 14 L50 20 L41 26" fill="none" stroke="#2563eb" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="31" y="39" text-anchor="middle" class="sans" font-size="8.8" font-weight="600" fill="#64748b">JSON-RPC</text>
+  </g>
+
+  <!-- ==================== COLUMN 2: NATIVE SWIFT DAEMON ==================== -->
+  <g transform="translate(414, 134)">
+    <rect x="0" y="0" width="372" height="336" rx="22" fill="url(#centerCard)" stroke="#93c5fd" stroke-width="1.5" filter="url(#cardShadow)" />
+    <rect x="18" y="20" width="132" height="22" rx="11" fill="#dbeafe" stroke="#93c5fd" stroke-width="1" />
+    <text x="84" y="34.5" text-anchor="middle" class="sans" font-size="10.2" font-weight="700" fill="#1e40af" letter-spacing="0.5">02 · NATIVE DAEMON</text>
+
+    <rect x="260" y="20" width="94" height="22" rx="11" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1" />
+    <text x="307" y="34.5" text-anchor="middle" class="sans" font-size="9.8" font-weight="700" fill="#047857">0 Gatekeeper</text>
+
+    <text x="18" y="68" class="sans" font-size="16.5" font-weight="700" fill="#0f172a">Swift Daemon + 4-Channel Hybrid</text>
+    <text x="18" y="88" class="sans" font-size="11.3" fill="#475569">Async local swiftc cache · OpenDiveBridge.swift</text>
+
+    <!-- 3 Native Framework Chips -->
+    <g transform="translate(18, 102)">
+      <rect x="0" y="0" width="112" height="30" rx="9" fill="#0f172a" />
+      <text x="56" y="19" text-anchor="middle" class="mono" font-size="9.8" font-weight="600" fill="#7dd3fc">ScreenCaptureKit</text>
+
+      <rect x="118" y="0" width="106" height="30" rx="9" fill="#0f172a" />
+      <text x="171" y="19" text-anchor="middle" class="mono" font-size="9.8" font-weight="600" fill="#a5b4fc">AXUIElement</text>
+
+      <rect x="230" y="0" width="106" height="30" rx="9" fill="#0f172a" />
+      <text x="283" y="19" text-anchor="middle" class="mono" font-size="9.8" font-weight="600" fill="#6ee7b7">CGEvent</text>
+    </g>
+
+    <!-- 4 Channel Rows -->
+    <g transform="translate(18, 146)">
+      <rect x="0" y="0" width="336" height="38" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" />
+      <rect x="10" y="10" width="42" height="18" rx="6" fill="#ecfdf5" />
+      <text x="31" y="22.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#047857">CH 1</text>
+      <text x="61" y="23" class="sans" font-size="11.8" font-weight="600" fill="#0f172a">Fast-Path &amp; Slash Macros</text>
+      <text x="324" y="22.5" text-anchor="end" class="mono" font-size="9.8" font-weight="600" fill="#059669">0-LLM · 2.1ms*</text>
+
+      <rect x="0" y="45" width="336" height="38" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" />
+      <rect x="10" y="55" width="42" height="18" rx="6" fill="#eff6ff" />
+      <text x="31" y="67.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#1d4ed8">CH 2</text>
+      <text x="61" y="68" class="sans" font-size="11.8" font-weight="600" fill="#0f172a">Chrome / Arc CDP DOM</text>
+      <text x="324" y="67.5" text-anchor="end" class="mono" font-size="9.8" font-weight="600" fill="#2563eb">Focus-Free</text>
+
+      <rect x="0" y="90" width="336" height="38" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" />
+      <rect x="10" y="100" width="42" height="18" rx="6" fill="#eef2ff" />
+      <text x="31" y="112.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#4338ca">CH 3</text>
+      <text x="61" y="113" class="sans" font-size="11.8" font-weight="600" fill="#0f172a">Batch DSL + AX-First Actions</text>
+      <text x="324" y="112.5" text-anchor="end" class="mono" font-size="9.8" font-weight="600" fill="#4f46e5">ax-press / set</text>
+
+      <rect x="0" y="135" width="336" height="38" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" />
+      <rect x="10" y="145" width="42" height="18" rx="6" fill="#f0f9ff" />
+      <text x="31" y="157.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#0369a1">CH 4</text>
+      <text x="61" y="158" class="sans" font-size="11.8" font-weight="600" fill="#0f172a">Ask Screen HD + SoM (#N)</text>
+      <text x="324" y="157.5" text-anchor="end" class="mono" font-size="9.8" font-weight="600" fill="#0284c7">Read-Only</text>
+    </g>
+  </g>
+
+  <!-- ==================== ARROW 2 ==================== -->
+  <g transform="translate(786, 280)">
+    <text x="31" y="4" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#059669">2-layer</text>
+    <line x1="12" y1="20" x2="46" y2="20" stroke="#059669" stroke-width="2.2" stroke-linecap="round" />
+    <path d="M41 14 L50 20 L41 26" fill="none" stroke="#059669" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="31" y="39" text-anchor="middle" class="sans" font-size="8.4" font-weight="600" fill="#64748b">Node+Swift</text>
+  </g>
+
+  <!-- ==================== COLUMN 3: DEFENSE-IN-DEPTH SHIELD ==================== -->
+  <g transform="translate(848, 134)">
+    <rect x="0" y="0" width="308" height="336" rx="22" fill="url(#shieldCard)" stroke="#a7f3d0" stroke-width="1.3" filter="url(#cardShadow)" />
+    <rect x="18" y="20" width="136" height="22" rx="11" fill="#d1fae5" stroke="#6ee7b7" stroke-width="1" />
+    <text x="86" y="34.5" text-anchor="middle" class="sans" font-size="10.2" font-weight="700" fill="#065f46" letter-spacing="0.5">03 · SAFETY SHIELD</text>
+
+    <text x="18" y="68" class="sans" font-size="16.5" font-weight="700" fill="#0f172a">Defense-in-Depth Guardrails</text>
+    <text x="18" y="88" class="sans" font-size="11.3" fill="#475569">Fail-closed across Node.js &amp; Swift</text>
+
+    <!-- 4 Shield Items -->
+    <g transform="translate(18, 104)">
+      <rect x="0" y="0" width="272" height="50" rx="12" fill="#ffffff" stroke="#d1fae5" stroke-width="1" />
+      <rect x="10" y="12" width="26" height="26" rx="8" fill="#ecfdf5" />
+      <path d="M23 17 L30 20 V25 C30 28.8 27 31.8 23 33 C19 31.8 16 28.8 16 25 V20 Z" fill="none" stroke="#059669" stroke-width="1.6" stroke-linejoin="round" />
+      <text x="44" y="23" class="sans" font-size="11.5" font-weight="700" fill="#0f172a">Permanent Privacy Shield</text>
+      <text x="44" y="39" class="sans" font-size="9.9" fill="#64748b">1Password, Keychain &amp; Secure Input</text>
+
+      <rect x="0" y="57" width="272" height="50" rx="12" fill="#ffffff" stroke="#fde68a" stroke-width="1" />
+      <rect x="10" y="69" width="26" height="26" rx="8" fill="#fef3c7" />
+      <circle cx="23" cy="82" r="7" fill="none" stroke="#d97706" stroke-width="1.6" />
+      <line x1="18" y1="77" x2="28" y2="87" stroke="#d97706" stroke-width="1.6" stroke-linecap="round" />
+      <text x="44" y="80" class="sans" font-size="11.5" font-weight="700" fill="#0f172a">Anti-Injection Blocking</text>
+      <text x="44" y="96" class="sans" font-size="9.9" fill="#64748b">Terminals, cmd+space, ctrl+` blocked</text>
+
+      <rect x="0" y="114" width="272" height="50" rx="12" fill="#ffffff" stroke="#bfdbfe" stroke-width="1" />
+      <rect x="10" y="126" width="26" height="26" rx="8" fill="#eff6ff" />
+      <rect x="17" y="137" width="12" height="9" rx="2" fill="none" stroke="#2563eb" stroke-width="1.6" />
+      <path d="M19.5 137 V134.5 A3.5 3.5 0 0 1 26.5 134.5 V137" fill="none" stroke="#2563eb" stroke-width="1.6" />
+      <text x="44" y="137" class="sans" font-size="11.5" font-weight="700" fill="#0f172a">--read-only Safe Mode</text>
+      <text x="44" y="153" class="sans" font-size="9.9" fill="#64748b">Hides 11 writes · READ_ONLY_MODE</text>
+
+      <rect x="0" y="171" width="272" height="50" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" />
+      <rect x="10" y="183" width="26" height="26" rx="8" fill="#f1f5f9" />
+      <text x="23" y="200.5" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#334155">***</text>
+      <text x="44" y="194" class="sans" font-size="11.5" font-weight="700" fill="#0f172a">Outbound Secret Redaction</text>
+      <text x="44" y="210" class="sans" font-size="9.9" fill="#64748b">sk-/ghp_/AKIA → [REDACTED_SECRET]</text>
+    </g>
+  </g>
+
+  <!-- ==================== BOTTOM PANEL: BENCHMARKS & 19 TOOLS ==================== -->
+  <g transform="translate(44, 492)">
+    <rect x="0" y="0" width="1112" height="182" rx="22" fill="url(#glassCard)" stroke="#d8e2ee" stroke-width="1.2" filter="url(#cardShadow)" />
+
+    <!-- Left: Measured Latency Bars -->
+    <text x="24" y="28" class="sans" font-size="13" font-weight="700" fill="#0f172a">Measured Latency (v1.1.0 · Apple M3 Pro · Node v22.22.0)</text>
+    <text x="546" y="28" text-anchor="end" class="mono" font-size="9.8" font-weight="600" fill="#64748b">sandbox / eval</text>
+
+    <!-- Row 1: read-only reject -->
+    <text x="24" y="55" class="mono" font-size="10.6" fill="#334155">--read-only reject (click P50)</text>
+    <rect x="240" y="45" width="236" height="11" rx="5.5" fill="#e8eef6" />
+    <rect x="240" y="45" width="7" height="11" rx="3.5" fill="url(#barGreen)" />
+    <text x="546" y="54.5" text-anchor="end" class="mono" font-size="10.6" font-weight="700" fill="#059669">0.03 ms</text>
+
+    <!-- Row 2: ping -->
+    <text x="24" y="79" class="mono" font-size="10.6" fill="#334155">stdio ping (warm P50, n=15)</text>
+    <rect x="240" y="69" width="236" height="11" rx="5.5" fill="#e8eef6" />
+    <rect x="240" y="69" width="10" height="11" rx="5" fill="url(#barGreen)" />
+    <text x="546" y="78.5" text-anchor="end" class="mono" font-size="10.6" font-weight="700" fill="#059669">0.06 ms</text>
+
+    <!-- Row 3: Terminal block -->
+    <text x="24" y="103" class="mono" font-size="10.6" fill="#334155">open_app("Terminal") block P50</text>
+    <rect x="240" y="93" width="236" height="11" rx="5.5" fill="#e8eef6" />
+    <rect x="240" y="93" width="18" height="11" rx="5.5" fill="url(#barGreen)" />
+    <text x="546" y="102.5" text-anchor="end" class="mono" font-size="10.6" font-weight="700" fill="#059669">0.22 ms</text>
+
+    <!-- Row 4: initialize cold start -->
+    <text x="24" y="127" class="mono" font-size="10.6" fill="#334155">initialize cold start (P50, n=3)</text>
+    <rect x="240" y="117" width="236" height="11" rx="5.5" fill="#e8eef6" />
+    <rect x="240" y="117" width="104" height="11" rx="5.5" fill="url(#barBlue)" />
+    <text x="546" y="126.5" text-anchor="end" class="mono" font-size="10.6" font-weight="700" fill="#1d4ed8">59.8 ms</text>
+
+    <!-- Row 5: eval P95 -->
+    <text x="24" y="151" class="mono" font-size="10.6" fill="#334155">npm run eval 16/16 (P95)</text>
+    <rect x="240" y="141" width="236" height="11" rx="5.5" fill="#e8eef6" />
+    <rect x="240" y="141" width="204" height="11" rx="5.5" fill="url(#barAmber)" />
+    <text x="546" y="150.5" text-anchor="end" class="mono" font-size="10.6" font-weight="700" fill="#b45309">428.8 ms</text>
+
+    <text x="24" y="170" class="sans" font-size="9.4" fill="#64748b">*eval browser avg 2.1 ms · macOS w/o compiled bridge: Terminal block 182.4 ms P50 (no capture) · eval wall 1.38s</text>
+
+    <!-- Vertical Divider -->
+    <line x1="568" y1="20" x2="568" y2="162" stroke="#dce4ef" stroke-width="1" />
+
+    <!-- Right: 19 Annotated Tools Summary -->
+    <text x="592" y="28" class="sans" font-size="13" font-weight="700" fill="#0f172a">19 Annotated MCP Tools</text>
+    <text x="1088" y="28" text-anchor="end" class="mono" font-size="9.8" font-weight="600" fill="#475569">8 in --read-only · 11 mutating</text>
+
+    <!-- Segmented Distribution Bar (total width 496px: 7/19=183, 6/19=157, 5/19=130, 1/19=26) -->
+    <g transform="translate(592, 42)">
+      <rect x="0" y="0" width="180" height="12" rx="6" fill="#10b981" />
+      <rect x="184" y="0" width="153" height="12" rx="6" fill="#2563eb" />
+      <rect x="341" y="0" width="126" height="12" rx="6" fill="#6366f1" />
+      <rect x="471" y="0" width="25" height="12" rx="6" fill="#ef4444" />
+    </g>
+
+    <!-- 2x2 Category Summary Cards -->
+    <g transform="translate(592, 66)">
+      <rect x="0" y="0" width="242" height="44" rx="10" fill="#f0fdf4" stroke="#bbf7d0" stroke-width="1" />
+      <text x="12" y="18" class="sans" font-size="11.5" font-weight="700" fill="#065f46">7 · Read-Only &amp; Diagnostics</text>
+      <text x="12" y="34" class="mono" font-size="8.8" fill="#475569">perms · observe · som · ask · +3</text>
+
+      <rect x="254" y="0" width="242" height="44" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1" />
+      <text x="266" y="18" class="sans" font-size="11.5" font-weight="700" fill="#1e40af">6 · Atomic Desktop Control</text>
+      <text x="266" y="34" class="mono" font-size="9.2" fill="#475569">click · type · key · scroll · app · url</text>
+
+      <rect x="0" y="52" width="242" height="44" rx="10" fill="#eef2ff" stroke="#c7d2fe" stroke-width="1" />
+      <text x="12" y="70" class="sans" font-size="11.5" font-weight="700" fill="#3730a3">5 · Workflows &amp; Annotations</text>
+      <text x="12" y="86" class="mono" font-size="9.2" fill="#475569">dsl · prompt · annotate · clear · macro</text>
+
+      <rect x="254" y="52" width="242" height="44" rx="10" fill="#fef2f2" stroke="#fecaca" stroke-width="1" />
+      <text x="266" y="70" class="sans" font-size="11.5" font-weight="700" fill="#991b1b">1 · Emergency Stop (Always On)</text>
+      <text x="266" y="86" class="mono" font-size="9.2" fill="#475569">opendive_stop — bypasses queue &amp; RO</text>
+    </g>
+  </g>
+
+  <!-- Subtle Bottom Attribution Line inside Canvas -->
+  <text x="600" y="693" text-anchor="middle" class="sans" font-size="10.2" fill="#64748b">Measured on origin/main (051095a) in isolated --data-dir · Reproduce: npm run eval · opendive-mcp@1.1.0 · github.com/tony-sha/opendive</text>
+</svg>

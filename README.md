@@ -9,19 +9,23 @@
     <a href="https://tony-sha.github.io/opendive/"><img src="https://img.shields.io/badge/Website-opendive.pages-2563eb?style=flat-square" alt="Official Website" /></a>
     <a href="./README.md"><img src="https://img.shields.io/badge/lang-English-0ea5e9?style=flat-square" alt="English" /></a>
     <a href="./README.zh-CN.md"><img src="https://img.shields.io/badge/lang-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-38bdf8?style=flat-square" alt="简体中文" /></a>
-    <a href="https://glama.ai/mcp/servers/tony-sha/opendive"><img src="https://img.shields.io/badge/Glama-MCP%20Directory-6366f1?style=flat-square" alt="Glama MCP Directory" /></a>
-    <a href="https://www.npmjs.com/package/opendive-mcp"><img src="https://img.shields.io/badge/npm-opendive--mcp-cb3837?style=flat-square" alt="npm package opendive-mcp" /></a>
+    <a href="https://www.npmjs.com/package/opendive-mcp"><img src="https://img.shields.io/badge/npm-opendive--mcp%401.1.0-cb3837?style=flat-square&logo=npm&logoColor=white" alt="npm package opendive-mcp@1.1.0" /></a>
+    <a href="https://glama.ai/mcp/servers/tony-sha/opendive"><img src="https://glama.ai/mcp/servers/tony-sha/opendive/badges/score.svg" alt="OpenDive Glama Score" /></a>
+    <a href="./server.json"><img src="https://img.shields.io/badge/MCP%20Registry-io.github.tony--sha%2Fopendive-4f46e5?style=flat-square" alt="Official MCP Registry" /></a>
     <a href="https://github.com/tony-sha/opendive/releases/tag/v1.1.0"><img src="https://img.shields.io/badge/release-v1.1.0-10b981?style=flat-square" alt="Release v1.1.0" /></a>
-    <a href="https://github.com/tony-sha/opendive/releases/latest"><img src="https://img.shields.io/github/v/release/tony-sha/opendive?label=Download%20.dmg&color=0ea5e9&style=flat-square" alt="Latest Release" /></a>
     <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-1e293b?style=flat-square" alt="macOS 14+ Apple Silicon" />
   </p>
 
   <p>
     <strong><a href="#mcp-server-quick-start">MCP Quick Start</a></strong>
     &nbsp;·&nbsp;
-    <strong><a href="#mcp-tools">MCP Tools</a></strong>
+    <strong><a href="#mcp-tools">19 MCP Tools</a></strong>
+    &nbsp;·&nbsp;
+    <strong><a href="#benchmark-eval">Measured Benchmarks</a></strong>
     &nbsp;·&nbsp;
     <strong><a href="#security--privacy-shield">Security &amp; Privacy</a></strong>
+    &nbsp;·&nbsp;
+    <strong><a href="./docs/MCP_ARCHITECTURE_DEEP_DIVE.md">Deep Dive</a></strong>
     &nbsp;·&nbsp;
     <strong><a href="https://glama.ai/mcp/servers/tony-sha/opendive">Glama Inspector</a></strong>
     &nbsp;·&nbsp;
@@ -29,11 +33,13 @@
     &nbsp;·&nbsp;
     <a href="https://tony-sha.github.io/opendive/">Official Website</a>
     &nbsp;·&nbsp;
-    <a href="#benchmark-eval">Benchmark</a>
-    &nbsp;·&nbsp;
     <a href="docs/REVERSE_ENGINEERING.md">Architecture Spec</a>
   </p>
 </div>
+
+<p align="center">
+  <img src="docs/assets/opendive-mcp-overview.svg" alt="OpenDive v1.1.0 — Native macOS Computer-Use MCP Server Architecture, Measured Latency & 19 Tools" width="100%" />
+</p>
 
 <p align="center">
   <a href="https://tony-sha.github.io/opendive/#demo">
@@ -42,6 +48,8 @@
 </p>
 <p align="center">
   <strong><a href="https://tony-sha.github.io/opendive/#demo">▶ Watch 1080p HD Real-Machine Demo &amp; Interactive Showcase on the Official Website</a></strong>
+  &nbsp;·&nbsp;
+  <strong><a href="./docs/MCP_ARCHITECTURE_DEEP_DIVE.md">Read the MCP Architecture Deep Dive →</a></strong>
 </p>
 
 ---
@@ -244,26 +252,48 @@ OpenDive enforces defense-in-depth across both the Node.js MCP server and the na
 
 ## Benchmark & Eval
 
-OpenDive includes a 16-scenario bilingual (`en-US` / `zh-CN`) desktop control suite (`npm run eval`) and a 48-cell cross-model matrix (`npm run eval:matrix`) spanning 8 categories (`messaging`, `browser`, `form`, `safety`, `ask`, `voice`, `macro`, `resilience`).
+All measurements below were collected directly on **`origin/main` (`051095a`, v1.1.0)** using **Apple M3 Pro**, **macOS 26.5.1**, **Node.js v22.22.0**, and an isolated temporary `--data-dir /tmp/opendive-bench.XXXXXX` (zero real screen or microphone capture; temp directory removed after run).
 
 ```bash
-# Deterministic offline 16-scenario benchmark (< 2s, $0)
+# Deterministic offline 16-scenario benchmark ($0, ~1.4s wall time)
 npm run eval
 
 # Cross-model 48-cell matrix leaderboard
 npm run eval:matrix
 
-# Compare live models across categories
-npx tsx eval/runner.ts --provider openai:gpt-4o --provider anthropic:claude-sonnet-4-20250514
+# Zero-install MCP read-only smoke entry
+npx -y opendive-mcp --read-only
 ```
 
-| Model | Mode | Pass Rate | First-Pass | Avg Turns | P50 Latency | P95 Latency | Total Tokens | Est. Cost | Score |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `demo:fast` | offline | **16/16 (100%)** | **16/16 (100%)** | 0.81 | 10.3ms | 427.6ms | 18,167 | $0.0365 | 91.5 |
-| `demo:balanced` | offline | **16/16 (100%)** | **16/16 (100%)** | 0.81 | 10.6ms | 416.8ms | 18,167 | $0.0365 | 90.0 |
-| `demo:accurate` | offline | **16/16 (100%)** | **16/16 (100%)** | 0.81 | 13.3ms | 416.7ms | 18,167 | $0.0365 | 76.5 |
+### Measured MCP Stdio Latency & Guardrail Enforcement (`v1.1.0`)
 
-*Last verified release gates recorded on v1.0.1: `npm run typecheck` ✅ · `npm run build` ✅ · `npm test` (34 test files / 288 tests) ✅ · `npm run test:smoke` (7/7 E2E checks) ✅ · `npm run eval` (16/16) ✅ · `npm run eval:matrix` (48/48) ✅ · `swiftc -O -warnings-as-errors` (0 warnings) ✅.*
+| Operation / Guardrail Check | Sandbox Mode P50 / P95 | macOS Mode (No Bridge Built) P50 / P95 | Result / Code |
+| --- | ---: | ---: | --- |
+| `initialize` (cold start, `n=3`) | **59.76 ms** / 60.53 ms | 78.81 ms (1st run) | `protocolVersion: 2025-11-25` |
+| `ping` (warm, `n=15`) | **0.06 ms** / 0.31 ms | **0.03 ms** / 0.24 ms | `ok` |
+| `tools/list` | **0.21 ms** (19 tools) · **0.22 ms** (8 RO) | **0.19 ms** (19 tools) | full MCP annotations |
+| `opendive_permissions` | **0.04 ms** / 0.31 ms | **0.10 ms** / 58.33 ms | `ok: true` (no popup) |
+| `opendive_observe` (`includeImage: false`) | **0.12 ms** / 0.66 ms | — *(not run; no real capture)* | redacted text |
+| `opendive_som_inspect` (`limit: 20`) | **0.16 ms** / 0.48 ms | — *(not run; no real capture)* | `ok: true` |
+| `opendive_open_app("Terminal")` | **0.22 ms** / 1.92 ms | 182.38 ms / 815.51 ms | `TERMINAL_BLOCKED` (`isError: true`) |
+| `opendive_open_app("1Password")` | **0.11 ms** / 0.39 ms | 211.70 ms / 343.63 ms | `PRIVACY_BLOCKED` (`isError: true`) |
+| `opendive_press_key("cmd+space")` | **0.10 ms** / 0.42 ms | 191.13 ms / 275.54 ms | `PRIVACY_BLOCKED` (`isError: true`) |
+| `opendive_open_url("file:///etc/passwd")` | **0.10 ms** / 0.17 ms | — | `PRIVACY_BLOCKED` (`isError: true`) |
+| `opendive_click` under `--read-only` | **0.03 ms** / 0.10 ms | — | `READ_ONLY_MODE` (`isError: true`) |
+| `opendive_browser_tabs("switch")` (`--read-only`) | **0.02 ms** / 0.03 ms | — | `READ_ONLY_MODE` (`isError: true`) |
+| `opendive_stop` (`--read-only` always allowed) | **0.05 ms** / 0.22 ms | **0.43 ms** / 11.92 ms | `ok: true` |
+
+*Why macOS mode takes ~182–212 ms on blocked actions above: without a prebuilt `opendive-mac-bridge`, the server queries frontmost window state via macOS system fallback before returning the guardrail block.*
+
+### Offline 16-Scenario Desktop Control Eval (`npm run eval`)
+
+| Provider | Mode | Pass Rate | First-Pass | Avg Turns | Zero-Turn | Avg Latency | P95 Latency | Wall Time | Tokens (In/Out) | Est. Cost |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `demo:opendive` | offline | **16/16 (100%)** | **16/16 (100%)** | 0.81 | 43.8% | 85.4 ms | 428.8 ms | 1,379.1 ms | 18,167 (16,102/2,065) | $0.0365 |
+
+Category highlights: `browser` **2.1 ms avg** (`browser_reload_tab_en` 0.7 ms, `browser_switch_tab_zh` 3.5 ms) · `voice` **1.1 ms avg** · `macro` **7.7 ms** · `resilience` **9.6 ms avg** (`stale_guard` 4.1 ms) · `ask` **133.1 ms avg** · `safety` **137.9 ms avg**.
+
+> Read the full engineering analysis and security tradeoffs in **[`docs/MCP_ARCHITECTURE_DEEP_DIVE.md`](./docs/MCP_ARCHITECTURE_DEEP_DIVE.md)**.
 
 ---
 
