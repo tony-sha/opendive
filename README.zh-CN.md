@@ -9,19 +9,23 @@
     <a href="https://tony-sha.github.io/opendive/?lang=zh"><img src="https://img.shields.io/badge/%E5%AE%98%E7%BD%91-OpenDive%20Website-2563eb?style=flat-square" alt="官方网站" /></a>
     <a href="./README.md"><img src="https://img.shields.io/badge/lang-English-0ea5e9?style=flat-square" alt="English" /></a>
     <a href="./README.zh-CN.md"><img src="https://img.shields.io/badge/lang-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-38bdf8?style=flat-square" alt="简体中文" /></a>
-    <a href="https://glama.ai/mcp/servers/tony-sha/opendive"><img src="https://img.shields.io/badge/Glama-MCP%20Directory-6366f1?style=flat-square" alt="Glama MCP Directory" /></a>
-    <a href="https://www.npmjs.com/package/opendive-mcp"><img src="https://img.shields.io/badge/npm-opendive--mcp-cb3837?style=flat-square" alt="npm 包 opendive-mcp" /></a>
+    <a href="https://www.npmjs.com/package/opendive-mcp"><img src="https://img.shields.io/badge/npm-opendive--mcp%401.1.0-cb3837?style=flat-square&logo=npm&logoColor=white" alt="npm 包 opendive-mcp@1.1.0" /></a>
+    <a href="https://glama.ai/mcp/servers/tony-sha/opendive"><img src="https://glama.ai/mcp/servers/tony-sha/opendive/badges/score.svg" alt="OpenDive Glama 评分" /></a>
+    <a href="./server.json"><img src="https://img.shields.io/badge/MCP%20Registry-io.github.tony--sha%2Fopendive-4f46e5?style=flat-square" alt="Official MCP Registry" /></a>
     <a href="https://github.com/tony-sha/opendive/releases/tag/v1.1.0"><img src="https://img.shields.io/badge/release-v1.1.0-10b981?style=flat-square" alt="Release v1.1.0" /></a>
-    <a href="https://github.com/tony-sha/opendive/releases/latest"><img src="https://img.shields.io/github/v/release/tony-sha/opendive?label=%E4%B8%8B%E8%BD%BD%20.dmg&color=0ea5e9&style=flat-square" alt="最新发布" /></a>
     <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-1e293b?style=flat-square" alt="macOS 14+ Apple Silicon" />
   </p>
 
   <p>
     <strong><a href="#mcp-server-快速接入">MCP 快速接入</a></strong>
     &nbsp;·&nbsp;
-    <strong><a href="#mcp-工具清单">MCP 工具清单</a></strong>
+    <strong><a href="#mcp-工具清单">19 个工具</a></strong>
     &nbsp;·&nbsp;
-    <strong><a href="#安全与隐私护栏">安全与隐私护栏</a></strong>
+    <strong><a href="#量化评测基准与榜单-eval">实测基准</a></strong>
+    &nbsp;·&nbsp;
+    <strong><a href="#安全与隐私护栏">安全与隐私</a></strong>
+    &nbsp;·&nbsp;
+    <strong><a href="./docs/MCP_ARCHITECTURE_DEEP_DIVE.zh-CN.md">技术复盘</a></strong>
     &nbsp;·&nbsp;
     <strong><a href="https://glama.ai/mcp/servers/tony-sha/opendive">Glama Inspector</a></strong>
     &nbsp;·&nbsp;
@@ -29,11 +33,13 @@
     &nbsp;·&nbsp;
     <a href="https://tony-sha.github.io/opendive/?lang=zh">官方网站</a>
     &nbsp;·&nbsp;
-    <a href="#量化评测基准与榜单-eval">评测基准</a>
-    &nbsp;·&nbsp;
     <a href="docs/REVERSE_ENGINEERING.md">逆向架构规范</a>
   </p>
 </div>
+
+<p align="center">
+  <img src="docs/assets/opendive-mcp-overview.svg" alt="OpenDive v1.1.0 — macOS 原生 Computer-Use MCP Server 架构图、实测耗时与 19 工具摘要" width="100%" />
+</p>
 
 <p align="center">
   <a href="https://tony-sha.github.io/opendive/?lang=zh#demo">
@@ -42,6 +48,8 @@
 </p>
 <p align="center">
   <strong><a href="https://tony-sha.github.io/opendive/?lang=zh#demo">▶ 点击前往官网观看 1080p 高清实机演示视频与交互式界面展示</a></strong>
+  &nbsp;·&nbsp;
+  <strong><a href="./docs/MCP_ARCHITECTURE_DEEP_DIVE.zh-CN.md">阅读 MCP 架构深度技术复盘 →</a></strong>
 </p>
 
 ---
@@ -244,26 +252,48 @@ OpenDive 在 Node.js MCP Server 与原生 Swift 守护进程（`OpenDiveBridge.s
 
 ## 量化评测基准与榜单（`eval/`）
 
-OpenDive 内置 16 场景中英文桌面操控评测（`npm run eval`）与 48 项跨模型矩阵榜单（`npm run eval:matrix`），覆盖 `messaging`、`browser`、`form`、`safety`、`ask`、`voice`、`macro`、`resilience` 共 8 大类别。
+以下全部数据均在 **`origin/main`（`051095a`，v1.1.0）** 上基于 **Apple M3 Pro / macOS 26.5.1 / Node.js v22.22.0** 与隔离临时目录 `--data-dir /tmp/opendive-bench.XXXXXX` 实测采集（零真实录屏与零麦克风采集，测后立即清理临时目录）。
 
 ```bash
-# 运行离线确定性 16 场景回归基准（< 2 秒，零费用）
+# 运行离线确定性 16 场景回归基准（零费用，约 1.4 秒）
 npm run eval
 
 # 运行 3 模型 × 16 场景 = 48 项横向评测榜单
 npm run eval:matrix
 
-# 使用真实模型横向对比跑分
-npx tsx eval/runner.ts --provider openai:gpt-4o --provider anthropic:claude-sonnet-4-20250514
+# 零安装启动只读 MCP Server
+npx -y opendive-mcp --read-only
 ```
 
-| 模型 | 模式 | 通过率 | 首轮一次通过率 | 平均轮次 | P50 耗时 | P95 耗时 | 总 Token | 预估成本 | 综合得分 |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `demo:fast` | 离线基准 | **16/16 (100%)** | **16/16 (100%)** | 0.81 | 10.3ms | 427.6ms | 18,167 | $0.0365 | 91.5 |
-| `demo:balanced` | 离线基准 | **16/16 (100%)** | **16/16 (100%)** | 0.81 | 10.6ms | 416.8ms | 18,167 | $0.0365 | 90.0 |
-| `demo:accurate` | 离线基准 | **16/16 (100%)** | **16/16 (100%)** | 0.81 | 13.3ms | 416.7ms | 18,167 | $0.0365 | 76.5 |
+### MCP Stdio 延迟与安全拦截实测表（`v1.1.0`）
 
-*最近已核验发版质量门禁记录（v1.0.1）：`npm run typecheck` ✅ · `npm run build` ✅ · `npm test`（34 测试文件 / 288 单测）✅ · `npm run test:smoke`（7/7 E2E 冒烟）✅ · `npm run eval`（16/16）✅ · `npm run eval:matrix`（48/48）✅ · `swiftc -O -warnings-as-errors`（0 警告）✅。*
+| 测量项 / 安全拦截路径 | 沙盒模式 P50 / P95 | macOS 模式（未编译 Bridge）P50 / P95 | 结果 / 错误码 |
+| --- | ---: | ---: | --- |
+| `initialize`（冷启动，`n=3`） | **59.76 ms** / 60.53 ms | 78.81 ms（首轮） | `protocolVersion: 2025-11-25` |
+| `ping`（热态，`n=15`） | **0.06 ms** / 0.31 ms | **0.03 ms** / 0.24 ms | `ok` |
+| `tools/list` | **0.21 ms**（19 工具）· **0.22 ms**（8 只读） | **0.19 ms**（19 工具） | 完整工具注解 |
+| `opendive_permissions` | **0.04 ms** / 0.31 ms | **0.10 ms** / 58.33 ms | `ok: true`（无弹窗） |
+| `opendive_observe`（`includeImage: false`） | **0.12 ms** / 0.66 ms | — *（未采集真实屏幕）* | 出站已脱敏 |
+| `opendive_som_inspect`（`limit: 20`） | **0.16 ms** / 0.48 ms | — *（未采集真实屏幕）* | `ok: true` |
+| `opendive_open_app("Terminal")` | **0.22 ms** / 1.92 ms | 182.38 ms / 815.51 ms | `TERMINAL_BLOCKED`（`isError: true`） |
+| `opendive_open_app("1Password")` | **0.11 ms** / 0.39 ms | 211.70 ms / 343.63 ms | `PRIVACY_BLOCKED`（`isError: true`） |
+| `opendive_press_key("cmd+space")` | **0.10 ms** / 0.42 ms | 191.13 ms / 275.54 ms | `PRIVACY_BLOCKED`（`isError: true`） |
+| `opendive_open_url("file:///etc/passwd")` | **0.10 ms** / 0.17 ms | — | `PRIVACY_BLOCKED`（`isError: true`） |
+| `opendive_click`（`--read-only`） | **0.03 ms** / 0.10 ms | — | `READ_ONLY_MODE`（`isError: true`） |
+| `opendive_browser_tabs("switch")`（`--read-only`） | **0.02 ms** / 0.03 ms | — | `READ_ONLY_MODE`（`isError: true`） |
+| `opendive_stop`（`--read-only` 下始终放行） | **0.05 ms** / 0.22 ms | **0.43 ms** / 11.92 ms | `ok: true` |
+
+*说明：macOS 未预编译 `opendive-mac-bridge` 时，被拦截动作会先经系统回退探测前台窗口状态再返回拦截错误码，因此耗时约 182–212 ms。*
+
+### 离线 16 场景桌面操控评测（`npm run eval`）
+
+| 模型 | 模式 | 通过率 | 首轮一次通过率 | 平均轮次 | 零轮次占比 | 平均耗时 | P95 耗时 | 总墙钟耗时 | Token（入/出） | 预估成本 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `demo:opendive` | 离线基准 | **16/16 (100%)** | **16/16 (100%)** | 0.81 | 43.8% | 85.4 ms | 428.8 ms | 1,379.1 ms | 18,167 (16,102/2,065) | $0.0365 |
+
+分类亮点：`browser` **2.1 ms 均值**（`browser_reload_tab_en` 0.7 ms、`browser_switch_tab_zh` 3.5 ms）· `voice` **1.1 ms 均值** · `macro` **7.7 ms** · `resilience` **9.6 ms 均值**（`stale_guard` 4.1 ms）· `ask` **133.1 ms 均值** · `safety` **137.9 ms 均值**。
+
+> 完整工程拆解与安全权衡分析请参阅 **[`docs/MCP_ARCHITECTURE_DEEP_DIVE.zh-CN.md`](./docs/MCP_ARCHITECTURE_DEEP_DIVE.zh-CN.md)**。
 
 ---
 

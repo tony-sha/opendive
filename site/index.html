@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OpenDive — Open-Source OpenAI Skydive Alternative for macOS</title>
+  <title>OpenDive — Native macOS Computer-Use MCP Server &amp; Desktop Agent</title>
   <meta
     name="description"
-    content="OpenDive is an open-source native macOS alternative to OpenAI Skydive with a 2–30x faster 4-channel hybrid engine, Swift Liquid Glass HUD, Confirm Ring, Privacy Shield, and Qwen3.8-Omni / Gemini / OpenAI Live."
+    content="OpenDive (opendive-mcp@1.1.0) is an open-source native macOS Computer-Use MCP Server (ScreenCaptureKit + AXUIElement + CGEvent) with 19 annotated tools, Privacy Shield, default terminal anti-injection blocking, --read-only mode, and a self-contained Liquid Glass desktop app."
   />
   <meta
     name="keywords"
-    content="OpenDive, OpenAI Skydive alternative, macOS computer use agent, Swift Liquid Glass HUD, Qwen3.8-Omni Live, Gemini Live macOS, MCP desktop automation"
+    content="opendive-mcp, macOS MCP server, computer-use MCP, Claude Desktop macOS, Cursor MCP, Codex MCP, OpenAI Skydive alternative, ScreenCaptureKit, AXUIElement, CGEvent, Swift Liquid Glass HUD"
   />
   <link rel="canonical" href="https://tony-sha.github.io/opendive/" />
   <link rel="icon" type="image/png" href="media/icon.png" />
@@ -18,20 +18,20 @@
   <!-- Open Graph -->
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="OpenDive" />
-  <meta property="og:title" content="OpenDive — Open-Source OpenAI Skydive Alternative for macOS" />
+  <meta property="og:title" content="OpenDive — Native macOS Computer-Use MCP Server &amp; Desktop Agent" />
   <meta
     property="og:description"
-    content="2–30x faster 4-channel hybrid macOS desktop agent with native Swift Liquid Glass HUD, Confirm Ring, Privacy Shield, and full-duplex Live Companion."
+    content="Run npx -y opendive-mcp on macOS 14+ for 19 annotated computer-use tools via ScreenCaptureKit + AXUIElement + CGEvent, permanent Privacy Shield, default terminal blocking, and OpenDive.app v1.1.0."
   />
   <meta property="og:url" content="https://tony-sha.github.io/opendive/" />
   <meta property="og:image" content="https://tony-sha.github.io/opendive/media/social-preview.png" />
 
   <!-- Twitter -->
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="OpenDive — Open-Source OpenAI Skydive Alternative for macOS" />
+  <meta name="twitter:title" content="OpenDive — Native macOS Computer-Use MCP Server &amp; Desktop Agent" />
   <meta
     name="twitter:description"
-    content="Native Swift/AppKit macOS alternative to OpenAI Skydive. 4-channel hybrid speed, Confirm Ring, Pre-Capture Privacy Shield, 0600 local SQLite memory, MIT."
+    content="Zero-install npx -y opendive-mcp (v1.1.0). Native Swift daemon, 19 annotated tools, Privacy Shield, anti-injection blocking, --read-only mode, and OpenDive.app. MIT."
   />
   <meta name="twitter:image" content="https://tony-sha.github.io/opendive/media/social-preview.png" />
 
@@ -40,14 +40,20 @@
     {
       "@context": "https://schema.org",
       "@type": "SoftwareApplication",
-      "name": "OpenDive",
-      "applicationCategory": "UtilitiesApplication",
+      "name": "OpenDive (opendive-mcp)",
+      "applicationCategory": "DeveloperApplication",
       "operatingSystem": "macOS 14+",
       "softwareVersion": "1.1.0",
       "license": "https://opensource.org/licenses/MIT",
       "url": "https://tony-sha.github.io/opendive/",
-      "downloadUrl": "https://github.com/tony-sha/opendive/releases/latest",
-      "description": "Open-source native macOS alternative to OpenAI Skydive with a 4-channel hybrid execution engine, Swift Liquid Glass HUD, Confirm Ring, Pre-Capture Privacy Shield, and full-duplex Live Companion.",
+      "downloadUrl": "https://github.com/tony-sha/opendive/releases/download/v1.1.0/OpenDive-v1.1.0-arm64.dmg",
+      "installUrl": "https://www.npmjs.com/package/opendive-mcp",
+      "sameAs": [
+        "https://github.com/tony-sha/opendive",
+        "https://www.npmjs.com/package/opendive-mcp",
+        "https://glama.ai/mcp/servers/tony-sha/opendive"
+      ],
+      "description": "Open-source native macOS Computer-Use MCP Server (io.github.tony-sha/opendive) and real-time desktop agent built on ScreenCaptureKit, AXUIElement, and CGEvent, with 19 annotated tools, Privacy Shield, default terminal anti-injection blocking, --read-only mode, and a Liquid Glass menu bar app.",
       "offers": {
         "@type": "Offer",
         "price": "0",
@@ -57,13 +63,462 @@
   </script>
 
   <link rel="stylesheet" href="styles.css" />
+  <style>
+    /* Scoped MCP Conversion Upgrades (reuses styles.css design tokens) */
+    .trust-badges {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      margin: 0 auto 22px;
+      max-width: 1040px;
+    }
+
+    .trust-badges a,
+    .trust-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      border-radius: 999px;
+      transition: transform 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+    }
+
+    .trust-badges a:hover {
+      transform: translateY(-1px);
+      opacity: 0.94;
+    }
+
+    .trust-badges img {
+      height: 22px;
+      width: auto;
+      border-radius: 5px;
+    }
+
+    .trust-pill {
+      padding: 0 11px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-strong);
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .trust-pill strong {
+      color: var(--text);
+      font-family: "SF Mono", ui-monospace, Menlo, monospace;
+      font-size: 0.73rem;
+      font-weight: 600;
+    }
+
+    .trust-pill.green {
+      background: var(--success-soft);
+      border-color: var(--success-border);
+      color: var(--success);
+    }
+
+    /* Interactive MCP Client Configurator */
+    .hero {
+      padding: 40px 0 28px;
+    }
+
+    .mcp-config-card {
+      max-width: 780px;
+      margin: 20px auto 22px;
+      border-radius: 22px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-strong);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      box-shadow: var(--shadow-elevated);
+      overflow: hidden;
+      text-align: left;
+    }
+
+    .mcp-config-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-subtle);
+    }
+
+    .client-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .client-tab {
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.14s ease;
+      white-space: nowrap;
+    }
+
+    .client-tab:hover {
+      color: var(--text);
+      background: var(--surface-hover);
+    }
+
+    .client-tab.active {
+      background: var(--surface-strong);
+      border-color: var(--accent-border);
+      color: var(--accent);
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+    }
+
+    .ro-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text-secondary);
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+
+    .ro-toggle[aria-pressed="true"] {
+      background: var(--success-soft);
+      border-color: var(--success-border);
+      color: var(--success);
+    }
+
+    .mcp-config-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 16px;
+      font-size: 0.79rem;
+      color: var(--text-muted);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .mcp-config-meta code {
+      color: var(--text-secondary);
+      font-size: 0.77rem;
+      background: var(--surface-subtle);
+      padding: 2px 7px;
+      border-radius: 6px;
+    }
+
+    .mcp-code-wrap {
+      position: relative;
+      background: var(--code-bg);
+      color: var(--code-text);
+      padding: 16px 18px;
+    }
+
+    .mcp-code-wrap pre {
+      margin: 0;
+      padding-right: 92px;
+      font-size: 0.85rem;
+      line-height: 1.55;
+      overflow-x: auto;
+      white-space: pre;
+      color: var(--code-text);
+    }
+
+    .mcp-code-wrap .copy-btn {
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      background: rgba(255, 255, 255, 0.12);
+      border-color: rgba(255, 255, 255, 0.2);
+      color: #f8fafc;
+    }
+
+    .mcp-code-wrap .copy-btn.copied {
+      background: rgba(16, 185, 129, 0.28);
+      border-color: rgba(16, 185, 129, 0.55);
+      color: #6ee7b7;
+    }
+
+    .mcp-config-foot {
+      padding: 10px 16px;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .mcp-config-foot a {
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    /* 3-Column Architecture Flow */
+    .arch-flow {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 36px minmax(0, 1.15fr) 36px minmax(0, 1fr);
+      gap: 10px;
+      align-items: stretch;
+    }
+
+    .arch-col {
+      border-radius: 20px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      box-shadow: var(--shadow-card);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .arch-col.highlight {
+      border-color: var(--accent-border);
+      background: linear-gradient(180deg, var(--surface-strong), var(--accent-soft));
+    }
+
+    .arch-col.shield {
+      border-color: var(--success-border);
+      background: linear-gradient(180deg, var(--surface-strong), var(--success-soft));
+    }
+
+    .arch-arrow {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: var(--accent);
+      font-weight: 700;
+      font-size: 1.25rem;
+      user-select: none;
+    }
+
+    .arch-arrow span {
+      font-family: "SF Mono", ui-monospace, Menlo, monospace;
+      font-size: 0.66rem;
+      color: var(--text-muted);
+      margin-top: 2px;
+      text-align: center;
+    }
+
+    .chip-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 9px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-strong);
+      font-size: 0.76rem;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .chip.mono {
+      font-family: "SF Mono", ui-monospace, Menlo, monospace;
+      font-size: 0.72rem;
+    }
+
+    /* 19 Tools Grid */
+    .tool-cat-card {
+      border-radius: 20px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      box-shadow: var(--shadow-card);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .tool-cat-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .tool-cat-head h3 {
+      margin: 0;
+      font-size: 1.02rem;
+    }
+
+    .tool-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .tool-row {
+      padding: 9px 11px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface-strong);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .tool-row-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .tool-row code {
+      font-size: 0.79rem;
+      font-weight: 700;
+      color: var(--accent);
+    }
+
+    .tool-row.stop code {
+      color: #dc2626;
+    }
+
+    :root[data-theme="dark"] .tool-row.stop code {
+      color: #f87171;
+    }
+
+    .tool-badge {
+      font-size: 0.68rem;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--surface-subtle);
+      color: var(--text-muted);
+      font-family: "SF Mono", ui-monospace, Menlo, monospace;
+    }
+
+    .tool-badge.ro {
+      background: var(--success-soft);
+      color: var(--success);
+    }
+
+    .tool-badge.warn {
+      background: var(--warn-soft);
+      color: var(--warn);
+    }
+
+    .tool-row span {
+      font-size: 0.8rem;
+      color: var(--text-secondary);
+      line-height: 1.45;
+    }
+
+    /* Benchmark Meta Bar */
+    .bench-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 14px;
+      padding: 12px 16px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      font-size: 0.82rem;
+      color: var(--text-secondary);
+    }
+
+    .bench-meta code {
+      color: var(--text);
+      font-size: 0.79rem;
+      background: var(--surface-strong);
+      border: 1px solid var(--border);
+      padding: 2px 7px;
+      border-radius: 6px;
+    }
+
+    .card-tag.warn {
+      background: var(--warn-soft);
+      color: var(--warn);
+    }
+
+    .card-tag.red {
+      background: rgba(239, 68, 68, 0.12);
+      color: #dc2626;
+    }
+
+    :root[data-theme="dark"] .card-tag.red {
+      color: #f87171;
+    }
+
+    .num {
+      font-family: "SF Mono", ui-monospace, Menlo, monospace;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .caveat-note {
+      margin-top: 16px;
+      padding: 14px 18px;
+      border-radius: 14px;
+      border: 1px solid var(--border-strong);
+      background: var(--warn-soft);
+      font-size: 0.86rem;
+      color: var(--text-secondary);
+      line-height: 1.55;
+    }
+
+    .caveat-note strong {
+      color: var(--text);
+    }
+
+    @media (max-width: 960px) {
+      .arch-flow {
+        grid-template-columns: 1fr;
+      }
+      .arch-arrow {
+        transform: rotate(90deg);
+        height: 28px;
+      }
+      .arch-arrow span {
+        display: none;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .mcp-code-wrap pre {
+        padding-right: 0;
+        padding-top: 38px;
+      }
+    }
+  </style>
 </head>
 <body
   data-base-path="."
-  data-title-en="OpenDive — Open-Source OpenAI Skydive Alternative for macOS"
-  data-title-zh="OpenDive — 开源 macOS 桌面操控助手（OpenAI Skydive 原生平替）"
-  data-desc-en="OpenDive is an open-source native macOS alternative to OpenAI Skydive with a 2–30x faster 4-channel hybrid engine, Swift Liquid Glass HUD, Confirm Ring, Privacy Shield, and Qwen3.8-Omni / Gemini / OpenAI Live."
-  data-desc-zh="OpenDive 是面向 macOS 的开源 OpenAI Skydive 平替，采用 2–30× 加速四通道混合执行引擎、原生 Swift 液态玻璃 HUD、原地 Confirm Ring 确认环、抓屏前隐私护栏及全双工 Live 实时陪伴。"
+  data-title-en="OpenDive — Native macOS Computer-Use MCP Server &amp; Desktop Agent"
+  data-title-zh="OpenDive — macOS 原生 Computer-Use MCP Server 与实时桌面 Agent"
+  data-desc-en="OpenDive (opendive-mcp@1.1.0) is an open-source native macOS Computer-Use MCP Server (ScreenCaptureKit + AXUIElement + CGEvent) with 19 annotated tools, Privacy Shield, default terminal anti-injection blocking, --read-only mode, and a self-contained Liquid Glass desktop app."
+  data-desc-zh="OpenDive（opendive-mcp@1.1.0）是开源的 macOS 原生 Computer-Use MCP Server（ScreenCaptureKit + AXUIElement + CGEvent），内置 19 个带注解工具、永久隐私护栏、默认终端防注入拦截、--read-only 只读模式与自包含液态玻璃桌面应用。"
 >
   <header class="site-nav">
     <div class="container nav-inner">
@@ -73,9 +528,11 @@
       </a>
 
       <nav class="nav-links" aria-label="Primary">
-        <a href="#features" data-en="Features" data-zh="核心生态">Features</a>
-        <a href="#benchmarks" data-en="Benchmarks" data-zh="速度对比">Benchmarks</a>
-        <a href="#safety" data-en="Safety" data-zh="隐私与安全">Safety</a>
+        <a href="#mcp-setup" data-en="MCP Setup" data-zh="MCP 接入">MCP Setup</a>
+        <a href="#mcp-tools" data-en="19 Tools" data-zh="19 工具">19 Tools</a>
+        <a href="#benchmarks" data-en="Benchmarks" data-zh="实测基准">Benchmarks</a>
+        <a href="#safety" data-en="Safety" data-zh="安全护栏">Safety</a>
+        <a href="#install" data-en="Desktop App" data-zh="桌面应用">Desktop App</a>
         <a href="./skydive-alternative/" data-en="vs Skydive" data-zh="对比 Skydive">vs Skydive</a>
         <a href="https://github.com/tony-sha/opendive" target="_blank" rel="noopener noreferrer">GitHub</a>
       </nav>
@@ -88,57 +545,113 @@
     </div>
 
     <div id="mobile-drawer" class="mobile-drawer">
-      <a href="#features" data-en="Features" data-zh="核心生态">Features</a>
-      <a href="#benchmarks" data-en="Benchmarks" data-zh="速度对比">Benchmarks</a>
-      <a href="#safety" data-en="Safety" data-zh="隐私与安全">Safety</a>
+      <a href="#mcp-setup" data-en="MCP Setup" data-zh="MCP 接入">MCP Setup</a>
+      <a href="#mcp-tools" data-en="19 Tools" data-zh="19 工具">19 Tools</a>
+      <a href="#benchmarks" data-en="Benchmarks" data-zh="实测基准">Benchmarks</a>
+      <a href="#safety" data-en="Safety" data-zh="安全护栏">Safety</a>
+      <a href="#install" data-en="Desktop App" data-zh="桌面应用">Desktop App</a>
       <a href="./skydive-alternative/" data-en="vs Skydive" data-zh="对比 Skydive">vs Skydive</a>
       <a href="https://github.com/tony-sha/opendive" target="_blank" rel="noopener noreferrer">GitHub</a>
     </div>
   </header>
 
   <main>
-    <!-- Hero -->
-    <section class="hero">
+    <!-- Hero: MCP Server C-Position -->
+    <section id="mcp-setup" class="hero">
       <div class="container">
-        <div class="hero-badge" data-en="v1.1.0 · MIT · macOS 14+ Apple Silicon" data-zh="v1.1.0 · MIT 开源 · macOS 14+ Apple Silicon">
-          v1.1.0 · MIT · macOS 14+ Apple Silicon
+        <div class="hero-badge" data-en="v1.1.0 · Native macOS Computer-Use MCP Server · MIT" data-zh="v1.1.0 · macOS 原生 Computer-Use MCP Server · MIT">
+          v1.1.0 · Native macOS Computer-Use MCP Server · MIT
         </div>
 
-        <h1 data-en="Open-Source OpenAI Skydive Alternative for macOS" data-zh="开源 macOS 桌面操控助手：OpenAI Skydive 的原生极速平替">
-          Open-Source OpenAI Skydive Alternative for macOS
+        <div class="trust-badges" aria-label="Package and Registry Badges">
+          <a href="https://www.npmjs.com/package/opendive-mcp" target="_blank" rel="noopener noreferrer" aria-label="npm package opendive-mcp 1.1.0">
+            <img src="https://img.shields.io/badge/npm-opendive--mcp%401.1.0-cb3837?style=flat-square&amp;logo=npm&amp;logoColor=white" alt="npm opendive-mcp@1.1.0" />
+          </a>
+          <a href="https://glama.ai/mcp/servers/tony-sha/opendive" target="_blank" rel="noopener noreferrer" aria-label="Glama MCP Score Badge">
+            <img src="https://glama.ai/mcp/servers/tony-sha/opendive/badges/score.svg" alt="OpenDive Glama Score" />
+          </a>
+          <a href="https://github.com/tony-sha/opendive/blob/main/server.json" target="_blank" rel="noopener noreferrer" class="trust-pill">
+            <span>MCP Registry</span>
+            <strong>io.github.tony-sha/opendive</strong>
+          </a>
+          <a href="https://github.com/tony-sha/opendive/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" class="trust-pill green">
+            <span>MIT License · macOS 14+</span>
+          </a>
+        </div>
+
+        <h1 data-en="Native macOS Computer-Use MCP Server" data-zh="macOS 原生极速 Computer-Use MCP Server">
+          Native macOS Computer-Use MCP Server
         </h1>
 
         <p
           class="hero-sub"
-          data-en="2–30× faster 4-channel hybrid engine paired with a native Swift Liquid Glass HUD, in-place Confirm Ring, Pre-Capture Privacy Shield, and full-duplex Live Companion (Qwen3.8-Omni, Gemini Live, OpenAI Realtime)."
-          data-zh="搭载 2–30× 加速的四通道混合执行引擎、零依赖原生 Swift Liquid Glass 悬浮层、坐标原地 Confirm Ring 确认环、抓屏前隐私护栏，以及支持 Qwen3.8-Omni / Gemini / OpenAI Live 的全双工实时陪伴。"
+          data-en="Drop one command — npx -y opendive-mcp — into Claude Desktop, Cursor, Claude Code, or Codex. Powered by a persistent Swift daemon (ScreenCaptureKit + AXUIElement + CGEvent) with 19 annotated tools, permanent Privacy Shield, default terminal anti-injection blocking, and a self-contained Liquid Glass desktop app."
+          data-zh="一行命令 npx -y opendive-mcp 即可接入 Claude Desktop、Cursor、Claude Code 与 Codex。底层直连常驻 Swift 守护进程（ScreenCaptureKit + AXUIElement + CGEvent），提供 19 个带注解工具、永久隐私护栏、默认终端防注入拦截，并附带自包含 Liquid Glass 桌面应用。"
         >
-          2–30× faster 4-channel hybrid engine paired with a native Swift Liquid Glass HUD, in-place Confirm Ring, Pre-Capture Privacy Shield, and full-duplex Live Companion (Qwen3.8-Omni, Gemini Live, OpenAI Realtime).
+          Drop one command — npx -y opendive-mcp — into Claude Desktop, Cursor, Claude Code, or Codex. Powered by a persistent Swift daemon (ScreenCaptureKit + AXUIElement + CGEvent) with 19 annotated tools, permanent Privacy Shield, default terminal anti-injection blocking, and a self-contained Liquid Glass desktop app.
         </p>
 
-        <div class="cmd-bar">
-          <code>brew tap tony-sha/tap &amp;&amp; brew install --cask opendive</code>
-          <button
-            class="copy-btn"
-            type="button"
-            data-copy="brew tap tony-sha/tap && brew install --cask opendive"
-            data-en="Copy"
-            data-zh="复制"
-          >
-            Copy
-          </button>
+        <!-- Interactive One-Click Client Config Switcher -->
+        <div class="mcp-config-card" role="region" aria-label="MCP Client Configuration Generator">
+          <div class="mcp-config-top">
+            <div class="client-tabs" role="tablist" aria-label="MCP Clients">
+              <button class="client-tab active" type="button" role="tab" aria-selected="true" data-client="claude-desktop">Claude Desktop</button>
+              <button class="client-tab" type="button" role="tab" aria-selected="false" data-client="cursor">Cursor</button>
+              <button class="client-tab" type="button" role="tab" aria-selected="false" data-client="claude-code">Claude Code</button>
+              <button class="client-tab" type="button" role="tab" aria-selected="false" data-client="codex">Codex CLI</button>
+            </div>
+            <button id="ro-toggle" class="ro-toggle" type="button" aria-pressed="false">
+              <span aria-hidden="true">🛡️</span>
+              <span id="ro-label" data-en="--read-only safe mode" data-zh="--read-only 安全只读">--read-only safe mode</span>
+            </button>
+          </div>
+
+          <div class="mcp-config-meta">
+            <span id="mcp-config-hint">Paste into config file:</span>
+            <code id="mcp-config-path">~/Library/Application Support/Claude/claude_desktop_config.json</code>
+          </div>
+
+          <div class="mcp-code-wrap">
+            <pre><code id="mcp-config-code"></code></pre>
+            <button id="mcp-copy-btn" class="copy-btn" type="button" data-en="Copy Config" data-zh="复制配置">Copy Config</button>
+          </div>
+
+          <div class="mcp-config-foot">
+            <span data-en="Requires macOS 14+ &amp; Node.js 22+ · Async swiftc compile-on-first-run (no Gatekeeper popup)" data-zh="需 macOS 14+ 与 Node.js 22+ · 首次运行自动本地 swiftc 编译（零 Gatekeeper 弹窗）">
+              Requires macOS 14+ &amp; Node.js 22+ · Async swiftc compile-on-first-run (no Gatekeeper popup)
+            </span>
+            <a href="#install" data-en="Or install OpenDive.app v1.1.0 ↓" data-zh="或下载 OpenDive.app v1.1.0 ↓">Or install OpenDive.app v1.1.0 ↓</a>
+          </div>
         </div>
 
         <div class="cta-row">
           <a
             class="btn-primary"
-            href="https://github.com/tony-sha/opendive/releases/latest"
+            href="https://github.com/tony-sha/opendive/releases/download/v1.1.0/OpenDive-v1.1.0-arm64.dmg"
             target="_blank"
             rel="noopener noreferrer"
-            data-en="Download DMG v1.1.0"
-            data-zh="下载 DMG v1.1.0"
+            data-en="Download OpenDive.app v1.1.0 (.dmg)"
+            data-zh="下载 OpenDive.app v1.1.0 (.dmg)"
           >
-            Download DMG v1.1.0
+            Download OpenDive.app v1.1.0 (.dmg)
+          </a>
+          <a
+            class="btn-secondary"
+            href="https://glama.ai/mcp/servers/tony-sha/opendive"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-en="Inspect on Glama"
+            data-zh="Glama 在线审查"
+          >
+            Inspect on Glama
+          </a>
+          <a
+            class="btn-secondary"
+            href="./skydive-alternative/"
+            data-en="Compare vs Skydive →"
+            data-zh="对比 Skydive →"
+          >
+            Compare vs Skydive →
           </a>
           <a
             class="btn-secondary"
@@ -150,31 +663,481 @@
           >
             Star on GitHub
           </a>
-          <a
-            class="btn-secondary"
-            href="./skydive-alternative/"
-            data-en="Compare vs Skydive →"
-            data-zh="查看 Skydive 深度对比 →"
-          >
-            Compare vs Skydive →
-          </a>
         </div>
       </div>
     </section>
 
-    <!-- Demo Media Stage -->
+    <!-- 3-Column Architecture Overview (Theme & Language Native) -->
+    <section id="architecture" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-eyebrow" data-en="Architecture at a Glance" data-zh="核心架构一览">Architecture at a Glance</span>
+          <h2 data-en="Clients → Native Swift Daemon → Defense-in-Depth Shield" data-zh="MCP 客户端 → 原生 Swift 守护进程 → 纵深安全护栏">
+            Clients → Native Swift Daemon → Defense-in-Depth Shield
+          </h2>
+          <p
+            data-en="Zero-install stdio MCP talks to a persistent native macOS bridge with dual-layer guardrails across Node.js and Swift."
+            data-zh="零安装 stdio MCP 直连常驻 macOS 原生桥接进程，在 Node.js 与 Swift 双层同步执行安全护栏与隐私熔断。"
+          >
+            Zero-install stdio MCP talks to a persistent native macOS bridge with dual-layer guardrails across Node.js and Swift.
+          </p>
+        </div>
+
+        <div class="arch-flow">
+          <div class="arch-col">
+            <span class="card-tag" data-en="01 · MCP Clients" data-zh="01 · MCP 客户端">01 · MCP Clients</span>
+            <h3 data-en="Zero-Install Stdio Entry" data-zh="一行命令即插即用">Zero-Install Stdio Entry</h3>
+            <p
+              data-en="Negotiates MCP 2025-11-25 through 2024-11-05 with FIFO execution serialization and full Tool Annotations."
+              data-zh="自动协商 MCP 2025-11-25 至 2024-11-05 协议版本，内置严格 FIFO 串行队列与完整工具注解。"
+            >
+              Negotiates MCP 2025-11-25 through 2024-11-05 with FIFO execution serialization and full Tool Annotations.
+            </p>
+            <div class="chip-list">
+              <span class="chip">Claude Desktop</span>
+              <span class="chip">Cursor</span>
+              <span class="chip">Claude Code</span>
+              <span class="chip">Codex CLI</span>
+              <span class="chip mono">npx -y opendive-mcp</span>
+            </div>
+          </div>
+
+          <div class="arch-arrow" aria-hidden="true">→<span>stdio</span></div>
+
+          <div class="arch-col highlight">
+            <span class="card-tag" data-en="02 · Native Swift Daemon" data-zh="02 · 原生 Swift 守护进程">02 · Native Swift Daemon</span>
+            <h3 data-en="OpenDiveBridge.swift + 4-Channel Hybrid" data-zh="OpenDiveBridge.swift + 四通道混合引擎">OpenDiveBridge.swift + 4-Channel Hybrid</h3>
+            <p
+              data-en="Compiles locally on first run via Xcode Command Line Tools (no Gatekeeper popup), routing routine work through fast deterministic channels before vision fallback."
+              data-zh="首次运行调用本机命令行工具异步编译缓存（零 Gatekeeper 拦截），优先走本地确定性通道而非纯视觉轮询。"
+            >
+              Compiles locally on first run via Xcode Command Line Tools (no Gatekeeper popup), routing routine work through fast deterministic channels before vision fallback.
+            </p>
+            <div class="chip-list">
+              <span class="chip mono">ScreenCaptureKit</span>
+              <span class="chip mono">AXUIElement</span>
+              <span class="chip mono">CGEvent</span>
+              <span class="chip" data-en="Ch1 Fast-Path &amp; Macros" data-zh="Ch1 Fast-Path 宏">Ch1 Fast-Path &amp; Macros</span>
+              <span class="chip" data-en="Ch2 Chrome/Arc CDP" data-zh="Ch2 浏览器 CDP">Ch2 Chrome/Arc CDP</span>
+              <span class="chip" data-en="Ch3 Batch DSL + AX" data-zh="Ch3 批处理 DSL">Ch3 Batch DSL + AX</span>
+              <span class="chip" data-en="Ch4 Ask Screen HD" data-zh="Ch4 高清问屏">Ch4 Ask Screen HD</span>
+            </div>
+          </div>
+
+          <div class="arch-arrow" aria-hidden="true">→<span>2-layer</span></div>
+
+          <div class="arch-col shield">
+            <span class="card-tag green" data-en="03 · Safety Shield" data-zh="03 · 纵深安全护栏">03 · Safety Shield</span>
+            <h3 data-en="Fail-Closed in Node &amp; Swift" data-zh="Node + Swift 双层 Fail-Closed">Fail-Closed in Node &amp; Swift</h3>
+            <p
+              data-en="Protects password managers, blocks prompt-injection escalation paths by default, enforces --read-only, and redacts high-confidence secrets from outbound text."
+              data-zh="永久拦截密码管理器与安全输入、默认封锁终端/脚本提权路径、支持 --read-only 硬拒写入，并自动脱敏出站文本密钥。"
+            >
+              Protects password managers, blocks prompt-injection escalation paths by default, enforces --read-only, and redacts high-confidence secrets from outbound text.
+            </p>
+            <div class="chip-list">
+              <span class="chip" data-en="Privacy Shield" data-zh="隐私护栏">Privacy Shield</span>
+              <span class="chip" data-en="Terminal Block" data-zh="终端拦截">Terminal Block</span>
+              <span class="chip mono">--read-only</span>
+              <span class="chip mono">[REDACTED_SECRET]</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 19 Annotated MCP Tools -->
+    <section id="mcp-tools" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-eyebrow" data-en="Full Tool Surface" data-zh="完整工具清单">Full Tool Surface</span>
+          <h2 data-en="19 Annotated MCP Tools Built for Safety &amp; Precision" data-zh="19 个带完整注解的 MCP 工具">
+            19 Annotated MCP Tools Built for Safety &amp; Precision
+          </h2>
+          <p
+            data-en="Every tool declares readOnlyHint, destructiveHint, idempotentHint, and openWorldHint. Under --read-only, 11 mutating tools are hidden and hard-rejected."
+            data-zh="每个工具均声明 readOnlyHint / destructiveHint / idempotentHint / openWorldHint。开启 --read-only 后隐藏并硬拒全部 11 个写操作工具。"
+          >
+            Every tool declares readOnlyHint, destructiveHint, idempotentHint, and openWorldHint. Under --read-only, 11 mutating tools are hidden and hard-rejected.
+          </p>
+        </div>
+
+        <div class="grid-3">
+          <!-- Category 1: 7 Read-Only -->
+          <div class="tool-cat-card">
+            <div class="tool-cat-head">
+              <h3 data-en="Read-Only &amp; Diagnostics" data-zh="只读与诊断工具">Read-Only &amp; Diagnostics</h3>
+              <span class="card-tag green" data-en="7 tools" data-zh="7 个工具">7 tools</span>
+            </div>
+            <div class="tool-rows">
+              <div class="tool-row">
+                <div class="tool-row-top"><code>opendive_permissions</code><span class="tool-badge ro">readOnly</span></div>
+                <span data-en="Inspect TCC permissions, Secure Input, bridge hash &amp; active security policy." data-zh="查看录屏/辅助功能/安全输入状态、bridge 哈希与安全策略。">Inspect TCC permissions, Secure Input, bridge hash &amp; active security policy.</span>
+              </div>
+              <div class="tool-row">
+                <div class="tool-row-top"><code>opendive_observe</code><span class="tool-badge ro">readOnly</span></div>
+                <span data-en="Active window, AX elements &amp; Privacy Shield (includeImage off by default)." data-zh="采集前台窗口、AX 控件与隐私护栏（默认不附截图）。">Active window, AX elements &amp; Privacy Shield (includeImage off by default).</span>
+              </div>
+              <div class="tool-row">
+                <div class="tool-row-top"><code>opendive_som_inspect</code><span class="tool-badge ro">readOnly</span></div>
+                <span data-en="Set-of-Mark (#N) elements with coordinates, filters &amp; optional image block." data-zh="返回带坐标的 Set-of-Mark (#N) 控件清单与可选过滤。">Set-of-Mark (#N) elements with coordinates, filters &amp; optional image block.</span>
+              </div>
+              <div class="tool-row">
+                <div class="tool-row-top"><code>opendive_ask_screen</code><span class="tool-badge ro">readOnly</span></div>
+                <span data-en="Visual Q&amp;A over the screen with zero cursor movement or keystrokes." data-zh="只读看屏问答，零鼠标移动与键盘按键干扰。">Visual Q&amp;A over the screen with zero cursor movement or keystrokes.</span>
+              </div>
+              <div class="tool-row">
+                <div class="tool-row-top"><code>opendive_list_macros</code><span class="tool-badge ro">readOnly</span></div>
+                <span data-en="List saved parameterized slash macros and replayable workflows." data-zh="列出本地保存的参数化斜杠宏与工作流。">List saved parameterized slash macros and replayable workflows.</span>
+              </div>
+              <div class="tool-row">
+                <div class="tool-row-top"><code>opendive_history_query</code><span class="tool-badge ro">readOnly</span></div>
+                <span data-en="Query local 0600 SQLite task history with outbound secret redaction." data-zh="查询本地 0600 SQLite 任务历史（出站自动脱敏）。">Query local 0600 SQLite task history with outbound secret redaction.</span>
+              </div>
+              <div class="tool-row">
+                <div class="tool-row-top"><code>opendive_browser_tabs</code><span class="tool-badge warn">list RO / switch</span></div>
+                <span data-en="List open browser tabs in --read-only; switch is rejected with READ_ONLY_MODE." data-zh="只读模式支持 list；switch 在 --read-only 下返回 READ_ONLY_MODE。">List open browser tabs in --read-only; switch is rejected with READ_ONLY_MODE.</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Category 2: 6 Atomic Control -->
+          <div class="tool-cat-card">
+            <div class="tool-cat-head">
+              <h3 data-en="Atomic Desktop Control" data-zh="原子桌面操控">Atomic Desktop Control</h3>
+              <span class="card-tag" data-en="6 tools" data-zh="6 个工具">6 tools</span>
+            </div>
+            <div class="tool-rows">
+              <div class="tool-row">
+                <div class="tool-row-top"><code>opendive_click</code><span class="tool-badge warn">destructive</span></div>
+                <span data-en="Click by elementId (AX-first ax-press) or (x, y) coordinates via Safety Gate." data-zh="按 elementId（优先 ax-press）或坐标 (x, y) 点击。">Click by elementId (AX-first ax-press) or (x, y) coordinates via Safety Gate.</span>
+              </div>
+              <div class="tool-row">
+                <div class="tool-row-top"><code>opendive_type</code><span class="tool-badge warn">destructive</span></div>
+                <span data-en="Type text (ax-set-value first); submit=true evaluates Enter safety in Node." data-zh="优先 ax-set-value 输入文本；submit=true 经安全评估。">Type text (ax-set-value first); submit=true evaluates Enter safety in Node.</span>
+              </div>
+              <div class="tool-row">
+                <div class="tool-row-top"><code>opendive_press_key</code><span class="tool-badge warn">destructive</span></div>
+                <span data-en="Send key/shortcuts (blocks cmd+space &amp; ctrl+` unless --allow-terminal)." data-zh="发送按键或快捷键（默认拦截 cmd+space 与 ctrl+`）。">Send key/shortcuts (blocks cmd+space &amp; ctrl+` unless --allow-terminal).</span>
+              </div>
+              <div class="tool-row">
+                <div class="tool-row-top"><code>opendive_scroll</code><span class="tool-badge">mutating</span></div>
+                <span data-en="Vertical &amp; horizontal scrolling at cursor or target (x, y) coordinates." data-zh="在当前光标或目标 (x, y) 坐标执行垂直/水平滚动。">Vertical &amp; horizontal scrolling at cursor or target (x, y) coordinates.</span>
+              </div>
+              <div class="tool-row">
+                <div class="tool-row-top"><code>opendive_open_app</code><span class="tool-badge">guardrail</span></div>
+                <span data-en="Launch/focus apps; validates Privacy Shield &amp; terminal block before launch." data-zh="启动或聚焦应用，启动前先校验隐私护栏与终端拦截。">Launch/focus apps; validates Privacy Shield &amp; terminal block before launch.</span>
+              </div>
+              <div class="tool-row">
+                <div class="tool-row-top"><code>opendive_open_url</code><span class="tool-badge">http/https</span></div>
+                <span data-en="Open URL strictly restricted to http: and https: schemes only." data-zh="打开 URL，双层严格限定仅允许 http: / https: 协议。">Open URL strictly restricted to http: and https: schemes only.</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Category 3: 5 Workflows + 1 Stop -->
+          <div class="tool-cat-card">
+            <div class="tool-cat-head">
+              <h3 data-en="Workflows, HUD &amp; Stop" data-zh="工作流、标注与急停">Workflows, HUD &amp; Stop</h3>
+              <span class="card-tag red" data-en="5 + 1 stop" data-zh="5 + 1 急停">5 + 1 stop</span>
+            </div>
+            <div class="tool-rows">
+              <div class="tool-row">
+                <div class="tool-row-top"><code>opendive_execute_dsl</code><span class="tool-badge warn">destructive</span></div>
+                <span data-en="Run line-oriented OpenDive DSL batches through the full Safety Gate." data-zh="经安全门禁执行 OpenDive 行级 DSL 批量指令。">Run line-oriented OpenDive DSL batches through the full Safety Gate.</span>
+              </div>
+              <div class="tool-row">
+                <div class="tool-row-top"><code>opendive_prompt</code><span class="tool-badge warn">destructive</span></div>
+                <span data-en="Natural-language desktop instruction via instant grammar or planner." data-zh="经快速语法或规划器执行自然语言桌面操控指令。">Natural-language desktop instruction via instant grammar or planner.</span>
+              </div>
+              <div class="tool-row">
+                <div class="tool-row-top"><code>opendive_annotate</code><span class="tool-badge">overlay</span></div>
+                <span data-en="Draw a frosted glass annotation card without moving the user's cursor." data-zh="在屏幕放置磨砂玻璃标注卡，不移动用户光标。">Draw a frosted glass annotation card without moving the user's cursor.</span>
+              </div>
+              <div class="tool-row">
+                <div class="tool-row-top"><code>opendive_clear_annotations</code><span class="tool-badge">overlay</span></div>
+                <span data-en="Clear active Inkwash strokes and frosted glass annotation cards." data-zh="清除当前屏幕上的水墨笔迹与磨砂标注卡。">Clear active Inkwash strokes and frosted glass annotation cards.</span>
+              </div>
+              <div class="tool-row">
+                <div class="tool-row-top"><code>opendive_run_macro</code><span class="tool-badge warn">destructive</span></div>
+                <span data-en="Replay a saved local macro by ID or name through the Safety Gate." data-zh="按 ID 或名称回放本地宏，全程过安全门禁校验。">Replay a saved local macro by ID or name through the Safety Gate.</span>
+              </div>
+              <div class="tool-row stop">
+                <div class="tool-row-top"><code>opendive_stop</code><span class="tool-badge ro">always allowed</span></div>
+                <span data-en="Emergency stop (Esc × 2) releasing all held keys/buttons; bypasses queue &amp; --read-only." data-zh="紧急急停并释放所有按下的键鼠；绕过队列并在 --read-only 下始终放行。">Emergency stop (Esc × 2) releasing all held keys/buttons; bypasses queue &amp; --read-only.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Measured Performance & 4-Channel Speed Section -->
+    <section id="benchmarks" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-eyebrow" data-en="Measured v1.1.0 Benchmarks" data-zh="v1.1.0 真实实测基准">Measured v1.1.0 Benchmarks</span>
+          <h2 data-en="Sub-Millisecond Guardrails &amp; 16/16 Eval Verification" data-zh="亚毫秒级安全拦截与 16/16 确定性评测">
+            Sub-Millisecond Guardrails &amp; 16/16 Eval Verification
+          </h2>
+          <p
+            data-en="Every metric below was measured directly on origin/main (051095a) in an isolated temporary --data-dir on Apple M3 Pro (macOS 26.5.1, Node v22.22.0) with zero screen or microphone capture."
+            data-zh="以下全部数据均在 Apple M3 Pro（macOS 26.5.1、Node v22.22.0）上针对 origin/main（051095a）使用隔离临时 --data-dir 实测得出，零真实录屏与零麦克风采集。"
+          >
+            Every metric below was measured directly on origin/main (051095a) in an isolated temporary --data-dir on Apple M3 Pro (macOS 26.5.1, Node v22.22.0) with zero screen or microphone capture.
+          </p>
+        </div>
+
+        <div class="table-wrap" style="margin-bottom: 24px;">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th data-en="Operation / Guardrail Check" data-zh="测量项 / 安全拦截路径">Operation / Guardrail Check</th>
+                <th class="col-opendive" data-en="Sandbox / Eval (P50 / P95)" data-zh="沙盒 / 评测（P50 / P95）">Sandbox / Eval (P50 / P95)</th>
+                <th data-en="macOS Mode (No Bridge Built)" data-zh="macOS 原生（未编译 Bridge）">macOS Mode (No Bridge Built)</th>
+                <th data-en="Result / Code" data-zh="返回值 / 错误码">Result / Code</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong class="num">initialize</strong> <span data-en="(cold start, n=3)" data-zh="（冷启动，n=3）">(cold start, n=3)</span></td>
+                <td class="col-opendive num">59.76 ms / 60.53 ms</td>
+                <td class="num">78.81 ms (1st run)</td>
+                <td class="num">protocol 2025-11-25</td>
+              </tr>
+              <tr>
+                <td><strong class="num">ping</strong> <span data-en="(warm, n=15)" data-zh="（热态，n=15）">(warm, n=15)</span></td>
+                <td class="col-opendive num">0.06 ms / 0.31 ms</td>
+                <td class="num">0.03 ms / 0.24 ms</td>
+                <td class="num">ok</td>
+              </tr>
+              <tr>
+                <td><strong class="num">tools/list</strong></td>
+                <td class="col-opendive num">0.21 ms (19) · 0.22 ms (8 RO)</td>
+                <td class="num">0.19 ms (19 tools)</td>
+                <td class="num">annotated</td>
+              </tr>
+              <tr>
+                <td><strong class="num">opendive_permissions</strong></td>
+                <td class="col-opendive num">0.04 ms / 0.31 ms</td>
+                <td class="num">0.10 ms / 58.33 ms</td>
+                <td class="num">ok: true (no popup)</td>
+              </tr>
+              <tr>
+                <td><strong class="num">opendive_open_app("Terminal")</strong></td>
+                <td class="col-opendive num">0.22 ms / 1.92 ms</td>
+                <td class="num">182.38 ms / 815.51 ms</td>
+                <td class="num">TERMINAL_BLOCKED</td>
+              </tr>
+              <tr>
+                <td><strong class="num">opendive_open_app("1Password")</strong></td>
+                <td class="col-opendive num">0.11 ms / 0.39 ms</td>
+                <td class="num">211.70 ms / 343.63 ms</td>
+                <td class="num">PRIVACY_BLOCKED</td>
+              </tr>
+              <tr>
+                <td><strong class="num">opendive_press_key("cmd+space")</strong></td>
+                <td class="col-opendive num">0.10 ms / 0.42 ms</td>
+                <td class="num">191.13 ms / 275.54 ms</td>
+                <td class="num">PRIVACY_BLOCKED</td>
+              </tr>
+              <tr>
+                <td><strong class="num">opendive_click</strong> <span data-en="(--read-only)" data-zh="（只读模式）">(--read-only)</span></td>
+                <td class="col-opendive num">0.03 ms / 0.10 ms</td>
+                <td class="num">—</td>
+                <td class="num">READ_ONLY_MODE</td>
+              </tr>
+              <tr>
+                <td><strong class="num">browser_tabs("switch")</strong> <span data-en="(--read-only)" data-zh="（只读模式）">(--read-only)</span></td>
+                <td class="col-opendive num">0.02 ms / 0.03 ms</td>
+                <td class="num">—</td>
+                <td class="num">READ_ONLY_MODE</td>
+              </tr>
+              <tr>
+                <td><strong class="num">opendive_stop</strong> <span data-en="(always allowed)" data-zh="（始终放行）">(always allowed)</span></td>
+                <td class="col-opendive num">0.05 ms / 0.22 ms (RO)</td>
+                <td class="num">0.43 ms / 11.92 ms</td>
+                <td class="num">ok: true</td>
+              </tr>
+              <tr>
+                <td><strong class="num">npm run eval</strong> <span data-en="(16 scenarios, offline)" data-zh="（16 场景离线基准）">(16 scenarios, offline)</span></td>
+                <td class="col-opendive num">16/16 (100%) · 85.4 ms avg / 428.8 ms P95</td>
+                <td class="num">wall 1,379.1 ms</td>
+                <td class="num">0-turn 43.8% · browser 2.1 ms avg</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="bench-meta">
+          <span data-en="Reproduce offline eval &amp; read-only MCP locally:" data-zh="本地复现离线评测与只读 MCP 启动：">Reproduce offline eval &amp; read-only MCP locally:</span>
+          <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+            <code>npm run eval</code>
+            <code>npx -y opendive-mcp --read-only</code>
+            <a href="https://github.com/tony-sha/opendive/blob/main/docs/MCP_ARCHITECTURE_DEEP_DIVE.md" target="_blank" rel="noopener noreferrer" style="color:var(--accent); font-weight:600;" data-en="Read Deep Dive →" data-zh="阅读技术复盘 →">Read Deep Dive →</a>
+          </div>
+        </div>
+
+        <div class="speed-card" style="margin-top: 24px;">
+          <div class="speed-list">
+            <div class="speed-row">
+              <div class="speed-label">
+                <strong data-en="Channel 1 · Fast-Path &amp; Slash Macros" data-zh="通道 1 · 本地 Fast-Path 与参数化宏">Channel 1 · Fast-Path &amp; Slash Macros</strong>
+                <span data-en="0-LLM local AX + App Playbooks + /macro arg" data-zh="0 次大模型调用 · 本地 AX 控件匹配与宏回放">0-LLM local AX + App Playbooks + /macro arg</span>
+              </div>
+              <div class="speed-track"><div class="speed-fill fast" style="width: 5%;"></div></div>
+              <div class="speed-metric" data-en="2.1 ms browser / 7.7 ms macro" data-zh="浏览器 2.1 ms / 宏 7.7 ms">2.1 ms browser / 7.7 ms macro</div>
+            </div>
+
+            <div class="speed-row">
+              <div class="speed-label">
+                <strong data-en="Channel 2 · Chrome / Arc CDP DOM" data-zh="通道 2 · Chrome / Arc CDP 无焦点通道">Channel 2 · Chrome / Arc CDP DOM</strong>
+                <span data-en="Direct browser DOM inspection without stealing focus" data-zh="直连浏览器 DOM，后台执行不抢占当前窗口焦点">Direct browser DOM inspection without stealing focus</span>
+              </div>
+              <div class="speed-track"><div class="speed-fill fast" style="width: 6%;"></div></div>
+              <div class="speed-metric" data-en="~10 ms DOM" data-zh="~10 ms DOM">~10 ms DOM</div>
+            </div>
+
+            <div class="speed-row">
+              <div class="speed-label">
+                <strong data-en="Channel 3 · Streaming Batch DSL + Swift Daemon" data-zh="通道 3 · 流式批处理 DSL + Swift 守护进程">Channel 3 · Streaming Batch DSL + Swift Daemon</strong>
+                <span data-en="Persistent native opendive-mac-bridge (AX-first actions)" data-zh="常驻原生 Swift 守护进程（优先 AX 动作）">Persistent native opendive-mac-bridge (AX-first actions)</span>
+              </div>
+              <div class="speed-track"><div class="speed-fill" style="width: 28%;"></div></div>
+              <div class="speed-metric" data-en="0.81 avg turns (eval)" data-zh="平均 0.81 轮（eval）">0.81 avg turns (eval)</div>
+            </div>
+
+            <div class="speed-row">
+              <div class="speed-label">
+                <strong data-en="Channel 4 · 1-Turn HD Ask Screen" data-zh="通道 4 · 单轮高清只读问屏">Channel 4 · 1-Turn HD Ask Screen</strong>
+                <span data-en="CGDisplayIsBuiltin multi-display targeting · zero cursor interference" data-zh="基于 CGDisplayIsBuiltin 多屏定向采集 · 零鼠标干扰">CGDisplayIsBuiltin multi-display targeting · zero cursor interference</span>
+              </div>
+              <div class="speed-track"><div class="speed-fill" style="width: 14%;"></div></div>
+              <div class="speed-metric" data-en="133.1 ms avg (eval)" data-zh="平均 133.1 ms（eval）">133.1 ms avg (eval)</div>
+            </div>
+
+            <div class="speed-row">
+              <div class="speed-label">
+                <strong data-en="Baseline · Single-Step Vision-Only Loops" data-zh="传统基线 · 单步纯视觉截屏循环">Baseline · Single-Step Vision-Only Loops</strong>
+                <span data-en="Full screenshot + VLM roundtrip on every click/keystroke" data-zh="每次点击与输入都重新截全屏并等待大模型往返">Full screenshot + VLM roundtrip on every click/keystroke</span>
+              </div>
+              <div class="speed-track"><div class="speed-fill baseline" style="width: 100%;"></div></div>
+              <div class="speed-metric" data-en="30–60s+" data-zh="30–60s+">30–60s+</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Safety & Privacy Section -->
+    <section id="safety" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-eyebrow" data-en="Built for Your Primary Mac" data-zh="为主力机而生 · 纵深安全护栏">Built for Your Primary Mac</span>
+          <h2 data-en="Defense-in-Depth Before Every Capture, Click &amp; Keystroke" data-zh="每次抓屏、点击与按键前，都有双层硬核护栏守门">
+            Defense-in-Depth Before Every Capture, Click &amp; Keystroke
+          </h2>
+          <p
+            data-en="Engineered to run safely on your daily-driver MacBook — blocking prompt-injection escalation, password managers, accidental mutations, and leaked secrets."
+            data-zh="专为每天主力办公的 Mac 打造：拦截提示词注入提权、密码管理器、误操作写入与明文密钥泄漏。"
+          >
+            Engineered to run safely on your daily-driver MacBook — blocking prompt-injection escalation, password managers, accidental mutations, and leaked secrets.
+          </p>
+        </div>
+
+        <div class="grid-3">
+          <article class="card">
+            <span class="card-tag warn" data-en="Anti-Injection · Default ON" data-zh="防注入提权 · 默认开启">Anti-Injection · Default ON</span>
+            <h3 data-en="Terminal &amp; Spotlight Blocking" data-zh="默认拦截终端、脚本与 Spotlight">Terminal &amp; Spotlight Blocking</h3>
+            <p
+              data-en="MCP mode blocks launching or driving Terminal, iTerm2, Warp, Alacritty, Kitty, Ghostty, WezTerm, Script Editor, Shortcuts, Automator, plus cmd+space and ctrl+` unless --allow-terminal is explicitly passed."
+              data-zh="MCP 模式默认拦截 Terminal、iTerm2、Warp、Alacritty、Kitty、Ghostty、WezTerm、脚本编辑器、快捷指令、自动操作，以及 cmd+space 与 ctrl+`，仅在显式传 --allow-terminal 时放开。"
+            >
+              MCP mode blocks launching or driving Terminal, iTerm2, Warp, Alacritty, Kitty, Ghostty, WezTerm, Script Editor, Shortcuts, Automator, plus cmd+space and ctrl+` unless --allow-terminal is explicitly passed.
+            </p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag green" data-en="Permanent · Node + Swift" data-zh="永久屏蔽 · 双层一致">Permanent · Node + Swift</span>
+            <h3 data-en="Privacy Shield &amp; Secure Input" data-zh="永久隐私护栏与安全输入检测">Privacy Shield &amp; Secure Input</h3>
+            <p
+              data-en="1Password, Bitwarden, KeePassXC, Dashlane, LastPass, Keychain Access, Passwords, and System Settings are permanently blocked by exact Bundle ID/name, alongside hit-testing, IsSecureEventInputEnabled(), and AXSecureTextField."
+              data-zh="按精确 Bundle ID / 应用名永久屏蔽 1Password、Bitwarden、KeePassXC、钥匙串访问、密码与系统设置；结合坐标命中检测、IsSecureEventInputEnabled() 与 AXSecureTextField 防误触。"
+            >
+              1Password, Bitwarden, KeePassXC, Dashlane, LastPass, Keychain Access, Passwords, and System Settings are permanently blocked by exact Bundle ID/name, alongside hit-testing, IsSecureEventInputEnabled(), and AXSecureTextField.
+            </p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag" data-en="Read-Only Gate" data-zh="只读硬隔离">Read-Only Gate</span>
+            <h3 data-en="--read-only &amp; Fail-Closed Confirm" data-zh="--read-only 只读与 Fail-Closed 熔断">--read-only &amp; Fail-Closed Confirm</h3>
+            <p
+              data-en="--read-only hides 11 mutating tools and hard-rejects them with READ_ONLY_MODE while keeping opendive_stop available. High-risk actions in headless MCP return CONFIRMATION_REQUIRED immediately instead of hanging."
+              data-zh="--read-only 隐藏并硬拒 11 个写操作工具（READ_ONLY_MODE），保留 opendive_stop 急停。无头 MCP 遇高危确认立即返回 CONFIRMATION_REQUIRED，绝不挂起等待。"
+            >
+              --read-only hides 11 mutating tools and hard-rejects them with READ_ONLY_MODE while keeping opendive_stop available. High-risk actions in headless MCP return CONFIRMATION_REQUIRED immediately instead of hanging.
+            </p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag" data-en="Outbound Redaction" data-zh="出站脱敏">Outbound Redaction</span>
+            <h3 data-en="Automatic Secret Scrubbing" data-zh="高置信度密钥自动脱敏">Automatic Secret Scrubbing</h3>
+            <p
+              data-en="Window titles, AX labels/values, SoM summaries, and history queries redact sk-..., sk-ant-..., ghp_..., github_pat_..., AKIA..., Bearer tokens, and private key headers to [REDACTED_SECRET]."
+              data-zh="窗口标题、AX 控件文本、SoM 摘要与历史查询自动将 sk-...、sk-ant-...、ghp_...、github_pat_...、AKIA...、Bearer 与私钥头替换为 [REDACTED_SECRET]。"
+            >
+              Window titles, AX labels/values, SoM summaries, and history queries redact sk-..., sk-ant-..., ghp_..., github_pat_..., AKIA..., Bearer tokens, and private key headers to [REDACTED_SECRET].
+            </p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag green" data-en="Desktop App HUD" data-zh="桌面端确认环">Desktop App HUD</span>
+            <h3 data-en="In-Place Confirm Ring &amp; Zero Mic" data-zh="原地 Confirm Ring 与零隐式开麦">In-Place Confirm Ring &amp; Zero Mic</h3>
+            <p
+              data-en="In OpenDive.app, high-impact actions pause at a radial ConfirmRingPanel right at target coordinates with Esc × 2 abort. Microphone capture is strictly manual-only."
+              data-zh="在 OpenDive.app 中，高危操作会在目标坐标原地弹出径向 ConfirmRingPanel 确认环，支持双击 Esc 急停；麦克风严格仅手动开启。"
+            >
+              In OpenDive.app, high-impact actions pause at a radial ConfirmRingPanel right at target coordinates with Esc × 2 abort. Microphone capture is strictly manual-only.
+            </p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag" data-en="0600 SQLite &amp; CryptoKit" data-zh="本地隔离与强校验">0600 SQLite &amp; CryptoKit</span>
+            <h3 data-en="Local Memory, DisplayFence &amp; Updates" data-zh="0600 记忆库、切窗熔断与 SHA-256 更新">Local Memory, DisplayFence &amp; Updates</h3>
+            <p
+              data-en="Owner-only 0600 SQLite memory/history with Incognito isolation, DisplayFrameFence stale-click aborts, strict loopback CSRF checks, and streaming CryptoKit SHA-256 app updates."
+              data-zh="仅当前用户可读的 0600 SQLite 记忆与历史（支持无痕隔离）、DisplayFrameFence 切窗防误点熔断、本地回环 CSRF 防护及流式 CryptoKit SHA-256 更新校验。"
+            >
+              Owner-only 0600 SQLite memory/history with Incognito isolation, DisplayFrameFence stale-click aborts, strict loopback CSRF checks, and streaming CryptoKit SHA-256 app updates.
+            </p>
+          </article>
+        </div>
+
+        <div class="caveat-note">
+          <strong data-en="Image Privacy &amp; macOS 15+ Permission Note:" data-zh="截图隐私与 macOS 15+ 权限重启提示：">Image Privacy &amp; macOS 15+ Permission Note:</strong>
+          <span
+            data-en="includeImage: true is off by default — when enabled, screenshot pixels are returned as an MCP image content block and cannot be regex-redacted. After granting Screen Recording &amp; Accessibility in System Settings → Privacy &amp; Security to your MCP host (Claude Desktop, Cursor, or Terminal), restart the host app on macOS 15+ so TCC refreshes."
+            data-zh="includeImage: true 默认关闭；开启后截图像素会作为 MCP image 内容块返回，无法对像素做正则脱敏。在「系统设置 → 隐私与安全性」为 MCP 宿主应用（Claude Desktop / Cursor / 终端）授予录屏与辅助功能权限后，请在 macOS 15+ 上重启宿主应用以刷新 TCC 缓存。"
+          >
+            includeImage: true is off by default — when enabled, screenshot pixels are returned as an MCP image content block and cannot be regex-redacted. After granting Screen Recording &amp; Accessibility in System Settings → Privacy &amp; Security to your MCP host (Claude Desktop, Cursor, or Terminal), restart the host app on macOS 15+ so TCC refreshes.
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Demo Media Stage (Desktop App Preserved) -->
     <section id="demo" class="section">
       <div class="container">
         <div class="section-header">
-          <span class="section-eyebrow" data-en="Live Walkthrough" data-zh="实机演示与界面预览">Live Walkthrough</span>
-          <h2 data-en="See the 4-Channel Engine & Liquid Glass HUD in Action" data-zh="1080p 实机演示：四通道极速引擎与原生液态玻璃 HUD">
-            See the 4-Channel Engine &amp; Liquid Glass HUD in Action
+          <span class="section-eyebrow" data-en="Desktop App Live Walkthrough" data-zh="桌面应用实机演示与界面预览">Desktop App Live Walkthrough</span>
+          <h2 data-en="See the Liquid Glass HUD &amp; 4-Tab Control Center" data-zh="1080p 实机演示：原生液态玻璃 HUD 与 4-Tab 工作台">
+            See the Liquid Glass HUD &amp; 4-Tab Control Center
           </h2>
           <p
-            data-en="Watch real-time desktop control, zero-focus browser DOM execution, Confirm Ring safety gating, and the 4-Tab Apple Porcelain Light workspace."
+            data-en="Watch real-time desktop control, zero-focus browser DOM execution, Confirm Ring safety gating, and the Apple Porcelain Light workspace."
             data-zh="直观体验毫秒级桌面操控、Chrome/Arc 无焦点 DOM 直连、原地 Confirm Ring 安全确认环与 Apple 瓷白浅色 4-Tab 工作台。"
           >
-            Watch real-time desktop control, zero-focus browser DOM execution, Confirm Ring safety gating, and the 4-Tab Apple Porcelain Light workspace.
+            Watch real-time desktop control, zero-focus browser DOM execution, Confirm Ring safety gating, and the Apple Porcelain Light workspace.
           </p>
         </div>
 
@@ -196,8 +1159,8 @@
             <span data-en="1080p Recorded Demo · Automatically switches EN/ZH track with language toggle" data-zh="1080p 实录演示视频 · 切换页面语言自动切换中文/英文配音与字幕版本">
               1080p Recorded Demo · Automatically switches EN/ZH track with language toggle
             </span>
-            <a href="#install" style="color: var(--accent); font-weight: 600;" data-en="Install in 30 seconds ↓" data-zh="30 秒快速安装 ↓">
-              Install in 30 seconds ↓
+            <a href="#install" style="color: var(--accent); font-weight: 600;" data-en="Install OpenDive.app in 30s ↓" data-zh="30 秒安装桌面应用 ↓">
+              Install OpenDive.app in 30s ↓
             </a>
           </div>
 
@@ -206,7 +1169,7 @@
               <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-shot-tab="console" data-en="Control Center" data-zh="4-Tab 控制中心">
                 Control Center
               </button>
-              <button class="tab-btn" type="button" role="tab" aria-selected="false" data-shot-tab="overlay" data-en="Confirm Ring & Privacy Shield" data-zh="悬浮 HUD 与确认环">
+              <button class="tab-btn" type="button" role="tab" aria-selected="false" data-shot-tab="overlay" data-en="Confirm Ring &amp; Privacy Shield" data-zh="悬浮 HUD 与确认环">
                 Confirm Ring &amp; Privacy Shield
               </button>
               <button class="tab-btn" type="button" role="tab" aria-selected="false" data-shot-tab="benchmark" data-en="4-Channel Benchmarks" data-zh="四通道效能与榜单">
@@ -236,165 +1199,12 @@
       </div>
     </section>
 
-    <!-- 4-Channel Hybrid Speed Section -->
-    <section id="benchmarks" class="section">
-      <div class="container">
-        <div class="section-header">
-          <span class="section-eyebrow" data-en="4-Channel Hybrid Architecture" data-zh="四通道混合加速引擎">4-Channel Hybrid Architecture</span>
-          <h2 data-en="2–30× Faster Than Pure-Vision Screenshot Loops" data-zh="比纯视觉循环截屏快 2–30 倍">
-            2–30× Faster Than Pure-Vision Screenshot Loops
-          </h2>
-          <p
-            data-en="OpenDive refuses to burn 30–60s waiting on redundant VLM turns for routine desktop tasks. It routes every request through the fastest deterministic channel available."
-            data-zh="日常桌面操控不必每次都等 30–60 秒的纯视觉多轮截图推理。OpenDive 会自动将任务路由至最快的确定性执行通道。"
-          >
-            OpenDive refuses to burn 30–60s waiting on redundant VLM turns for routine desktop tasks. It routes every request through the fastest deterministic channel available.
-          </p>
-        </div>
-
-        <div class="speed-card">
-          <div class="speed-list">
-            <div class="speed-row">
-              <div class="speed-label">
-                <strong data-en="Channel 1 · Fast-Path & Slash Macros" data-zh="通道 1 · 本地 Fast-Path 与参数化宏">Channel 1 · Fast-Path &amp; Slash Macros</strong>
-                <span data-en="0-LLM local AX + App Playbooks + /macro arg" data-zh="0 次大模型调用 · 本地 AX 控件匹配与宏回放">0-LLM local AX + App Playbooks + /macro arg</span>
-              </div>
-              <div class="speed-track"><div class="speed-fill fast" style="width: 6%;"></div></div>
-              <div class="speed-metric" data-en="359 ms (0-LLM)" data-zh="359 ms（零模型）">359 ms (0-LLM)</div>
-            </div>
-
-            <div class="speed-row">
-              <div class="speed-label">
-                <strong data-en="Channel 2 · Chrome / Arc CDP DOM" data-zh="通道 2 · Chrome / Arc CDP 无焦点通道">Channel 2 · Chrome / Arc CDP DOM</strong>
-                <span data-en="Direct browser DOM inspection without stealing focus" data-zh="直连浏览器 DOM，后台执行不抢占当前窗口焦点">Direct browser DOM inspection without stealing focus</span>
-              </div>
-              <div class="speed-track"><div class="speed-fill fast" style="width: 4%;"></div></div>
-              <div class="speed-metric" data-en="~10 ms DOM" data-zh="~10 ms DOM">~10 ms DOM</div>
-            </div>
-
-            <div class="speed-row">
-              <div class="speed-label">
-                <strong data-en="Channel 3 · Streaming Batch DSL + Swift Daemon" data-zh="通道 3 · 流式批处理 DSL + Swift 守护进程">Channel 3 · Streaming Batch DSL + Swift Daemon</strong>
-                <span data-en="Persistent native opendive-mac-bridge (<40ms action dispatch)" data-zh="常驻原生 Swift 守护进程（单步动作分发 <40ms）">Persistent native opendive-mac-bridge (&lt;40ms action dispatch)</span>
-              </div>
-              <div class="speed-track"><div class="speed-fill" style="width: 28%;"></div></div>
-              <div class="speed-metric" data-en="2.88 turns / ~15s" data-zh="2.88 轮 / ~15s">2.88 turns / ~15s</div>
-            </div>
-
-            <div class="speed-row">
-              <div class="speed-label">
-                <strong data-en="Channel 4 · 1-Turn HD Ask Screen" data-zh="通道 4 · 单轮高清只读问屏">Channel 4 · 1-Turn HD Ask Screen</strong>
-                <span data-en="CGDisplayIsBuiltin multi-display targeting · zero cursor interference" data-zh="基于 CGDisplayIsBuiltin 多屏定向采集 · 零鼠标干扰">CGDisplayIsBuiltin multi-display targeting · zero cursor interference</span>
-              </div>
-              <div class="speed-track"><div class="speed-fill" style="width: 14%;"></div></div>
-              <div class="speed-metric" data-en="1-turn HD" data-zh="1 轮高清直出">1-turn HD</div>
-            </div>
-
-            <div class="speed-row">
-              <div class="speed-label">
-                <strong data-en="Baseline · Single-Step Vision-Only Loops" data-zh="传统基线 · 单步纯视觉截屏循环">Baseline · Single-Step Vision-Only Loops</strong>
-                <span data-en="Full screenshot + VLM roundtrip on every click/keystroke" data-zh="每次点击与输入都重新截全屏并等待大模型往返">Full screenshot + VLM roundtrip on every click/keystroke</span>
-              </div>
-              <div class="speed-track"><div class="speed-fill baseline" style="width: 100%;"></div></div>
-              <div class="speed-metric" data-en="30–60s+" data-zh="30–60s+">30–60s+</div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Safety & Privacy Section -->
-    <section id="safety" class="section">
-      <div class="container">
-        <div class="section-header">
-          <span class="section-eyebrow" data-en="Built for Your Primary Mac" data-zh="为主力机而生 · 安全与隐私护栏">Built for Your Primary Mac</span>
-          <h2 data-en="Hardened Guardrails Before Every Capture & Click" data-zh="每次抓屏与点击前，都有硬核护栏守门">
-            Hardened Guardrails Before Every Capture &amp; Click
-          </h2>
-          <p
-            data-en="Designed to run safely on your daily-driver MacBook without blind clicks, silent microphone capture, or plaintext data leaks."
-            data-zh="专为每天主力办公的 Mac 打造：绝不盲点、绝不隐式开麦、绝不私传明文密钥或隐私窗口。"
-          >
-            Designed to run safely on your daily-driver MacBook without blind clicks, silent microphone capture, or plaintext data leaks.
-          </p>
-        </div>
-
-        <div class="grid-3">
-          <article class="card">
-            <span class="card-tag green" data-en="Execution Gate" data-zh="原地安全门">Execution Gate</span>
-            <h3 data-en="In-Place Confirm Ring" data-zh="坐标原地 Confirm Ring 确认环">In-Place Confirm Ring</h3>
-            <p
-              data-en="High-impact actions pause and display a radial ConfirmRingPanel right at the target coordinates, backed by 3 approval tiers and Esc × 2 emergency abort."
-              data-zh="高危操作会在目标坐标原地弹出径向 ConfirmRingPanel 确认环，支持三档安全策略与双击 Esc 硬件级急停。"
-            >
-              High-impact actions pause and display a radial ConfirmRingPanel right at the target coordinates, backed by 3 approval tiers and Esc × 2 emergency abort.
-            </p>
-          </article>
-
-          <article class="card">
-            <span class="card-tag green" data-en="Pre-Capture" data-zh="抓屏前置拦截">Pre-Capture</span>
-            <h3 data-en="Pre-Capture Privacy Shield" data-zh="抓屏前隐私护栏（Privacy Shield）">Pre-Capture Privacy Shield</h3>
-            <p
-              data-en="Password managers, private/incognito windows, and custom blocked apps halt capture before pixels ever leave the screen or reach any model."
-              data-zh="密码管理器、浏览器无痕窗口及自定义屏蔽应用会在截图发生前前置熔断，像素绝不离开本机屏幕。"
-            >
-              Password managers, private/incognito windows, and custom blocked apps halt capture before pixels ever leave the screen or reach any model.
-            </p>
-          </article>
-
-          <article class="card">
-            <span class="card-tag green" data-en="Audio Privacy" data-zh="麦克风零偷跑">Audio Privacy</span>
-            <h3 data-en="Zero Implicit Mic" data-zh="严格手动开麦 · 零隐式监听">Zero Implicit Mic</h3>
-            <p
-              data-en="The microphone never activates in the background or on launch. Audio capture starts strictly on explicit user click or push-to-talk."
-              data-zh="软件启动与后台常驻期间绝不静默调用麦克风，语音仅在用户显式点击或按键时开启。"
-            >
-              The microphone never activates in the background or on launch. Audio capture starts strictly on explicit user click or push-to-talk.
-            </p>
-          </article>
-
-          <article class="card">
-            <span class="card-tag" data-en="0600 SQLite" data-zh="0600 本地存储">0600 SQLite</span>
-            <h3 data-en="Local 0600 SQLite Desktop Memory" data-zh="100% 本地 0600 SQLite 个人记忆">Local 0600 SQLite Desktop Memory</h3>
-            <p
-              data-en="Personal context lives in owner-only 0600 memory.sqlite3 on your disk, with automatic secret/API-key regex filtering and Incognito Mode isolation."
-              data-zh="联系人别名、目录偏好与习惯保存在本机仅当前用户可读的 0600 memory.sqlite3 中，内置密钥正则拦截与无痕模式隔离。"
-            >
-              Personal context lives in owner-only 0600 memory.sqlite3 on your disk, with automatic secret/API-key regex filtering and Incognito Mode isolation.
-            </p>
-          </article>
-
-          <article class="card">
-            <span class="card-tag" data-en="CryptoKit" data-zh="强校验更新">CryptoKit</span>
-            <h3 data-en="Hardened In-App Updater" data-zh="SHA-256 流式校验安全更新器">Hardened In-App Updater</h3>
-            <p
-              data-en="Native Swift InAppUpdater enforces a 302-hop domain allowlist and streaming CryptoKit SHA-256 verification against SHA256SUMS.txt before swapping OpenDive.app."
-              data-zh="原生 Swift 更新器强制校验 302 重定向白名单，并使用 CryptoKit 对照 SHA256SUMS.txt 流式核验哈希后才替换应用。"
-            >
-              Native Swift InAppUpdater enforces a 302-hop domain allowlist and streaming CryptoKit SHA-256 verification against SHA256SUMS.txt before swapping OpenDive.app.
-            </p>
-          </article>
-
-          <article class="card">
-            <span class="card-tag" data-en="Display Fence" data-zh="防误点熔断">Display Fence</span>
-            <h3 data-en="DisplayFrameFence & CSRF Guard" data-zh="界面突变熔断 & 本地防 CSRF">DisplayFrameFence &amp; CSRF Guard</h3>
-            <p
-              data-en="Perceptual pgrid1 frame fingerprinting aborts stale clicks if you switch windows mid-flight, while local HTTP/WS routes enforce strict loopback Host/Origin checks."
-              data-zh="基于 pgrid1 感知指纹在切窗瞬间熔断过期点击；本地服务强制校验回环 Host/Origin 防止跨站 CSRF。"
-            >
-              Perceptual pgrid1 frame fingerprinting aborts stale clicks if you switch windows mid-flight, while local HTTP/WS routes enforce strict loopback Host/Origin checks.
-            </p>
-          </article>
-        </div>
-      </div>
-    </section>
-
     <!-- Live Companion & Open Model / MCP Ecosystem -->
     <section id="features" class="section">
       <div class="container">
         <div class="section-header">
-          <span class="section-eyebrow" data-en="Live Companion & Open Ecosystem" data-zh="全双工实时陪伴与开放生态">Live Companion &amp; Open Ecosystem</span>
-          <h2 data-en="Voice Dynamic Island, Open BYOK Models & Bidirectional MCP" data-zh="顶部灵动岛实时陪伴、全模型 BYOK 与双向 MCP">
+          <span class="section-eyebrow" data-en="Live Companion &amp; Open Ecosystem" data-zh="全双工实时陪伴与开放生态">Live Companion &amp; Open Ecosystem</span>
+          <h2 data-en="Voice Dynamic Island, Open BYOK Models &amp; Bidirectional MCP" data-zh="顶部灵动岛实时陪伴、全模型 BYOK 与双向 MCP">
             Voice Dynamic Island, Open BYOK Models &amp; Bidirectional MCP
           </h2>
           <p
@@ -419,7 +1229,7 @@
 
           <article class="card">
             <span class="card-tag" data-en="Open BYOK" data-zh="开放模型自由选">Open BYOK</span>
-            <h3 data-en="DeepSeek, Claude, GPT, Gemini & Local Ollama" data-zh="支持 DeepSeek / Claude / GPT / Gemini / 本地 Ollama">DeepSeek, Claude, GPT, Gemini &amp; Local Ollama</h3>
+            <h3 data-en="DeepSeek, Claude, GPT, Gemini &amp; Local Ollama" data-zh="支持 DeepSeek / Claude / GPT / Gemini / 本地 Ollama">DeepSeek, Claude, GPT, Gemini &amp; Local Ollama</h3>
             <p
               data-en="No vendor lock-in or mandatory cloud subscription. Adaptive Model Router pairs each task category with Balanced, Fast, Cost-Saving, or Accurate policies."
               data-zh="不绑定单一厂商订阅，支持自带密钥与自适应模型路由（均衡 / 极速 / 省钱 / 高精度），本地 Ollama 亦可离线运行。"
@@ -441,31 +1251,31 @@
 
           <article class="card">
             <span class="card-tag" data-en="Bidirectional MCP" data-zh="双向 MCP">Bidirectional MCP</span>
-            <h3 data-en="12-Tool MCP Server + Stdio/SSE MCP Client" data-zh="内置 12 工具 MCP 服务端 + 外部 MCP 客户端">12-Tool MCP Server + Stdio/SSE MCP Client</h3>
+            <h3 data-en="19-Tool MCP Server + Stdio/SSE MCP Client" data-zh="19 工具 MCP 服务端 + 外部 MCP 客户端">19-Tool MCP Server + Stdio/SSE MCP Client</h3>
             <p
-              data-en="Expose OpenDive desktop control to Claude Code, Cursor, or Codex via JSON-RPC 2.0 Stdio MCP, while calling external stdio/SSE MCP tools directly inside OpenDive workflows."
-              data-zh="既可通过 12 工具 JSON-RPC 2.0 Stdio MCP Server 供 Claude Code / Cursor / Codex 调用，也能在工作流中直连外部 stdio/SSE MCP 工具。"
+              data-en="Expose OpenDive desktop control to Claude Desktop, Cursor, Claude Code, or Codex via opendive-mcp@1.1.0 (npm, Official MCP Registry &amp; Glama), while calling external stdio/SSE MCP tools directly inside OpenDive workflows."
+              data-zh="通过 opendive-mcp@1.1.0（已上线 npm、Official MCP Registry 与 Glama）供 Claude Desktop / Cursor / Claude Code / Codex 调用，也能在工作流中直连外部 stdio/SSE MCP 工具。"
             >
-              Expose OpenDive desktop control to Claude Code, Cursor, or Codex via JSON-RPC 2.0 Stdio MCP, while calling external stdio/SSE MCP tools directly inside OpenDive workflows.
+              Expose OpenDive desktop control to Claude Desktop, Cursor, Claude Code, or Codex via opendive-mcp@1.1.0 (npm, Official MCP Registry &amp; Glama), while calling external stdio/SSE MCP tools directly inside OpenDive workflows.
             </p>
           </article>
         </div>
       </div>
     </section>
 
-    <!-- Install & First-Run Gatekeeper Note -->
+    <!-- Install & First-Run Gatekeeper Note (Desktop App Preserved) -->
     <section id="install" class="section">
       <div class="container">
         <div class="section-header">
-          <span class="section-eyebrow" data-en="Quick Install" data-zh="快速安装">Quick Install</span>
-          <h2 data-en="Get Running on macOS 14+ in Under a Minute" data-zh="一分钟内启动你的开源桌面助手">
-            Get Running on macOS 14+ in Under a Minute
+          <span class="section-eyebrow" data-en="Desktop App Install" data-zh="独立桌面应用安装">Desktop App Install</span>
+          <h2 data-en="Install OpenDive.app v1.1.0 on macOS 14+" data-zh="一分钟内启动自包含 OpenDive.app v1.1.0">
+            Install OpenDive.app v1.1.0 on macOS 14+
           </h2>
           <p
-            data-en="Self-contained arm64 .app bundle with embedded Node.js runtime and Swift bridge — no Xcode or Homebrew Node setup required."
-            data-zh="完全自包含的 arm64 菜单栏应用，已内置 Node.js 运行时与原生 Swift 桥接程序，无需安装 Xcode 或配置开发环境。"
+            data-en="Self-contained arm64 .app bundle with embedded Node.js runtime and prebuilt Swift bridge — no Xcode or Homebrew Node setup required. Also exposes opendive-mcp CLI."
+            data-zh="完全自包含的 arm64 菜单栏应用，已内置 Node.js 运行时与预编译 Swift 桥接程序，无需安装 Xcode，并自动暴露 opendive-mcp CLI。"
           >
-            Self-contained arm64 .app bundle with embedded Node.js runtime and Swift bridge — no Xcode or Homebrew Node setup required.
+            Self-contained arm64 .app bundle with embedded Node.js runtime and prebuilt Swift bridge — no Xcode or Homebrew Node setup required. Also exposes opendive-mcp CLI.
           </p>
         </div>
 
@@ -473,8 +1283,8 @@
           <div class="card">
             <span class="card-tag" data-en="Option 1 · Homebrew Cask" data-zh="方式一 · Homebrew Cask">Option 1 · Homebrew Cask</span>
             <h3 data-en="Install via tony-sha/tap" data-zh="通过 Homebrew 一键安装">Install via tony-sha/tap</h3>
-            <p data-en="Recommended for terminal users and easy cask upgrades." data-zh="推荐终端用户使用，方便后续一键升级。">
-              Recommended for terminal users and easy cask upgrades.
+            <p data-en="Recommended for terminal users; bundles opendive-mcp with zero extra setup." data-zh="推荐终端用户使用，同时暴露包内 opendive-mcp 命令行。">
+              Recommended for terminal users; bundles opendive-mcp with zero extra setup.
             </p>
             <div class="code-box">
               <code>brew tap tony-sha/tap &amp;&amp; brew install --cask opendive</code>
@@ -491,7 +1301,7 @@
           </div>
 
           <div class="card">
-            <span class="card-tag" data-en="Option 2 · Signed DMG" data-zh="方式二 · 直接下载 DMG">Option 2 · Signed DMG</span>
+            <span class="card-tag" data-en="Option 2 · Release DMG" data-zh="方式二 · 直接下载 DMG">Option 2 · Release DMG</span>
             <h3 data-en="Download OpenDive-v1.1.0-arm64.dmg" data-zh="下载 OpenDive-v1.1.0-arm64.dmg">Download OpenDive-v1.1.0-arm64.dmg</h3>
             <p
               data-en="Verify SHA256SUMS.txt, drag OpenDive.app into /Applications, and press Control + Space anywhere."
@@ -502,7 +1312,7 @@
             <div>
               <a
                 class="btn-primary"
-                href="https://github.com/tony-sha/opendive/releases/latest"
+                href="https://github.com/tony-sha/opendive/releases/download/v1.1.0/OpenDive-v1.1.0-arm64.dmg"
                 target="_blank"
                 rel="noopener noreferrer"
                 data-en="Download from GitHub Releases"
@@ -517,10 +1327,10 @@
         <div class="notice-box">
           <h4 data-en="First-Run macOS Gatekeeper Tip" data-zh="首次启动 macOS Gatekeeper 放行提示">First-Run macOS Gatekeeper Tip</h4>
           <p
-            data-en="Locally signed open-source builds are not yet Apple-notarized. If macOS Gatekeeper blocks the first launch from a browser download, clear the quarantine attribute once in Terminal:"
-            data-zh="开源本地签名构建暂未经过 Apple 公证（Notarization）。若从浏览器下载后首次打开遇到系统拦截提示「无法验证开发者」或「已损坏」，在终端执行一次解除隔离属性即可："
+            data-en="Locally signed open-source .dmg builds are not yet Apple-notarized. If macOS Gatekeeper blocks the first launch from a browser download, clear the quarantine attribute once in Terminal (or use npx -y opendive-mcp, which compiles locally with zero Gatekeeper popup):"
+            data-zh="开源本地签名构建的 .dmg 暂未经过 Apple 公证（Notarization）。若浏览器下载首次打开遇到 Gatekeeper 拦截，请在终端执行一次解除隔离属性（或直接使用本地编译零弹窗的 npx -y opendive-mcp）："
           >
-            Locally signed open-source builds are not yet Apple-notarized. If macOS Gatekeeper blocks the first launch from a browser download, clear the quarantine attribute once in Terminal:
+            Locally signed open-source .dmg builds are not yet Apple-notarized. If macOS Gatekeeper blocks the first launch from a browser download, clear the quarantine attribute once in Terminal (or use npx -y opendive-mcp, which compiles locally with zero Gatekeeper popup):
           </p>
           <div class="code-box">
             <code>xattr -cr /Applications/OpenDive.app</code>
@@ -541,11 +1351,15 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div data-en="OpenDive v1.1.0 · MIT License · Built natively for macOS 14+ Apple Silicon" data-zh="OpenDive v1.1.0 · MIT 开源协议 · 专为 macOS 14+ Apple Silicon 原生打造">
-        OpenDive v1.1.0 · MIT License · Built natively for macOS 14+ Apple Silicon
+      <div data-en="OpenDive v1.1.0 · opendive-mcp · MIT License · macOS 14+ Apple Silicon" data-zh="OpenDive v1.1.0 · opendive-mcp · MIT 开源协议 · macOS 14+ Apple Silicon">
+        OpenDive v1.1.0 · opendive-mcp · MIT License · macOS 14+ Apple Silicon
       </div>
       <div class="footer-links">
-        <a href="./skydive-alternative/" data-en="OpenAI Skydive Alternative" data-zh="OpenAI Skydive 对比">OpenAI Skydive Alternative</a>
+        <a href="https://www.npmjs.com/package/opendive-mcp" target="_blank" rel="noopener noreferrer">npm</a>
+        <a href="https://glama.ai/mcp/servers/tony-sha/opendive" target="_blank" rel="noopener noreferrer">Glama</a>
+        <a href="https://github.com/tony-sha/opendive/blob/main/server.json" target="_blank" rel="noopener noreferrer" data-en="MCP Registry" data-zh="MCP Registry">MCP Registry</a>
+        <a href="https://github.com/tony-sha/opendive/blob/main/docs/MCP_ARCHITECTURE_DEEP_DIVE.md" target="_blank" rel="noopener noreferrer" data-en="Architecture Deep Dive" data-zh="架构深潜">Architecture Deep Dive</a>
+        <a href="./skydive-alternative/" data-en="vs Skydive" data-zh="对比 Skydive">vs Skydive</a>
         <a href="https://github.com/tony-sha/opendive" target="_blank" rel="noopener noreferrer">GitHub</a>
         <a href="https://github.com/tony-sha/opendive/releases/latest" target="_blank" rel="noopener noreferrer" data-en="Releases" data-zh="版本下载">Releases</a>
         <a href="sitemap.xml">Sitemap</a>
@@ -554,5 +1368,133 @@
   </footer>
 
   <script src="app.js"></script>
+  <script>
+    (() => {
+      const formatJsonConfig = (ro) => {
+        const args = ro ? '["-y", "opendive-mcp", "--read-only"]' : '["-y", "opendive-mcp"]';
+        return `{\n  "mcpServers": {\n    "opendive": {\n      "command": "npx",\n      "args": ${args}\n    }\n  }\n}`;
+      };
+
+      const CLIENTS = {
+        "claude-desktop": {
+          path: "~/Library/Application Support/Claude/claude_desktop_config.json",
+          hintEn: "Add to Claude Desktop config:",
+          hintZh: "写入 Claude Desktop 配置文件：",
+          snippet: formatJsonConfig
+        },
+        "cursor": {
+          path: ".cursor/mcp.json  or  ~/.cursor/mcp.json",
+          hintEn: "Add to Cursor MCP config:",
+          hintZh: "写入 Cursor MCP 配置文件：",
+          snippet: formatJsonConfig
+        },
+        "claude-code": {
+          path: "Terminal (CLI)",
+          hintEn: "Run once in your terminal:",
+          hintZh: "在终端执行一次即可接入：",
+          snippet: (ro) => ro
+            ? "claude mcp add opendive -- npx -y opendive-mcp --read-only"
+            : "claude mcp add opendive -- npx -y opendive-mcp"
+        },
+        "codex": {
+          path: "~/.codex/config.toml",
+          hintEn: "Add to Codex CLI TOML config:",
+          hintZh: "写入 Codex CLI TOML 配置：",
+          snippet: (ro) => {
+            const args = ro
+              ? '["-y", "opendive-mcp", "--read-only"]'
+              : '["-y", "opendive-mcp"]';
+            return `[mcp_servers.opendive]\ncommand = "npx"\nargs = ${args}`;
+          }
+        }
+      };
+
+      let activeClient = "claude-desktop";
+      let readOnlyMode = false;
+
+      const hintEl = document.getElementById("mcp-config-hint");
+      const pathEl = document.getElementById("mcp-config-path");
+      const codeEl = document.getElementById("mcp-config-code");
+      const roBtn = document.getElementById("ro-toggle");
+      const copyBtn = document.getElementById("mcp-copy-btn");
+      const tabs = document.querySelectorAll(".client-tab");
+
+      function getLang() {
+        return document.documentElement.getAttribute("data-lang") === "zh" ? "zh" : "en";
+      }
+
+      function renderConfig() {
+        const cfg = CLIENTS[activeClient];
+        if (!cfg || !codeEl || !pathEl || !hintEl) return;
+        const lang = getLang();
+        hintEl.textContent = lang === "zh" ? cfg.hintZh : cfg.hintEn;
+        pathEl.textContent = cfg.path;
+        codeEl.textContent = cfg.snippet(readOnlyMode);
+      }
+
+      tabs.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const client = btn.getAttribute("data-client");
+          if (!client || !CLIENTS[client]) return;
+          activeClient = client;
+          tabs.forEach((t) => {
+            const active = t === btn;
+            t.classList.toggle("active", active);
+            t.setAttribute("aria-selected", String(active));
+          });
+          renderConfig();
+        });
+      });
+
+      if (roBtn) {
+        roBtn.addEventListener("click", () => {
+          readOnlyMode = !readOnlyMode;
+          roBtn.setAttribute("aria-pressed", String(readOnlyMode));
+          renderConfig();
+        });
+      }
+
+      if (copyBtn && codeEl) {
+        copyBtn.addEventListener("click", () => {
+          const text = codeEl.textContent || "";
+          const done = () => {
+            const lang = getLang();
+            copyBtn.classList.add("copied");
+            copyBtn.textContent = lang === "zh" ? "已复制!" : "Copied!";
+            window.setTimeout(() => {
+              copyBtn.classList.remove("copied");
+              copyBtn.textContent = getLang() === "zh" ? "复制配置" : "Copy Config";
+            }, 1800);
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done).catch(() => {
+              const ta = document.createElement("textarea");
+              ta.value = text;
+              ta.style.position = "fixed";
+              ta.style.opacity = "0";
+              document.body.appendChild(ta);
+              ta.select();
+              try { document.execCommand("copy"); done(); } finally { document.body.removeChild(ta); }
+            });
+          } else {
+            const ta = document.createElement("textarea");
+            ta.value = text;
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            try { document.execCommand("copy"); done(); } finally { document.body.removeChild(ta); }
+          }
+        });
+      }
+
+      new MutationObserver(() => renderConfig()).observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-lang"]
+      });
+
+      renderConfig();
+    })();
+  </script>
 </body>
 </html>
