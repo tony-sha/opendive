@@ -9,10 +9,10 @@
     <a href="https://tony-sha.github.io/opendive/?lang=zh"><img src="https://img.shields.io/badge/%E5%AE%98%E7%BD%91-OpenDive%20Website-2563eb?style=flat-square" alt="官方网站" /></a>
     <a href="./README.md"><img src="https://img.shields.io/badge/lang-English-0ea5e9?style=flat-square" alt="English" /></a>
     <a href="./README.zh-CN.md"><img src="https://img.shields.io/badge/lang-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-38bdf8?style=flat-square" alt="简体中文" /></a>
-    <a href="https://www.npmjs.com/package/opendive-mcp"><img src="https://img.shields.io/badge/npm-opendive--mcp%401.2.0-cb3837?style=flat-square&logo=npm&logoColor=white" alt="npm 包 opendive-mcp@1.2.0" /></a>
+    <a href="https://www.npmjs.com/package/opendive-mcp"><img src="https://img.shields.io/badge/npm-opendive--mcp%401.3.0-cb3837?style=flat-square&logo=npm&logoColor=white" alt="npm 包 opendive-mcp@1.3.0" /></a>
     <a href="https://glama.ai/mcp/servers/tony-sha/opendive"><img src="https://glama.ai/mcp/servers/tony-sha/opendive/badges/score.svg" alt="OpenDive Glama 评分" /></a>
     <a href="./server.json"><img src="https://img.shields.io/badge/MCP%20Registry-io.github.tony--sha%2Fopendive-4f46e5?style=flat-square" alt="Official MCP Registry" /></a>
-    <a href="https://github.com/tony-sha/opendive/releases/tag/v1.2.0"><img src="https://img.shields.io/badge/release-v1.2.0-10b981?style=flat-square" alt="Release v1.2.0" /></a>
+    <a href="https://github.com/tony-sha/opendive/releases/tag/v1.3.0"><img src="https://img.shields.io/badge/release-v1.3.0-10b981?style=flat-square" alt="Release v1.3.0" /></a>
     <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-1e293b?style=flat-square" alt="macOS 14+ Apple Silicon" />
   </p>
 
@@ -31,7 +31,7 @@
     &nbsp;·&nbsp;
     <strong><a href="https://glama.ai/mcp/servers/tony-sha/opendive">Glama Inspector</a></strong>
     &nbsp;·&nbsp;
-    <strong><a href="https://github.com/tony-sha/opendive/releases/download/v1.2.0/OpenDive-v1.2.0-arm64.dmg">下载 .dmg</a></strong>
+    <strong><a href="https://github.com/tony-sha/opendive/releases/download/v1.3.0/OpenDive-v1.3.0-arm64.dmg">下载 .dmg</a></strong>
     &nbsp;·&nbsp;
     <a href="https://tony-sha.github.io/opendive/?lang=zh">官方网站</a>
     &nbsp;·&nbsp;
@@ -40,7 +40,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/assets/opendive-mcp-overview.svg" alt="OpenDive v1.2.0 — macOS 原生 Computer-Use MCP Server 架构图、实测耗时与 20 工具摘要" width="100%" />
+  <img src="docs/assets/opendive-mcp-overview.svg" alt="OpenDive v1.3.0 — macOS 原生 Computer-Use MCP Server 架构图、实测耗时与 20 工具摘要" width="100%" />
 </p>
 
 <p align="center">
@@ -64,7 +64,7 @@
 
 ## MCP Server 快速接入
 
-> **发版状态：** `opendive-mcp@1.2.0` 已正式发布至 [npm](https://www.npmjs.com/package/opendive-mcp)，Official MCP Registry 清单（`server.json`，`io.github.tony-sha/opendive`）通过 [`.github/workflows/publish-mcp-registry.yml`](./.github/workflows/publish-mcp-registry.yml) 自动发布。`v1.2.0` 新增窗口级后台无焦点操控（`opendive_list_windows`、独立单窗截图与 AX 操作，零抢焦点/光标/剪贴板）。也可通过下方源码方式或 `.dmg` / Homebrew Cask 直接使用。
+> **发版状态：** `opendive-mcp@1.3.0` 已正式发布至 [npm](https://www.npmjs.com/package/opendive-mcp)，Official MCP Registry 清单（`server.json`，`io.github.tony-sha/opendive`）通过 [`.github/workflows/publish-mcp-registry.yml`](./.github/workflows/publish-mcp-registry.yml) 自动发布。`v1.3.0` 新增原生 **Pi Coding Agent**（`earendil-works/pi`）扩展包（`pi install npm:opendive-mcp`，12 个进程内精简工具、4 个斜杠命令、跨 `/reload` 持久化只读模式、内置 `opendive-macos` Skill），并延续 `v1.2.0` 窗口级后台无焦点操控（`opendive_list_windows`、独立单窗截图与 AX 操作，零抢焦点/光标/剪贴板）。也可通过下方源码方式或 `.dmg` / Homebrew Cask 直接使用。
 
 ### 一键配置（`npx -y opendive-mcp`）
 
@@ -354,7 +354,7 @@ npx -y opendive-mcp --read-only
 
 ### 方式一：直接下载 `.dmg`（推荐，无需 Xcode 和 Node.js）
 
-1. 前往 **[GitHub Releases](https://github.com/tony-sha/opendive/releases/latest)** 下载 **`OpenDive-v1.2.0-arm64.dmg`**（支持 Apple Silicon `arm64`，macOS 14+）。
+1. 前往 **[GitHub Releases](https://github.com/tony-sha/opendive/releases/latest)** 下载 **`OpenDive-v1.3.0-arm64.dmg`**（支持 Apple Silicon `arm64`，macOS 14+）。
 2. 可选对照 `SHA256SUMS.txt` 校验哈希，双击打开 `.dmg` 并将 **`OpenDive.app`** 拖入 **`Applications`（应用程序）**。
 3. **首次打开 Gatekeeper 放行说明**：
    > **提示：** 当前发布构建使用本地 / ad-hoc 签名，尚未经过 Apple `Developer ID Application` 公证（Notarization）。从浏览器下载后首次打开如遇 Gatekeeper 拦截，请在终端执行一次解除隔离属性：
@@ -389,7 +389,7 @@ npm test
 npm run test:smoke
 npm run eval
 
-# 编译安装全自包含 OpenDive.app 并生成 native/macos/build/OpenDive-v1.2.0-arm64.dmg
+# 编译安装全自包含 OpenDive.app 并生成 native/macos/build/OpenDive-v1.3.0-arm64.dmg
 OPENDIVE_INSTALL_APP=1 npm run mac:dmg
 ```
 

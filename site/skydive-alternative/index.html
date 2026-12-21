@@ -6,7 +6,7 @@
   <title>OpenDive vs OpenAI Skydive &amp; Computer-Use MCP Agents on macOS</title>
   <meta
     name="description"
-    content="Honest technical comparison between OpenDive v1.2.0 (zero-install opendive-mcp + window-scoped background control + native Swift daemon + anti-injection Shield), OpenAI Skydive (closed/waitlist), and generic pure-vision clones on macOS."
+    content="Honest technical comparison between OpenDive v1.3.0 (zero-install opendive-mcp + native Pi Agent extension + window-scoped background control + native Swift daemon + anti-injection Shield), OpenAI Skydive (closed/waitlist), and generic pure-vision clones on macOS."
   />
   <meta
     name="keywords"
@@ -21,7 +21,7 @@
   <meta property="og:title" content="OpenDive vs OpenAI Skydive &amp; Computer-Use MCP Agents on macOS" />
   <meta
     property="og:description"
-    content="Compare OpenDive v1.2.0 (npx -y opendive-mcp, 20 annotated tools, window-scoped background control, Privacy Shield &amp; terminal anti-injection blocking), OpenAI Skydive, and pure-vision clones."
+    content="Compare OpenDive v1.3.0 (npx -y opendive-mcp, pi install npm:opendive-mcp, 20 annotated tools, window-scoped background control, Privacy Shield &amp; terminal anti-injection blocking), OpenAI Skydive, and pure-vision clones."
   />
   <meta property="og:url" content="https://tony-sha.github.io/opendive/skydive-alternative/" />
   <meta property="og:image" content="https://tony-sha.github.io/opendive/media/social-preview.png" />
@@ -31,7 +31,7 @@
   <meta name="twitter:title" content="OpenDive vs OpenAI Skydive &amp; Computer-Use MCP Agents on macOS" />
   <meta
     name="twitter:description"
-    content="Zero-install opendive-mcp@1.2.0 + native Swift macOS alternative to OpenAI Skydive. 20 annotated tools, background window control, Privacy Shield, anti-injection blocking, MIT."
+    content="Zero-install opendive-mcp@1.3.0 + native Pi Agent extension + native Swift macOS alternative to OpenAI Skydive. 20 annotated tools, background window control, Privacy Shield, anti-injection blocking, MIT."
   />
   <meta name="twitter:image" content="https://tony-sha.github.io/opendive/media/social-preview.png" />
 
@@ -71,8 +71,8 @@
   data-base-path=".."
   data-title-en="OpenDive vs OpenAI Skydive &amp; Computer-Use MCP Agents on macOS"
   data-title-zh="OpenDive 对比 OpenAI Skydive 与纯视觉桌面 Agent（含零安装 MCP 对比）"
-  data-desc-en="Honest technical comparison between OpenDive v1.2.0 (zero-install opendive-mcp + window-scoped background control + native Swift daemon + anti-injection Shield), OpenAI Skydive (closed/waitlist), and generic pure-vision clones on macOS."
-  data-desc-zh="从零安装 MCP 入口、后台无焦点窗口操控、防注入纵深安全、执行速度、macOS 原生融合与隐私护栏六个维度，客观对比 OpenDive v1.2.0、OpenAI Skydive 及泛复刻桌面 Agent。"
+  data-desc-en="Honest technical comparison between OpenDive v1.3.0 (zero-install opendive-mcp + native Pi Agent extension + window-scoped background control + native Swift daemon + anti-injection Shield), OpenAI Skydive (closed/waitlist), and generic pure-vision clones on macOS."
+  data-desc-zh="从零安装 MCP/Pi 入口、后台无焦点窗口操控、防注入纵深安全、执行速度、macOS 原生融合与隐私护栏六个维度，客观对比 OpenDive v1.3.0、OpenAI Skydive 及泛复刻桌面 Agent。"
 >
   <header class="site-nav">
     <div class="container nav-inner">
@@ -110,13 +110,13 @@
   <main>
     <section class="hero">
       <div class="container">
-        <div class="hero-badge" data-en="Technical Comparison · OpenDive v1.2.0 &amp; opendive-mcp" data-zh="技术架构对比 · OpenDive v1.2.0 与 opendive-mcp">
-          Technical Comparison · OpenDive v1.2.0 &amp; opendive-mcp
+        <div class="hero-badge" data-en="Technical Comparison · OpenDive v1.3.0 &amp; opendive-mcp" data-zh="技术架构对比 · OpenDive v1.3.0 与 opendive-mcp">
+          Technical Comparison · OpenDive v1.3.0 &amp; opendive-mcp
         </div>
 
         <div class="trust-strip">
           <a href="https://www.npmjs.com/package/opendive-mcp" target="_blank" rel="noopener noreferrer">
-            <img src="https://img.shields.io/badge/npm-opendive--mcp%401.2.0-cb3837?style=flat-square&amp;logo=npm&amp;logoColor=white" alt="npm opendive-mcp@1.2.0" />
+            <img src="https://img.shields.io/badge/npm-opendive--mcp%401.3.0-cb3837?style=flat-square&amp;logo=npm&amp;logoColor=white" alt="npm opendive-mcp@1.3.0" />
           </a>
           <a href="https://glama.ai/mcp/servers/tony-sha/opendive" target="_blank" rel="noopener noreferrer">
             <img src="https://glama.ai/mcp/servers/tony-sha/opendive/badges/score.svg" alt="OpenDive Glama Score" />
@@ -129,10 +129,10 @@
 
         <p
           class="hero-sub"
-          data-en="Unlike closed waitlist apps or fragile pure-vision clones, OpenDive v1.2.0 uniquely ships both a zero-install Computer-Use MCP Server (npx -y opendive-mcp) with window-scoped background control (zero focus, cursor, or clipboard theft) and default anti-injection defense, plus a native Swift Liquid Glass desktop app."
-          data-zh="不同于闭源 Waitlist 客户端或脆弱的纯视觉泛复刻项目，OpenDive v1.2.0 独有零安装 Computer-Use MCP Server（npx -y opendive-mcp），支持窗口级后台无焦点操控（零抢焦点/光标/剪贴板）与默认防提示词注入安全架构，并附带原生 Swift 液态玻璃桌面应用。"
+          data-en="Unlike closed waitlist apps or fragile pure-vision clones, OpenDive v1.3.0 uniquely ships a zero-install Computer-Use MCP Server (npx -y opendive-mcp), a native Pi Coding Agent extension (pi install npm:opendive-mcp), window-scoped background control (zero focus, cursor, or clipboard theft) and default anti-injection defense, plus a native Swift Liquid Glass desktop app."
+          data-zh="不同于闭源 Waitlist 客户端或脆弱的纯视觉泛复刻项目，OpenDive v1.3.0 独有零安装 Computer-Use MCP Server（npx -y opendive-mcp）、原生 Pi Coding Agent 扩展（pi install npm:opendive-mcp）、窗口级后台无焦点操控（零抢焦点/光标/剪贴板）与默认防提示词注入安全架构，并附带原生 Swift 液态玻璃桌面应用。"
         >
-          Unlike closed waitlist apps or fragile pure-vision clones, OpenDive v1.2.0 uniquely ships both a zero-install Computer-Use MCP Server (npx -y opendive-mcp) with window-scoped background control (zero focus, cursor, or clipboard theft) and default anti-injection defense, plus a native Swift Liquid Glass desktop app.
+          Unlike closed waitlist apps or fragile pure-vision clones, OpenDive v1.3.0 uniquely ships a zero-install Computer-Use MCP Server (npx -y opendive-mcp), a native Pi Coding Agent extension (pi install npm:opendive-mcp), window-scoped background control (zero focus, cursor, or clipboard theft) and default anti-injection defense, plus a native Swift Liquid Glass desktop app.
         </p>
 
         <div class="cmd-bar">
@@ -159,13 +159,13 @@
           </a>
           <a
             class="btn-secondary"
-            href="https://github.com/tony-sha/opendive/releases/download/v1.2.0/OpenDive-v1.2.0-arm64.dmg"
+            href="https://github.com/tony-sha/opendive/releases/download/v1.3.0/OpenDive-v1.3.0-arm64.dmg"
             target="_blank"
             rel="noopener noreferrer"
-            data-en="Download DMG v1.2.0"
-            data-zh="下载 DMG v1.2.0"
+            data-en="Download DMG v1.3.0"
+            data-zh="下载 DMG v1.3.0"
           >
-            Download DMG v1.2.0
+            Download DMG v1.3.0
           </a>
           <a
             class="btn-secondary"
@@ -196,10 +196,10 @@
             <span class="card-tag" data-en="Zero-Install MCP" data-zh="零安装 MCP 入口">Zero-Install MCP</span>
             <h3 data-en="One Line: npx -y opendive-mcp" data-zh="一行命令即连主流 AI 客户端">One Line: npx -y opendive-mcp</h3>
             <p
-              data-en="Published on npm (opendive-mcp@1.2.0), Official MCP Registry (io.github.tony-sha/opendive), and Glama. Compiles OpenDiveBridge.swift locally on first run with zero Gatekeeper popup."
-              data-zh="已正式上线 npm（opendive-mcp@1.2.0）、Official MCP Registry（io.github.tony-sha/opendive）与 Glama；首次启动本机异步编译 OpenDiveBridge.swift，零 Gatekeeper 隔离弹窗。"
+              data-en="Published on npm (opendive-mcp@1.3.0), Official MCP Registry (io.github.tony-sha/opendive), and Glama. Compiles OpenDiveBridge.swift locally on first run with zero Gatekeeper popup."
+              data-zh="已正式上线 npm（opendive-mcp@1.3.0）、Official MCP Registry（io.github.tony-sha/opendive）与 Glama；首次启动本机异步编译 OpenDiveBridge.swift，零 Gatekeeper 隔离弹窗。"
             >
-              Published on npm (opendive-mcp@1.2.0), Official MCP Registry (io.github.tony-sha/opendive), and Glama. Compiles OpenDiveBridge.swift locally on first run with zero Gatekeeper popup.
+              Published on npm (opendive-mcp@1.3.0), Official MCP Registry (io.github.tony-sha/opendive), and Glama. Compiles OpenDiveBridge.swift locally on first run with zero Gatekeeper popup.
             </p>
           </article>
 
@@ -242,8 +242,8 @@
             <thead>
               <tr>
                 <th data-en="Dimension" data-zh="评估维度">Dimension</th>
-                <th class="col-opendive" data-en="OpenDive v1.2.0 (opendive-mcp + Native Swift)" data-zh="OpenDive v1.2.0（opendive-mcp + 原生 Swift）">
-                  OpenDive v1.2.0 (opendive-mcp + Native Swift)
+                <th class="col-opendive" data-en="OpenDive v1.3.0 (opendive-mcp + Native Swift)" data-zh="OpenDive v1.3.0（opendive-mcp + 原生 Swift）">
+                  OpenDive v1.3.0 (opendive-mcp + Native Swift)
                 </th>
                 <th data-en="OpenAI Skydive (Closed / Waitlist)" data-zh="OpenAI Skydive（闭源 / Waitlist 内测）">
                   OpenAI Skydive (Closed / Waitlist)
@@ -256,8 +256,8 @@
             <tbody>
               <tr>
                 <td><strong data-en="Zero-Install MCP Server" data-zh="零安装 MCP Server 入口">Zero-Install MCP Server</strong></td>
-                <td class="col-opendive" data-en="npx -y opendive-mcp (v1.2.0 on npm, Official MCP Registry io.github.tony-sha/opendive &amp; Glama). 20 annotated tools with background window control for Claude Desktop, Cursor, Claude Code &amp; Codex. Local swiftc cache avoids Gatekeeper quarantine." data-zh="npx -y opendive-mcp（已上线 npm、Official MCP Registry 与 Glama）。20 个带注解工具（支持后台无焦点窗口操控）直连 Claude Desktop / Cursor / Claude Code / Codex；本地 swiftc 编译零 Gatekeeper 弹窗。">
-                  npx -y opendive-mcp (v1.2.0 on npm, Official MCP Registry io.github.tony-sha/opendive &amp; Glama). 20 annotated tools with background window control for Claude Desktop, Cursor, Claude Code &amp; Codex. Local swiftc cache avoids Gatekeeper quarantine.
+                <td class="col-opendive" data-en="npx -y opendive-mcp &amp; pi install npm:opendive-mcp (v1.3.0 on npm, Official MCP Registry io.github.tony-sha/opendive &amp; Glama). 20 annotated MCP tools / 12 curated Pi tools with background window control for Claude Desktop, Cursor, Claude Code, Codex &amp; Pi Agent. Local swiftc cache avoids Gatekeeper quarantine." data-zh="npx -y opendive-mcp 与 pi install npm:opendive-mcp（已上线 npm、Official MCP Registry 与 Glama）。20 个带注解 MCP 工具 / 12 个精简 Pi 工具（支持后台无焦点窗口操控）直连 Claude Desktop / Cursor / Claude Code / Codex / Pi Agent；本地 swiftc 编译零 Gatekeeper 弹窗。">
+                  npx -y opendive-mcp &amp; pi install npm:opendive-mcp (v1.3.0 on npm, Official MCP Registry io.github.tony-sha/opendive &amp; Glama). 20 annotated MCP tools / 12 curated Pi tools with background window control for Claude Desktop, Cursor, Claude Code, Codex &amp; Pi Agent. Local swiftc cache avoids Gatekeeper quarantine.
                 </td>
                 <td data-en="No public stdio MCP server or self-hosted registry package; closed client behind waitlist." data-zh="无公开 stdio MCP Server 或自托管包，仍为封闭 Waitlist 客户端。">
                   No public stdio MCP server or self-hosted registry package; closed client behind waitlist.
@@ -398,10 +398,10 @@
               5. How do I install the desktop app and handle Gatekeeper?
             </h3>
             <p
-              data-en="Install via Homebrew (brew tap tony-sha/tap && brew install --cask opendive) or download OpenDive-v1.2.0-arm64.dmg from GitHub Releases. Locally signed builds are not yet Apple-notarized, so run xattr -cr /Applications/OpenDive.app once in Terminal if Gatekeeper warns on first launch — or use npx -y opendive-mcp with zero Gatekeeper prompt."
-              data-zh="可通过 Homebrew（brew tap tony-sha/tap && brew install --cask opendive）安装，或从 GitHub Releases 下载 OpenDive-v1.2.0-arm64.dmg。因开源本地签名包暂未做 Apple 公证，首次从浏览器下载打开如遇拦截，执行一次 xattr -cr /Applications/OpenDive.app 即可放行；或直接使用零弹窗的 npx -y opendive-mcp。"
+              data-en="Install via Homebrew (brew tap tony-sha/tap && brew install --cask opendive) or download OpenDive-v1.3.0-arm64.dmg from GitHub Releases. Locally signed builds are not yet Apple-notarized, so run xattr -cr /Applications/OpenDive.app once in Terminal if Gatekeeper warns on first launch — or use npx -y opendive-mcp with zero Gatekeeper prompt."
+              data-zh="可通过 Homebrew（brew tap tony-sha/tap && brew install --cask opendive）安装，或从 GitHub Releases 下载 OpenDive-v1.3.0-arm64.dmg。因开源本地签名包暂未做 Apple 公证，首次从浏览器下载打开如遇拦截，执行一次 xattr -cr /Applications/OpenDive.app 即可放行；或直接使用零弹窗的 npx -y opendive-mcp。"
             >
-              Install via Homebrew (brew tap tony-sha/tap &amp;&amp; brew install --cask opendive) or download OpenDive-v1.2.0-arm64.dmg from GitHub Releases. Locally signed builds are not yet Apple-notarized, so run xattr -cr /Applications/OpenDive.app once in Terminal if Gatekeeper warns on first launch — or use npx -y opendive-mcp with zero Gatekeeper prompt.
+              Install via Homebrew (brew tap tony-sha/tap &amp;&amp; brew install --cask opendive) or download OpenDive-v1.3.0-arm64.dmg from GitHub Releases. Locally signed builds are not yet Apple-notarized, so run xattr -cr /Applications/OpenDive.app once in Terminal if Gatekeeper warns on first launch — or use npx -y opendive-mcp with zero Gatekeeper prompt.
             </p>
           </article>
         </div>
@@ -411,8 +411,8 @@
     <section class="section">
       <div class="container">
         <div class="glass-stage" style="text-align: center; padding: 32px 24px;">
-          <h2 style="margin: 0 0 12px;" data-en="Try OpenDive v1.2.0 via MCP or Desktop App" data-zh="立即通过 MCP 或桌面应用体验 OpenDive v1.2.0">
-            Try OpenDive v1.2.0 via MCP or Desktop App
+          <h2 style="margin: 0 0 12px;" data-en="Try OpenDive v1.3.0 via MCP or Desktop App" data-zh="立即通过 MCP 或桌面应用体验 OpenDive v1.3.0">
+            Try OpenDive v1.3.0 via MCP or Desktop App
           </h2>
           <p style="margin: 0 auto 22px; max-width: 640px; color: var(--text-secondary);" data-en="MIT-licensed, published on npm &amp; Official MCP Registry, plus self-contained Apple Silicon .app bundle." data-zh="MIT 开源协议，已上线 npm 与 Official MCP Registry，并提供自包含 Apple Silicon 应用包。">
             MIT-licensed, published on npm &amp; Official MCP Registry, plus self-contained Apple Silicon .app bundle.
@@ -442,13 +442,13 @@
             </a>
             <a
               class="btn-secondary"
-              href="https://github.com/tony-sha/opendive/releases/download/v1.2.0/OpenDive-v1.2.0-arm64.dmg"
+              href="https://github.com/tony-sha/opendive/releases/download/v1.3.0/OpenDive-v1.3.0-arm64.dmg"
               target="_blank"
               rel="noopener noreferrer"
-              data-en="Download DMG v1.2.0"
-              data-zh="下载 DMG v1.2.0"
+              data-en="Download DMG v1.3.0"
+              data-zh="下载 DMG v1.3.0"
             >
-              Download DMG v1.2.0
+              Download DMG v1.3.0
             </a>
             <a
               class="btn-secondary"
@@ -468,8 +468,8 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div data-en="OpenDive v1.2.0 · opendive-mcp · MIT License · Open-Source macOS Skydive Alternative" data-zh="OpenDive v1.2.0 · opendive-mcp · MIT 开源协议 · 面向 macOS 的开源 Skydive 平替">
-        OpenDive v1.2.0 · opendive-mcp · MIT License · Open-Source macOS Skydive Alternative
+      <div data-en="OpenDive v1.3.0 · opendive-mcp · MIT License · Open-Source macOS Skydive Alternative" data-zh="OpenDive v1.3.0 · opendive-mcp · MIT 开源协议 · 面向 macOS 的开源 Skydive 平替">
+        OpenDive v1.3.0 · opendive-mcp · MIT License · Open-Source macOS Skydive Alternative
       </div>
       <div class="footer-links">
         <a href="../" data-en="Home" data-zh="首页">Home</a>
