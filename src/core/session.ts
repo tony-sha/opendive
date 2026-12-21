@@ -11,7 +11,7 @@ import {
   type BrowserTabInfo
 } from "../adapters/browser-bridge.js";
 import type { CdpBridgeOptions } from "../adapters/cdp-bridge.js";
-import type { CaptureSnapshotOptions, DesktopAdapter } from "../adapters/types.js";
+import type { CaptureSnapshotOptions, DesktopAdapter, ListWindowsOptions } from "../adapters/types.js";
 import type { McpClientManager } from "../mcp/client.js";
 import { DemoOpenDiveProvider } from "../providers/demo.js";
 import type { ProviderDescriptor } from "../providers/discovery.js";
@@ -26,10 +26,12 @@ import {
   MCP_DEFAULT_BLOCKED_BUNDLE_IDS,
   MCP_DEFAULT_BLOCKED_EXACT_APP_NAMES,
   normalizeAppGuardrailsConfig,
+  PRIVATE_WINDOW_TITLE_SUBSTRINGS,
   PROTECTED_EXACT_APP_NAMES,
   resolveGuardrailsPath,
   type AppGuardrailsConfig
 } from "./app-guardrails.js";
+import { BACKGROUND_CONTROL_ERROR_CODES } from "./background-errors.js";
 import {
   formatPlaybookForPrompt,
   matchAppPlaybook
@@ -144,7 +146,8 @@ import {
   type OpenDiveEventType,
   type OpenDiveMacro,
   type OpenDiveSettings,
-  type Point
+  type Point,
+  type WindowInfo
 } from "./types.js";
 
 export type HeadlessConfirmationMode = "interactive" | "fail_closed";
@@ -170,43 +173,50 @@ export interface DesktopSessionOptions {
   mcpSecurityProfile?: McpSecurityProfile;
 }
 
+export interface AtomicActionTargetOptions {
+  windowId?: string;
+  pid?: number;
+  background?: boolean;
+  pageId?: string;
+}
+
 export type AtomicActionInput =
-  | {
+  | ({
       kind: "click";
       elementId?: string;
       x?: number;
       y?: number;
       button?: "left" | "right" | "middle";
       clicks?: number;
-    }
-  | {
+    } & AtomicActionTargetOptions)
+  | ({
       kind: "type";
       text: string;
       elementId?: string;
       x?: number;
       y?: number;
       submit?: boolean;
-    }
-  | {
+    } & AtomicActionTargetOptions)
+  | ({
       kind: "press_key";
       key: string;
       modifiers?: string[];
-    }
-  | {
+    } & AtomicActionTargetOptions)
+  | ({
       kind: "scroll";
       deltaY: number;
       deltaX?: number;
       x?: number;
       y?: number;
-    }
-  | {
+    } & AtomicActionTargetOptions)
+  | ({
       kind: "open_app";
       app: string;
-    }
-  | {
+    } & AtomicActionTargetOptions)
+  | ({
       kind: "open_url";
       url: string;
-    };
+    } & AtomicActionTargetOptions);
 
 export interface AtomicActionResult {
   ok: boolean;
@@ -214,6 +224,7 @@ export interface AtomicActionResult {
   method?: string;
   channel?: HistoryStepChannel;
   code?: string;
+  requiresForeground?: boolean;
   reason?: string;
   durationMs: number;
   target?: Point;
@@ -293,6 +304,9 @@ export class DesktopSession extends EventEmitter {
   private sessionStartMs = Date.now();
   private commandBatchSeq = 0;
   private lastSnapshot: DesktopSnapshot | null = null;
+  private readonly windowSnapshots = new Map<string, DesktopSnapshot>();
+  private readonly windowFrameFences = new Map<string, DisplayFrameFence>();
+  private static readonly MAX_WINDOW_SNAPSHOTS = 16;
   private lastCursor: Point = { x: 640, y: 360 };
   private currentAccelHits: AccelHits = createEmptyAccelHits();
   private activeHistoryTaskId: string | null = null;
@@ -655,8 +669,133 @@ export class DesktopSession extends EventEmitter {
       blockedAppNames: Array.from(
         new Set([...(effective.blockedExactAppNames ?? []), ...(effective.blockedApps ?? [])])
       ),
-      blockedTitlePatterns: []
+      blockedTitlePatterns: [...PRIVATE_WINDOW_TITLE_SUBSTRINGS]
     });
+  }
+
+  private setWindowSnapshot(windowId: string, snapshot: DesktopSnapshot): void {
+    const key = windowId.trim();
+    if (!key) return;
+    if (this.windowSnapshots.has(key)) {
+      this.windowSnapshots.delete(key);
+    }
+    this.windowSnapshots.set(key, snapshot);
+    while (this.windowSnapshots.size > DesktopSession.MAX_WINDOW_SNAPSHOTS) {
+      const oldestKey = this.windowSnapshots.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.windowSnapshots.delete(oldestKey);
+    }
+  }
+
+  private getWindowSnapshot(windowId: string): DesktopSnapshot | undefined {
+    const key = windowId.trim();
+    if (!key) return undefined;
+    const existing = this.windowSnapshots.get(key);
+    if (!existing) return undefined;
+    // Refresh LRU position
+    this.windowSnapshots.delete(key);
+    this.windowSnapshots.set(key, existing);
+    return existing;
+  }
+
+  private getOrCreateWindowFrameFence(windowId: string): DisplayFrameFence {
+    const key = windowId.trim();
+    const existing = this.windowFrameFences.get(key);
+    if (existing) {
+      this.windowFrameFences.delete(key);
+      this.windowFrameFences.set(key, existing);
+      return existing;
+    }
+    const created = new DisplayFrameFence();
+    this.windowFrameFences.set(key, created);
+    while (this.windowFrameFences.size > DesktopSession.MAX_WINDOW_SNAPSHOTS) {
+      const oldestKey = this.windowFrameFences.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.windowFrameFences.delete(oldestKey);
+    }
+    return created;
+  }
+
+  /**
+   * Lists desktop windows with secondary filtering through `getEffectiveAppGuardrails()`
+   * and `checkPrivacyShield()`, masking protected window titles and bounds.
+   */
+  async listWindows(options?: ListWindowsOptions): Promise<WindowInfo[]> {
+    const rawWindows: WindowInfo[] = this.adapter.listWindows
+      ? await this.adapter.listWindows(options)
+      : this.lastSnapshot?.windows
+        ? [...this.lastSnapshot.windows]
+        : this.adapter.getFrontmostWindow
+          ? (() => [])()
+          : [];
+
+    if (!this.adapter.listWindows && rawWindows.length === 0 && this.adapter.getFrontmostWindow) {
+      const fm = await this.adapter.getFrontmostWindow().catch(() => null);
+      if (fm) rawWindows.push(fm);
+    }
+
+    const guardrails = this.getEffectiveAppGuardrails();
+    const appFilter = options?.app?.trim().toLowerCase() ?? "";
+    const includeMinimized = options?.includeMinimized !== false;
+    const includePrivacyBlocked = Boolean(options?.includePrivacyBlocked);
+    const mcpProfile = this.mcpSecurityProfile;
+
+    const out: WindowInfo[] = [];
+    for (const win of rawWindows) {
+      if (!includeMinimized && win.minimized) {
+        continue;
+      }
+      if (appFilter) {
+        const appLower = (win.app ?? "").toLowerCase();
+        const bidLower = (win.bundleId ?? "").toLowerCase();
+        if (!appLower.includes(appFilter) && !bidLower.includes(appFilter)) {
+          continue;
+        }
+      }
+
+      const privacy = checkPrivacyShield(win, this.settings.privacyShield);
+      const guardrail = evaluateAppGuardrailDetail(
+        {
+          appName: win.app,
+          bundleId: win.bundleId,
+          windowTitle: win.title
+        },
+        guardrails
+      );
+      const allowListBlocked =
+        Boolean(mcpProfile?.enabled && mcpProfile.allowApps && mcpProfile.allowApps.length > 0) &&
+        !mcpProfile!.allowApps!.some((rule) => {
+          const r = rule.trim().toLowerCase();
+          if (!r) return false;
+          const b = (win.bundleId ?? "").trim().toLowerCase();
+          const a = (win.app ?? "").trim().toLowerCase().replace(/\.app$/i, "");
+          return (b && (b === r || (r.includes(".") && b.includes(r)))) || (a && a === r.replace(/\.app$/i, ""));
+        });
+
+      const isBlocked =
+        Boolean(win.privacyBlocked) ||
+        privacy.blocked ||
+        guardrail.decision === "block" ||
+        allowListBlocked;
+
+      if (isBlocked) {
+        if (includePrivacyBlocked) {
+          out.push({
+            ...win,
+            title: "",
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            privacyBlocked: true
+          });
+        }
+        continue;
+      }
+
+      out.push({ ...win });
+    }
+    return out;
   }
 
   setAppGuardrails(config: AppGuardrailsConfig): void {
@@ -752,7 +891,16 @@ export class DesktopSession extends EventEmitter {
     }
     const { signal: _signal, ...captureOverrides } = overrideOptions ?? {};
     const guardrails = this.getEffectiveAppGuardrails();
-    if (this.adapter.getFrontmostWindow) {
+    const isBackground =
+      Boolean(captureOverrides.background) ||
+      Boolean(
+        (captureOverrides.windowId || captureOverrides.pid !== undefined) &&
+          captureOverrides.background !== false
+      );
+    const targetWindowKey = captureOverrides.windowId?.trim() || "";
+
+    // Only run foreground preFrontmost probe for foreground captures
+    if (!isBackground && this.adapter.getFrontmostWindow) {
       const preFrontmost = await this.adapter.getFrontmostWindow().catch(() => null);
       if (signal?.aborted) {
         throw createAbortError(signal);
@@ -799,28 +947,39 @@ export class DesktopSession extends EventEmitter {
     }
 
     const isFastest = this.settings.modelSpeed === "Fastest";
-    const snap = await this.adapter.captureSnapshot(this.settings.drawCursorInVideo, {
-      maxImageEdge: isFastest ? 1280 : 1440,
-      jpegQuality: isFastest ? 0.55 : 0.68,
-      somEnabled: this.settings.somEnabled ?? true,
-      focusWindowCrop: captureOverrides.cropRegion
-        ? (captureOverrides.focusWindowCrop ?? false)
-        : (this.settings.focusWindowCrop ?? true),
-      includeSecondaryDisplays: Boolean(this.settings.includeSecondaryDisplays),
-      privacyShield: this.settings.privacyShield,
-      guardrails,
-      ...captureOverrides
-    });
+    const snap = await this.adapter.captureSnapshot(
+      isBackground ? false : this.settings.drawCursorInVideo,
+      {
+        maxImageEdge: isFastest ? 1280 : 1440,
+        jpegQuality: isFastest ? 0.55 : 0.68,
+        somEnabled: this.settings.somEnabled ?? true,
+        focusWindowCrop: isBackground
+          ? false
+          : captureOverrides.cropRegion
+            ? (captureOverrides.focusWindowCrop ?? false)
+            : (this.settings.focusWindowCrop ?? true),
+        includeSecondaryDisplays: isBackground
+          ? false
+          : Boolean(this.settings.includeSecondaryDisplays),
+        privacyShield: this.settings.privacyShield,
+        guardrails,
+        ...captureOverrides,
+        ...(isBackground ? { background: true, allowGlobalFallback: false } : {})
+      }
+    );
     if (signal?.aborted) {
       throw createAbortError(signal);
     }
-    const privacy = checkPrivacyShield(snap.frontmostWindow, this.settings.privacyShield);
+    const effectiveTargetWindow = isBackground
+      ? (snap.targetWindow ?? snap.frontmostWindow)
+      : snap.frontmostWindow;
+    const privacy = checkPrivacyShield(effectiveTargetWindow, this.settings.privacyShield);
     const guardrail = !privacy.blocked
       ? evaluateAppGuardrailDetail(
           {
-            appName: snap.frontmostWindow?.app,
-            bundleId: snap.frontmostWindow?.bundleId,
-            windowTitle: snap.frontmostWindow?.title
+            appName: effectiveTargetWindow?.app,
+            bundleId: effectiveTargetWindow?.bundleId,
+            windowTitle: effectiveTargetWindow?.title
           },
           guardrails
         )
@@ -830,8 +989,8 @@ export class DesktopSession extends EventEmitter {
       snap.privacyBlocked = {
         reason:
           (privacy.blocked ? privacy.reason : guardrail?.reason) ?? "Privacy Shield active",
-        app: (privacy.blocked ? privacy.app : snap.frontmostWindow?.app) ?? "Unknown",
-        bundleId: privacy.blocked ? privacy.bundleId : snap.frontmostWindow?.bundleId
+        app: (privacy.blocked ? privacy.app : effectiveTargetWindow?.app) ?? "Unknown",
+        bundleId: privacy.blocked ? privacy.bundleId : effectiveTargetWindow?.bundleId
       };
       // Redact frame & elements when privacy shield or app guardrail block is active
       snap.frameDataUrl = undefined;
@@ -841,6 +1000,19 @@ export class DesktopSession extends EventEmitter {
     } else if (captureOverrides.cropRegion && !snap.cropRegion) {
       snap.cropRegion = captureOverrides.cropRegion;
     }
+
+    if (isBackground) {
+      const slotKey = targetWindowKey || snap.targetWindow?.id || "";
+      if (slotKey) {
+        this.setWindowSnapshot(slotKey, snap);
+        if (!snap.privacyBlocked) {
+          this.getOrCreateWindowFrameFence(slotKey).recordSnapshot(snap);
+        }
+      }
+      // Strictly never overwrite foreground lastSnapshot, lastCursor, or frameFence
+      return snap;
+    }
+
     if (!snap.privacyBlocked) {
       this.frameFence.recordSnapshot(snap);
     }
@@ -1527,7 +1699,7 @@ export class DesktopSession extends EventEmitter {
                 ...this.clipboardOptions,
                 frontmostWindow: snapshot.frontmostWindow,
                 privacyShield: this.settings.privacyShield,
-                guardrails: this.getAppGuardrails()
+                guardrails: this.getEffectiveAppGuardrails()
               }));
             if (clipCtx.available) {
               turn1ClipboardBlock = formatClipboardForPrompt(clipCtx);
@@ -3172,7 +3344,7 @@ export class DesktopSession extends EventEmitter {
     const tStart = performance.now();
     const rawDesc = `browser.${actionSpec.action}${actionSpec.browser ? `:${actionSpec.browser}` : ""}`;
     this.setLabel(label);
-    const guardrails = this.getAppGuardrails();
+    const guardrails = this.getEffectiveAppGuardrails();
     const frontmostWindow = this.lastSnapshot?.frontmostWindow ?? null;
     const guardEval = evaluateBrowserBridgeGuardrail({
       browser: actionSpec.browser,
@@ -3864,7 +4036,7 @@ export class DesktopSession extends EventEmitter {
       !skipObserve &&
       (cmd.kind === "text" ||
         (isSendChordPre && isMessagingOrMailApp(snapshot.frontmostWindow)));
-    const blockedAppsForFocus = this.getAppGuardrails().blockedApps;
+    const blockedAppsForFocus = this.getEffectiveAppGuardrails().blockedApps;
     const focusedStateOpts = blockedAppsForFocus.length > 0 ? { blockedApps: blockedAppsForFocus } : undefined;
     const preFocusedState: PostActionSnapshot | null =
       shouldVerifyPostAction && this.adapter.getFocusedState
@@ -4109,25 +4281,81 @@ export class DesktopSession extends EventEmitter {
       };
     }
 
-    // Look up unredacted element from internal lastSnapshot cache BEFORE any fresh observe
-    const cachedElement =
-      "elementId" in action && typeof action.elementId === "string" && action.elementId.trim()
-        ? this.lastSnapshot?.elements.find((e) => e.id === action.elementId!.trim())
+    const isBackground =
+      Boolean(action.background) ||
+      Boolean((action.windowId || action.pid !== undefined) && action.background !== false);
+    const requestedWindowId =
+      typeof action.windowId === "string" && action.windowId.trim()
+        ? action.windowId.trim()
         : undefined;
+    const requestedPid =
+      typeof action.pid === "number" && Number.isInteger(action.pid) ? action.pid : undefined;
 
-    if ("elementId" in action && typeof action.elementId === "string" && action.elementId.trim() && !cachedElement) {
+    // Background open_app / open_url steal focus — fail closed immediately
+    if (isBackground && (action.kind === "open_app" || action.kind === "open_url")) {
       return {
         ok: false,
         action: action.kind,
-        code: "EXECUTION_ERROR",
-        reason: `Element ID not found in current snapshot: ${action.elementId}`,
+        method: "requires_foreground",
+        code: BACKGROUND_CONTROL_ERROR_CODES.REQUIRES_FOREGROUND,
+        requiresForeground: true,
+        reason: `${action.kind} requires foreground activation and cannot run in background mode`,
         durationMs: elapsed()
       };
     }
 
+    // Look up unredacted element strictly from the matching window cache BEFORE fresh observe
+    const requestedElementId =
+      "elementId" in action && typeof action.elementId === "string" && action.elementId.trim()
+        ? action.elementId.trim()
+        : undefined;
+    const cachedElement = requestedElementId
+      ? isBackground
+        ? requestedWindowId
+          ? this.getWindowSnapshot(requestedWindowId)?.elements.find(
+              (e) => e.id === requestedElementId
+            )
+          : undefined
+        : this.lastSnapshot?.elements.find((e) => e.id === requestedElementId)
+      : undefined;
+
+    if (requestedElementId) {
+      if (!cachedElement) {
+        return {
+          ok: false,
+          action: action.kind,
+          code: isBackground
+            ? BACKGROUND_CONTROL_ERROR_CODES.STALE_OR_MISMATCHED_ELEMENT
+            : "EXECUTION_ERROR",
+          reason: isBackground
+            ? `Element ID "${requestedElementId}" not found in background window "${requestedWindowId ?? "unknown"}" snapshot`
+            : `Element ID not found in current snapshot: ${requestedElementId}`,
+          durationMs: elapsed()
+        };
+      }
+      if (
+        isBackground &&
+        requestedWindowId &&
+        cachedElement.windowId !== requestedWindowId
+      ) {
+        return {
+          ok: false,
+          action: action.kind,
+          code: BACKGROUND_CONTROL_ERROR_CODES.STALE_OR_MISMATCHED_ELEMENT,
+          reason: `Element ID "${requestedElementId}" belongs to window "${cachedElement.windowId ?? "unknown"}", not "${requestedWindowId}"`,
+          durationMs: elapsed()
+        };
+      }
+    }
+
     let snapshot: DesktopSnapshot;
     try {
-      snapshot = await this.observe({ signal });
+      snapshot = await this.observe({
+        signal,
+        ...(requestedWindowId ? { windowId: requestedWindowId } : {}),
+        ...(requestedPid !== undefined ? { pid: requestedPid } : {}),
+        ...(isBackground ? { background: true, allowGlobalFallback: false } : {})
+      });
     } catch (err) {
       if (signal.aborted) {
         return {
@@ -4141,12 +4369,50 @@ export class DesktopSession extends EventEmitter {
       throw err;
     }
 
-    // Prefer fresh element with the same ID if still present (raw unredacted), else fall back to cached if same window
+    const effectiveTargetWindow = isBackground
+      ? (snapshot.targetWindow ?? snapshot.frontmostWindow)
+      : snapshot.frontmostWindow;
+    const resolvedWindowId = requestedWindowId ?? effectiveTargetWindow?.id;
+    const resolvedPid = requestedPid ?? effectiveTargetWindow?.pid;
+
+    if (
+      isBackground &&
+      requestedWindowId &&
+      effectiveTargetWindow?.id &&
+      effectiveTargetWindow.id !== requestedWindowId
+    ) {
+      return {
+        ok: false,
+        action: action.kind,
+        code: BACKGROUND_CONTROL_ERROR_CODES.STALE_OR_MISMATCHED_ELEMENT,
+        reason: `Observed target window "${effectiveTargetWindow.id}" did not match requested "${requestedWindowId}"`,
+        durationMs: elapsed()
+      };
+    }
+
+    // Prefer fresh element with the same ID if still present (raw unredacted), strictly enforcing windowId in background mode
     let resolvedElement = cachedElement;
     if (cachedElement) {
       const freshMatch = snapshot.elements.find((e) => e.id === cachedElement.id);
       if (freshMatch) {
+        if (isBackground && resolvedWindowId && freshMatch.windowId !== resolvedWindowId) {
+          return {
+            ok: false,
+            action: action.kind,
+            code: BACKGROUND_CONTROL_ERROR_CODES.STALE_OR_MISMATCHED_ELEMENT,
+            reason: `Element ID "${cachedElement.id}" matched different window "${freshMatch.windowId ?? "unknown"}"`,
+            durationMs: elapsed()
+          };
+        }
         resolvedElement = freshMatch;
+      } else if (isBackground) {
+        return {
+          ok: false,
+          action: action.kind,
+          code: BACKGROUND_CONTROL_ERROR_CODES.STALE_OR_MISMATCHED_ELEMENT,
+          reason: `Element ID "${cachedElement.id}" is stale in background window "${resolvedWindowId ?? "unknown"}"`,
+          durationMs: elapsed()
+        };
       }
     }
 
@@ -4257,50 +4523,34 @@ export class DesktopSession extends EventEmitter {
 
     this.emitEvent("computer.safety.started", { command: cmd.raw, mode: this.settings.mode });
     let verdict = evaluateCommandSafety(cmd, this.settings.mode, this.settings, snapshot, {
-      lastCursor: this.lastCursor,
+      lastCursor: isBackground ? undefined : this.lastCursor,
       resolvedElement,
       guardrails: effectiveGuardrails,
       mcpSecurityProfile: this.mcpSecurityProfile,
-      targetAppCandidates
+      targetAppCandidates,
+      targetWindow: isBackground ? effectiveTargetWindow : undefined,
+      background: isBackground
     });
 
-    const frontmostGuardrail = evaluateAppGuardrailDetail(
-      {
-        appName: snapshot.frontmostWindow?.app,
-        bundleId: snapshot.frontmostWindow?.bundleId,
-        windowTitle: snapshot.frontmostWindow?.title
-      },
-      effectiveGuardrails
-    );
-    if (frontmostGuardrail.decision === "block") {
-      verdict = {
-        decision: "block",
-        code: "PRIVACY_BLOCKED",
-        reason: frontmostGuardrail.reason ?? "Blocked by app guardrail"
-      };
-    } else if (frontmostGuardrail.decision === "always_confirm" && verdict.decision === "allow") {
-      verdict = {
-        decision: "confirm",
-        code: "CONFIRMATION_REQUIRED",
-        reason: frontmostGuardrail.reason ?? "App guardrail requires confirmation",
-        confirmMs: 6000,
-        target: targetPoint ?? snapshot.cursor
-      };
-    }
-
-    // For opendive_type({ submit: true }), explicitly evaluate Enter-key submit safety in Node
-    // BEFORE dispatching submit: true to the native adapter.
-    if (action.kind === "type" && action.submit === true && verdict.decision === "allow") {
+    // For opendive_type({ submit: true }) or text containing \n / \r, explicitly evaluate
+    // Enter-key submit safety BEFORE dispatching to native adapter / post-text-to-pid.
+    if (
+      action.kind === "type" &&
+      (action.submit === true || /[\r\n]/.test(action.text)) &&
+      verdict.decision === "allow"
+    ) {
       const enterVerdict = evaluateCommandSafety(
         { kind: "press", raw: "press enter", chord: "enter" },
         this.settings.mode,
         this.settings,
         snapshot,
         {
-          lastCursor: this.lastCursor,
+          lastCursor: isBackground ? undefined : this.lastCursor,
           resolvedElement,
           guardrails: effectiveGuardrails,
-          mcpSecurityProfile: this.mcpSecurityProfile
+          mcpSecurityProfile: this.mcpSecurityProfile,
+          targetWindow: isBackground ? effectiveTargetWindow : undefined,
+          background: isBackground
         }
       );
       if (enterVerdict.decision === "block" || enterVerdict.decision === "confirm") {
@@ -4381,14 +4631,37 @@ export class DesktopSession extends EventEmitter {
         case "click": {
           const tx = cmd.x ?? snapshot.cursor.x;
           const ty = cmd.y ?? snapshot.cursor.y;
-          this.inputGuard.recordSyntheticMove(tx, ty);
-          this.lastCursor = { x: Math.round(tx), y: Math.round(ty) };
+          if (!isBackground) {
+            this.inputGuard.recordSyntheticMove(tx, ty);
+            this.lastCursor = { x: Math.round(tx), y: Math.round(ty) };
+          }
           const res = await this.hybridExecutor.dispatchClick(
             this.adapter,
             cmd,
             snapshot,
-            resolvedElement
+            resolvedElement,
+            {
+              ...(resolvedWindowId ? { windowId: resolvedWindowId } : {}),
+              ...(resolvedPid !== undefined ? { pid: resolvedPid } : {}),
+              ...(isBackground ? { background: true, allowGlobalFallback: false } : {}),
+              targetWindow: effectiveTargetWindow,
+              ...(action.pageId ? { pageId: action.pageId } : {})
+            }
           );
+          if (res.ok === false) {
+            return {
+              ok: false,
+              action: "click",
+              method: res.method,
+              channel: res.channel,
+              code: res.code ?? BACKGROUND_CONTROL_ERROR_CODES.REQUIRES_FOREGROUND,
+              ...(res.requiresForeground !== undefined ? { requiresForeground: res.requiresForeground } : {}),
+              reason: res.error ?? "Background click requires foreground activation",
+              target: { x: Math.round(tx), y: Math.round(ty) },
+              ...(resolvedElement ? { elementId: resolvedElement.id } : {}),
+              durationMs: elapsed()
+            };
+          }
           return {
             ok: true,
             action: "click",
@@ -4406,8 +4679,29 @@ export class DesktopSession extends EventEmitter {
             snapshot,
             this.settings.textEventDelayMs,
             resolvedElement,
-            { focusByClick: Boolean(targetPoint && !resolvedElement) }
+            {
+              focusByClick: isBackground ? false : Boolean(targetPoint && !resolvedElement),
+              ...(resolvedWindowId ? { windowId: resolvedWindowId } : {}),
+              ...(resolvedPid !== undefined ? { pid: resolvedPid } : {}),
+              ...(isBackground ? { background: true, allowGlobalFallback: false } : {}),
+              targetWindow: effectiveTargetWindow,
+              ...(action.pageId ? { pageId: action.pageId } : {})
+            }
           );
+          if (res.ok === false) {
+            return {
+              ok: false,
+              action: "type",
+              method: res.method,
+              channel: res.channel,
+              code: res.code ?? BACKGROUND_CONTROL_ERROR_CODES.REQUIRES_FOREGROUND,
+              ...(res.requiresForeground !== undefined ? { requiresForeground: res.requiresForeground } : {}),
+              reason: res.error ?? "Background text input requires foreground activation",
+              ...(targetPoint ? { target: targetPoint } : {}),
+              ...(resolvedElement ? { elementId: resolvedElement.id } : {}),
+              durationMs: elapsed()
+            };
+          }
           return {
             ok: true,
             action: "type",
@@ -4419,6 +4713,50 @@ export class DesktopSession extends EventEmitter {
           };
         }
         case "press": {
+          if (isBackground) {
+            if (!this.adapter.postKeyToPid || !(typeof resolvedPid === "number" && resolvedPid > 1)) {
+              return {
+                ok: false,
+                action: "press_key",
+                method: "requires_foreground",
+                code: BACKGROUND_CONTROL_ERROR_CODES.REQUIRES_FOREGROUND,
+                requiresForeground: true,
+                reason: "Background key press requires postKeyToPid and a valid target PID",
+                durationMs: elapsed()
+              };
+            }
+            const rawKey = action.kind === "press_key" ? action.key.trim() : cmd.chord;
+            const modifiers =
+              action.kind === "press_key" && Array.isArray(action.modifiers)
+                ? action.modifiers.map((m) => String(m).trim()).filter(Boolean)
+                : [];
+            const postRes = await this.adapter.postKeyToPid({
+              pid: resolvedPid,
+              ...(resolvedWindowId ? { windowId: resolvedWindowId } : {}),
+              key: rawKey,
+              ...(modifiers.length > 0 ? { modifiers } : {})
+            });
+            if (!postRes.ok) {
+              return {
+                ok: false,
+                action: "press_key",
+                method: postRes.method ?? "requires_foreground",
+                code: postRes.code ?? BACKGROUND_CONTROL_ERROR_CODES.REQUIRES_FOREGROUND,
+                ...(postRes.requiresForeground !== undefined
+                  ? { requiresForeground: postRes.requiresForeground }
+                  : {}),
+                reason: postRes.error ?? "Background key press failed",
+                durationMs: elapsed()
+              };
+            }
+            return {
+              ok: true,
+              action: "press_key",
+              method: postRes.method ?? "post_to_pid",
+              channel: "ax_direct",
+              durationMs: elapsed()
+            };
+          }
           await this.adapter.pressKey(cmd.chord);
           return {
             ok: true,
@@ -4429,6 +4767,24 @@ export class DesktopSession extends EventEmitter {
           };
         }
         case "scroll": {
+          if (isBackground) {
+            // Strictly never call adapter.move / recordSyntheticMove / lastCursor in background mode
+            await this.adapter.scroll(cmd.dy, cmd.dx, {
+              ...(resolvedWindowId ? { windowId: resolvedWindowId } : {}),
+              ...(resolvedPid !== undefined ? { pid: resolvedPid } : {}),
+              background: true,
+              allowGlobalFallback: false,
+              ...(action.pageId ? { pageId: action.pageId } : {})
+            });
+            return {
+              ok: true,
+              action: "scroll",
+              method: "scroll",
+              channel: "ax_direct",
+              ...(targetPoint ? { target: targetPoint } : {}),
+              durationMs: elapsed()
+            };
+          }
           if (targetPoint) {
             this.inputGuard.recordSyntheticMove(targetPoint.x, targetPoint.y);
             this.lastCursor = { ...targetPoint };
@@ -4445,6 +4801,17 @@ export class DesktopSession extends EventEmitter {
           };
         }
         case "open_app": {
+          if (isBackground) {
+            return {
+              ok: false,
+              action: "open_app",
+              method: "requires_foreground",
+              code: BACKGROUND_CONTROL_ERROR_CODES.REQUIRES_FOREGROUND,
+              requiresForeground: true,
+              reason: "open_app requires foreground activation",
+              durationMs: elapsed()
+            };
+          }
           await this.adapter.openApp(cmd.app);
           return {
             ok: true,
@@ -4455,6 +4822,17 @@ export class DesktopSession extends EventEmitter {
           };
         }
         case "open_url": {
+          if (isBackground) {
+            return {
+              ok: false,
+              action: "open_url",
+              method: "requires_foreground",
+              code: BACKGROUND_CONTROL_ERROR_CODES.REQUIRES_FOREGROUND,
+              requiresForeground: true,
+              reason: "open_url requires foreground activation",
+              durationMs: elapsed()
+            };
+          }
           if (this.adapter.openUrl) {
             await this.adapter.openUrl(cmd.url);
           } else {
@@ -4478,11 +4856,24 @@ export class DesktopSession extends EventEmitter {
           };
       }
     } catch (err) {
+      const errCode =
+        err && typeof err === "object" && typeof (err as { code?: unknown }).code === "string"
+          ? (err as { code: string }).code
+          : undefined;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const isRequiresFg =
+        errCode === BACKGROUND_CONTROL_ERROR_CODES.REQUIRES_FOREGROUND ||
+        errMsg.includes(BACKGROUND_CONTROL_ERROR_CODES.REQUIRES_FOREGROUND);
       return {
         ok: false,
         action: action.kind,
-        code: signal.aborted ? "ABORTED" : "EXECUTION_ERROR",
-        reason: err instanceof Error ? err.message : String(err),
+        code: signal.aborted
+          ? "ABORTED"
+          : isRequiresFg
+            ? BACKGROUND_CONTROL_ERROR_CODES.REQUIRES_FOREGROUND
+            : errCode ?? "EXECUTION_ERROR",
+        ...(isRequiresFg ? { requiresForeground: true } : {}),
+        reason: errMsg,
         durationMs: elapsed()
       };
     }

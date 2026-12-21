@@ -87,6 +87,27 @@ export const PROTECTED_EXACT_APP_NAMES: readonly string[] = [
   "系统偏好设置"
 ];
 
+/**
+ * Plain lowercase window-title substrings synced to native Swift / macOS adapter guardrails
+ * (which perform substring matching rather than regex matching).
+ */
+export const PRIVATE_WINDOW_TITLE_SUBSTRINGS: readonly string[] = [
+  "(incognito)",
+  "(inkognito)",
+  "(private)",
+  "inprivate",
+  "private browsing",
+  "无痕模式",
+  "隐私窗口",
+  "隐私浏览",
+  "私密浏览",
+  "访客模式",
+  "- private",
+  "(guest)",
+  "guest mode",
+  "guest -"
+];
+
 const TARGET_APP_ALIAS_TABLE: Record<string, readonly string[]> = {
   terminal: ["Terminal", "终端", "com.apple.Terminal"],
   "终端": ["Terminal", "终端", "com.apple.Terminal"],
@@ -202,7 +223,13 @@ const DEFAULT_SENSITIVE_PRESETS: AppGuardrailsConfig = {
     "com.apple.keychainaccess",
     "com.apple.Passwords",
     "com.apple.systempreferences",
-    "com.lastpass.LastPass"
+    "com.lastpass.LastPass",
+    "com.apple.securityagent",
+    "com.apple.localauthentication.uiagent",
+    "com.apple.coreservicesuiagent",
+    "com.apple.usernotificationcenter",
+    "com.apple.loginwindow",
+    "com.apple.screensaver.engine"
   ],
   blockedExactAppNames: [
     "Keychain Access",

@@ -39,7 +39,13 @@ export const PROTECTED_BUNDLE_IDS = new Set<string>([
   "me.proton.pass.electron",
   "com.1password.1password",
   "com.agilebits.onepassword7",
-  "org.keepassxc.keepassxc"
+  "org.keepassxc.keepassxc",
+  "com.apple.securityagent",
+  "com.apple.localauthentication.uiagent",
+  "com.apple.coreservicesuiagent",
+  "com.apple.usernotificationcenter",
+  "com.apple.loginwindow",
+  "com.apple.screensaver.engine"
 ]);
 
 const PROTECTED_EXACT_APP_NAME_SET = new Set<string>(
@@ -80,7 +86,12 @@ export const PRIVATE_WINDOW_TITLE_PATTERNS = [
   /\binprivate\b/i,
   /private\s+browsing/i,
   /无痕模式/,
-  /隐私窗口/
+  /隐私窗口/,
+  /隐私浏览/,
+  /私密浏览/,
+  /访客模式/,
+  /\bguest\b/i,
+  /(?:^|\s)[-(]\s*private\s*$/i
 ];
 
 const INPUT_POSTING_KINDS = new Set<OpenDiveCommand["kind"]>([
@@ -389,6 +400,8 @@ export interface SafetyEvaluationContext {
   mcpSecurityProfile?: McpSecurityProfile;
   guardrails?: AppGuardrailsConfig | null;
   targetAppCandidates?: string[];
+  targetWindow?: WindowInfo | null;
+  background?: boolean;
 }
 
 export function isMessagingOrMailApp(win: WindowInfo | null): boolean {
@@ -412,20 +425,41 @@ function getElementCenterPoint(el: AxElement): Point {
   };
 }
 
+function filterElementsForWindow(
+  elements: AxElement[],
+  targetWindowId?: string,
+  strictWindowMatch = false
+): AxElement[] {
+  if (!targetWindowId || !strictWindowMatch) return elements;
+  return elements.filter((el) => el.windowId === targetWindowId);
+}
+
 function findMatchingElementsAt(
   snapshot: DesktopSnapshot,
   cx: number,
   cy: number,
   somId?: number,
-  resolvedElement?: AxElement
+  resolvedElement?: AxElement,
+  targetWindowId?: string,
+  strictWindowMatch = false
 ): AxElement[] {
+  const scopedElements = filterElementsForWindow(
+    snapshot.elements,
+    targetWindowId,
+    strictWindowMatch
+  );
   const hits: AxElement[] = [];
-  if (resolvedElement) hits.push(resolvedElement);
+  if (
+    resolvedElement &&
+    (!strictWindowMatch || !targetWindowId || resolvedElement.windowId === targetWindowId)
+  ) {
+    hits.push(resolvedElement);
+  }
   if (somId !== undefined) {
-    const somEl = snapshot.elements.find((e) => e.somId === somId);
+    const somEl = scopedElements.find((e) => e.somId === somId);
     if (somEl && !hits.includes(somEl)) hits.push(somEl);
   }
-  const containing = snapshot.elements
+  const containing = scopedElements
     .filter((el) => cx >= el.x && cx <= el.x + el.width && cy >= el.y && cy <= el.y + el.height)
     .sort((a, b) => a.width * a.height - b.width * b.height);
   for (const el of containing) {
@@ -439,7 +473,8 @@ function resolveConfirmTarget(
   snapshot: DesktopSnapshot,
   context?: SafetyEvaluationContext,
   preferredElement?: AxElement,
-  preferSendOrInput = false
+  preferSendOrInput = false,
+  targetWindow?: WindowInfo | null
 ): Point {
   if (cmd.kind === "click" && cmd.x !== undefined && cmd.y !== undefined) {
     return { x: Math.round(cmd.x), y: Math.round(cmd.y) };
@@ -447,8 +482,13 @@ function resolveConfirmTarget(
   if (preferredElement && preferredElement.width > 0 && preferredElement.height > 0) {
     return getElementCenterPoint(preferredElement);
   }
+  const scopedElements = filterElementsForWindow(
+    snapshot.elements,
+    targetWindow?.id,
+    Boolean(context?.background) || snapshot.captureScope === "window" || Boolean(context?.targetWindow)
+  );
   if (preferSendOrInput) {
-    const sendBtn = snapshot.elements.find(
+    const sendBtn = scopedElements.find(
       (el) =>
         !el.secure &&
         el.width > 0 &&
@@ -458,24 +498,32 @@ function resolveConfirmTarget(
     if (sendBtn) {
       return getElementCenterPoint(sendBtn);
     }
-    const inputEl = snapshot.elements.find(
+    const inputEl = scopedElements.find(
       (el) => !el.secure && el.width > 0 && el.height > 0 && INPUT_ELEMENT_ROLES.has(el.role.toLowerCase())
     );
     if (inputEl) {
       return getElementCenterPoint(inputEl);
     }
   }
-  if (context?.lastCursor && context.lastCursor.x > 0 && context.lastCursor.y > 0) {
-    return { x: Math.round(context.lastCursor.x), y: Math.round(context.lastCursor.y) };
+  if (!context?.background) {
+    if (context?.lastCursor && context.lastCursor.x > 0 && context.lastCursor.y > 0) {
+      return { x: Math.round(context.lastCursor.x), y: Math.round(context.lastCursor.y) };
+    }
+    if (snapshot.cursor && snapshot.cursor.x > 0 && snapshot.cursor.y > 0) {
+      return { x: Math.round(snapshot.cursor.x), y: Math.round(snapshot.cursor.y) };
+    }
   }
-  if (snapshot.cursor && snapshot.cursor.x > 0 && snapshot.cursor.y > 0) {
-    return { x: Math.round(snapshot.cursor.x), y: Math.round(snapshot.cursor.y) };
-  }
-  const anyInput = snapshot.elements.find(
+  const anyInput = scopedElements.find(
     (el) => !el.secure && el.width > 0 && el.height > 0 && INPUT_ELEMENT_ROLES.has(el.role.toLowerCase())
   );
   if (anyInput) {
     return getElementCenterPoint(anyInput);
+  }
+  if (targetWindow && targetWindow.width > 0 && targetWindow.height > 0) {
+    return {
+      x: Math.round(targetWindow.x + targetWindow.width / 2),
+      y: Math.round(targetWindow.y + targetWindow.height / 2)
+    };
   }
   return {
     x: Math.round((snapshot.dimensions?.width ?? 1440) / 2),
@@ -504,8 +552,16 @@ export function evaluateCommandSafety(
     cmd.kind === "label" ||
     cmd.kind === "speak";
 
+  const effectiveTargetWindow =
+    context?.targetWindow ?? snapshot.targetWindow ?? snapshot.frontmostWindow;
+  const targetWindowId = effectiveTargetWindow?.id;
+  const strictWindowMatch =
+    Boolean(context?.background) ||
+    snapshot.captureScope === "window" ||
+    Boolean(context?.targetWindow);
+
   // 1. Privacy Shield: never inspect, click, type, or draw over password managers or secure inputs
-  const privacy = checkPrivacyShield(snapshot.frontmostWindow, settings.privacyShield);
+  const privacy = checkPrivacyShield(effectiveTargetWindow, settings.privacyShield);
   if (privacy.blocked && !isExemptFromWindowBlock) {
     return {
       decision: "block",
@@ -514,10 +570,10 @@ export function evaluateCommandSafety(
     };
   }
 
-  // 1b. MCP Security Profile on frontmost window (terminals, denyApps, allowApps)
+  // 1b. MCP Security Profile on target window (terminals, denyApps, allowApps)
   const mcpProfile = context?.mcpSecurityProfile;
-  if (mcpProfile?.enabled && !isExemptFromWindowBlock && snapshot.frontmostWindow) {
-    const fw = snapshot.frontmostWindow;
+  if (mcpProfile?.enabled && !isExemptFromWindowBlock && effectiveTargetWindow) {
+    const fw = effectiveTargetWindow;
     if (!mcpProfile.allowTerminal && isTerminalBundleOrExactName(fw.app, fw.bundleId)) {
       return {
         decision: "block",
@@ -550,8 +606,32 @@ export function evaluateCommandSafety(
     }
   }
 
-  // 1c. Target-app safety check for open_app (blocks launching protected/terminal/denied apps)
+  // 1b-2. App guardrails evaluation on effective target window
   let targetAlwaysConfirmReason: string | null = null;
+  if (context?.guardrails && !isExemptFromWindowBlock && effectiveTargetWindow) {
+    const winGuardrail = evaluateAppGuardrailDetail(
+      {
+        appName: effectiveTargetWindow.app,
+        bundleId: effectiveTargetWindow.bundleId,
+        windowTitle: effectiveTargetWindow.title
+      },
+      context.guardrails
+    );
+    if (winGuardrail.decision === "block") {
+      return {
+        decision: "block",
+        code: isTerminalBundleOrExactName(effectiveTargetWindow.app, effectiveTargetWindow.bundleId)
+          ? "TERMINAL_BLOCKED"
+          : "PRIVACY_BLOCKED",
+        reason: winGuardrail.reason ?? "Blocked by app guardrail"
+      };
+    }
+    if (winGuardrail.decision === "always_confirm") {
+      targetAlwaysConfirmReason = winGuardrail.reason ?? "App guardrail requires confirmation";
+    }
+  }
+
+  // 1c. Target-app safety check for open_app (blocks launching protected/terminal/denied apps)
   if (cmd.kind === "open_app") {
     const candidateSet = new Set<string>();
     const candidates: string[] = [];
@@ -747,7 +827,9 @@ export function evaluateCommandSafety(
         cx,
         cy,
         cmd.somId,
-        context?.resolvedElement
+        context?.resolvedElement,
+        targetWindowId,
+        strictWindowMatch
       );
       for (const hit of hits) {
         if (hit.secure) {
@@ -773,14 +855,23 @@ export function evaluateCommandSafety(
       const cy = cmd.kind === "click" ? (cmd.y ?? snapshot.cursor.y) : undefined;
       const hits =
         cmd.kind === "click" && cx !== undefined && cy !== undefined
-          ? findMatchingElementsAt(snapshot, cx, cy, cmd.somId, context?.resolvedElement)
+          ? findMatchingElementsAt(
+              snapshot,
+              cx,
+              cy,
+              cmd.somId,
+              context?.resolvedElement,
+              targetWindowId,
+              strictWindowMatch
+            )
           : [];
       const target = resolveConfirmTarget(
         cmd,
         snapshot,
         context,
         hits[0] ?? context?.resolvedElement,
-        cmd.kind === "press" || cmd.kind === "text"
+        cmd.kind === "press" || cmd.kind === "text",
+        effectiveTargetWindow
       );
       const label =
         hits[0]?.label?.trim() ||
@@ -806,7 +897,7 @@ export function evaluateCommandSafety(
     if (context?.justApprovedExplicitConfirm) {
       return { decision: "allow" };
     }
-    const inMessagingApp = isMessagingOrMailApp(snapshot.frontmostWindow);
+    const inMessagingApp = isMessagingOrMailApp(effectiveTargetWindow);
     const taskInstr = (context?.taskInstruction ?? "").trim();
     const hasSendTaskIntent = TASK_SEND_INTENT_REGEX.test(taskInstr);
     const hasDeleteTaskIntent = TASK_DELETE_INTENT_REGEX.test(taskInstr);
@@ -819,16 +910,20 @@ export function evaluateCommandSafety(
             decision: "confirm",
             reason: `Auto-review: ${rule.reason}`,
             confirmMs: 6000,
-            target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement)
+            target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement, false, effectiveTargetWindow)
           };
         }
       }
-      if (cmd.kind === "text" && cmd.submit && (inMessagingApp || hasSendTaskIntent)) {
+      const hasNewlineSubmit = cmd.kind === "text" && /[\r\n]/.test(content);
+      if (cmd.kind === "text" && (cmd.submit || hasNewlineSubmit) && (inMessagingApp || hasSendTaskIntent)) {
         return {
           decision: "confirm",
-          reason: "Auto-review: Confirm submitting message",
+          reason:
+            hasNewlineSubmit && !cmd.submit
+              ? "Auto-review: Confirm multiline text (newline may submit message)"
+              : "Auto-review: Confirm submitting message",
           confirmMs: 6000,
-          target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement, true)
+          target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement, true, effectiveTargetWindow)
         };
       }
     }
@@ -843,7 +938,7 @@ export function evaluateCommandSafety(
           decision: "confirm",
           reason: `Auto-review: Confirm external MCP tool "${cmd.serverId}:${cmd.toolName}"`,
           confirmMs: 6000,
-          target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement)
+          target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement, false, effectiveTargetWindow)
         };
       }
     }
@@ -857,7 +952,7 @@ export function evaluateCommandSafety(
           decision: "confirm",
           reason: `Auto-review: Confirm clicking "${cmd.target}"`,
           confirmMs: 6000,
-          target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement)
+          target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement, false, effectiveTargetWindow)
         };
       }
     }
@@ -869,7 +964,7 @@ export function evaluateCommandSafety(
           decision: "confirm",
           reason: `Auto-review: Confirm destructive shortcut (${chord})`,
           confirmMs: 6000,
-          target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement, false)
+          target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement, false, effectiveTargetWindow)
         };
       }
       if (SEND_CHORDS.has(chord) && (inMessagingApp || (hasSendTaskIntent && context?.hasTypedInTask))) {
@@ -877,7 +972,7 @@ export function evaluateCommandSafety(
           decision: "confirm",
           reason: `Auto-review: Confirm sending message (${chord})`,
           confirmMs: 6000,
-          target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement, true)
+          target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement, true, effectiveTargetWindow)
         };
       }
       if (DELETE_KEY_CHORDS.has(chord) && (inMessagingApp || hasDeleteTaskIntent)) {
@@ -885,7 +980,7 @@ export function evaluateCommandSafety(
           decision: "confirm",
           reason: `Auto-review: Confirm deleting item (${chord})`,
           confirmMs: 6000,
-          target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement)
+          target: resolveConfirmTarget(cmd, snapshot, context, context?.resolvedElement, false, effectiveTargetWindow)
         };
       }
     }
@@ -898,7 +993,9 @@ export function evaluateCommandSafety(
         cx,
         cy,
         cmd.somId,
-        context?.resolvedElement
+        context?.resolvedElement,
+        targetWindowId,
+        strictWindowMatch
       );
 
       for (const hit of hits) {

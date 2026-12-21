@@ -59,6 +59,7 @@ export type FenceRejectionCode = "stale_context" | "unknown_epoch";
 
 export type FenceChangeKind =
   | "app_changed"
+  | "window_changed"
   | "window_title_changed"
   | "frame_hash_mutated"
   | "display_changed"
@@ -190,11 +191,12 @@ export class DisplayFrameFence {
    * Convenience wrapper to record a DesktopSnapshot directly.
    */
   recordSnapshot(snapshot: DesktopSnapshot): FrameFenceToken {
+    const effectiveWin = snapshot.targetWindow ?? snapshot.frontmostWindow;
     return this.recordFrame({
-      appName: snapshot.frontmostWindow?.app ?? "",
-      windowTitle: snapshot.frontmostWindow?.title ?? "",
-      bundleId: snapshot.frontmostWindow?.bundleId,
-      windowId: snapshot.frontmostWindow?.id,
+      appName: effectiveWin?.app ?? "",
+      windowTitle: effectiveWin?.title ?? "",
+      bundleId: effectiveWin?.bundleId,
+      windowId: effectiveWin?.id,
       frameHash: snapshot.frameHash,
       displayId: snapshot.displayId,
       timestamp: snapshot.timestamp
@@ -305,6 +307,21 @@ export class DisplayFrameFence {
         code: "stale_context",
         changeKind: "app_changed",
         reason: `Foreground bundleId changed from "${expectedToken.bundleId}" to "${current.bundleId}".`,
+        expectedEpoch,
+        currentEpoch
+      };
+    }
+
+    if (
+      expectedToken.windowId &&
+      current.windowId &&
+      expectedToken.windowId !== current.windowId
+    ) {
+      return {
+        ok: false,
+        code: "stale_context",
+        changeKind: "window_changed",
+        reason: `Target window changed from "${expectedToken.windowId}" to "${current.windowId}".`,
         expectedEpoch,
         currentEpoch
       };

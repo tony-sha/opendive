@@ -194,6 +194,60 @@ function run(argv) {
     return msg + num;
   }
 
+  var PRIVATE_TITLE_RES = [
+    /\(incognito\)/i,
+    /\(inkognito\)/i,
+    /\(private\)/i,
+    /\binprivate\b/i,
+    /private\s+browsing/i,
+    /无痕模式/,
+    /隐私窗口/,
+    /隐私浏览/,
+    /私密浏览/,
+    /访客模式/,
+    /\bguest\b/i,
+    /(?:^|\s)[-(]\s*private\s*$/i
+  ];
+
+  function isPrivateTitleText(title) {
+    var s = String(title || "").trim();
+    if (!s) return false;
+    for (var i = 0; i < PRIVATE_TITLE_RES.length; i++) {
+      if (PRIVATE_TITLE_RES[i].test(s)) return true;
+    }
+    return false;
+  }
+
+  function isPrivateWindow(win, spec) {
+    try {
+      if (spec.kind === "chromium" && typeof win.mode === "function") {
+        var m = String(win.mode() || "").toLowerCase();
+        if (m === "incognito") return true;
+      }
+    } catch (_) {}
+    try {
+      if (spec.kind === "arc" && typeof win.incognito === "function") {
+        if (Boolean(win.incognito())) return true;
+      }
+    } catch (_) {}
+    try {
+      var winName = "";
+      if (typeof win.name === "function") winName = String(win.name() || "");
+      else if (typeof win.title === "function") winName = String(win.title() || "");
+      if (isPrivateTitleText(winName)) return true;
+    } catch (_) {}
+    return false;
+  }
+
+  function findFirstNormalWindow(wins, spec) {
+    for (var i = 0; i < wins.length; i++) {
+      if (!isPrivateWindow(wins[i], spec)) {
+        return { win: wins[i], index: i };
+      }
+    }
+    return null;
+  }
+
   function readBrowserTabs(spec) {
     var app = Application(spec.name);
     var tabsOut = [];
@@ -356,15 +410,18 @@ function run(argv) {
       var wins = app.windows();
       var tabObj;
       if (wins.length > 0) {
-        var win = wins[0];
-        if (targetSpec.kind === "safari") {
-          tabObj = app.Tab({ url: actionArg });
-          win.tabs.push(tabObj);
-          win.currentTab = tabObj;
-        } else {
-          tabObj = app.Tab({ url: actionArg });
-          win.tabs.push(tabObj);
+        var normalEntry = findFirstNormalWindow(wins, targetSpec);
+        if (!normalEntry) {
+          return JSON.stringify({
+            ok: false,
+            browser: targetSpec.name,
+            error: "Only private/incognito windows are open in " + targetSpec.name + "; refusing to open URL in private window",
+            fallbackRecommended: false
+          });
         }
+        var win = normalEntry.win;
+        tabObj = app.Tab({ url: actionArg });
+        win.tabs.push(tabObj);
       } else {
         if (targetSpec.kind === "safari") {
           app.Document({ url: actionArg }).make();
@@ -380,11 +437,16 @@ function run(argv) {
         }
       }
       var refreshed = readBrowserTabs(targetSpec);
-      var activeCreated = null;
+      var createdTab = null;
       for (var i = 0; i < refreshed.length; i++) {
-        if (refreshed[i].active) { activeCreated = stripInternal(refreshed[i]); break; }
+        if (refreshed[i].url === actionArg) { createdTab = stripInternal(refreshed[i]); break; }
       }
-      return JSON.stringify({ ok: true, browser: targetSpec.name, url: actionArg, tab: activeCreated });
+      if (!createdTab) {
+        for (var j = 0; j < refreshed.length; j++) {
+          if (refreshed[j].active) { createdTab = stripInternal(refreshed[j]); break; }
+        }
+      }
+      return JSON.stringify({ ok: true, browser: targetSpec.name, url: actionArg, tab: createdTab });
     } catch (err) {
       return JSON.stringify({ ok: false, browser: targetSpec.name, error: formatErr(err), fallbackRecommended: true });
     }
@@ -398,7 +460,16 @@ function run(argv) {
       if (wins.length === 0) {
         return JSON.stringify({ ok: false, browser: targetSpec.name, error: "No open window in " + targetSpec.name, fallbackRecommended: true });
       }
-      var win = wins[0];
+      var normalEntry = findFirstNormalWindow(wins, targetSpec);
+      if (!normalEntry) {
+        return JSON.stringify({
+          ok: false,
+          browser: targetSpec.name,
+          error: "Only private/incognito windows are open in " + targetSpec.name + "; refusing to reload private window",
+          fallbackRecommended: false
+        });
+      }
+      var win = normalEntry.win;
       if (targetSpec.kind === "safari") {
         var cur = win.currentTab();
         if (!cur) {
@@ -415,7 +486,10 @@ function run(argv) {
       var refreshed = readBrowserTabs(targetSpec);
       var activeTab = null;
       for (var i = 0; i < refreshed.length; i++) {
-        if (refreshed[i].active) { activeTab = stripInternal(refreshed[i]); break; }
+        if (refreshed[i].rawWindowIndex === normalEntry.index && refreshed[i].active) {
+          activeTab = stripInternal(refreshed[i]);
+          break;
+        }
       }
       return JSON.stringify({ ok: true, browser: targetSpec.name, tab: activeTab });
     } catch (err) {

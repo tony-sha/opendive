@@ -250,7 +250,8 @@ export async function handleBrowserBridgeRequest(
   readJsonBody: ReadJsonBodyFn,
   sendJson: SendJsonFn,
   bridgeOptions?: BrowserBridgeOptions,
-  session?: Pick<DesktopSession, "getSettings" | "getAppGuardrails" | "getLastSnapshot">,
+  session?: Pick<DesktopSession, "getSettings" | "getAppGuardrails" | "getLastSnapshot"> &
+    Partial<Pick<DesktopSession, "getEffectiveAppGuardrails">>,
   explicitGuardrails?: AppGuardrailsConfig | null
 ): Promise<boolean> {
   const urlObj = parseRequestUrl(req, urlOrPathname);
@@ -258,7 +259,11 @@ export async function handleBrowserBridgeRequest(
   const method = (req.method ?? "GET").toUpperCase();
 
   const settings = session?.getSettings() ?? DEFAULT_OPENDIVE_SETTINGS;
-  const guardrails = explicitGuardrails ?? session?.getAppGuardrails() ?? loadAppGuardrails();
+  const guardrails =
+    explicitGuardrails ??
+    session?.getEffectiveAppGuardrails?.() ??
+    session?.getAppGuardrails() ??
+    loadAppGuardrails();
   const frontmostWindow = session?.getLastSnapshot()?.frontmostWindow ?? null;
 
   const checkGuardrail = (params: {
