@@ -3,7 +3,7 @@
   "name": "io.github.tony-sha/opendive",
   "title": "OpenDive",
   "description": "Native macOS computer-use MCP server via ScreenCaptureKit, AXUIElement, and CGEvent.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "repository": {
     "url": "https://github.com/tony-sha/opendive",
     "source": "github"
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "opendive-mcp",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

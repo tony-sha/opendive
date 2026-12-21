@@ -6,7 +6,7 @@
   <title>OpenDive — Native macOS Computer-Use MCP Server &amp; Desktop Agent</title>
   <meta
     name="description"
-    content="OpenDive (opendive-mcp@1.1.0) is an open-source native macOS Computer-Use MCP Server (ScreenCaptureKit + AXUIElement + CGEvent) with 19 annotated tools, Privacy Shield, default terminal anti-injection blocking, --read-only mode, and a self-contained Liquid Glass desktop app."
+    content="OpenDive (opendive-mcp@1.2.0) is an open-source native macOS Computer-Use MCP Server (ScreenCaptureKit + AXUIElement + CGEvent) with 20 annotated tools, window-scoped background control, Privacy Shield, default terminal anti-injection blocking, --read-only mode, and a self-contained Liquid Glass desktop app."
   />
   <meta
     name="keywords"
@@ -21,7 +21,7 @@
   <meta property="og:title" content="OpenDive — Native macOS Computer-Use MCP Server &amp; Desktop Agent" />
   <meta
     property="og:description"
-    content="Run npx -y opendive-mcp on macOS 14+ for 19 annotated computer-use tools via ScreenCaptureKit + AXUIElement + CGEvent, permanent Privacy Shield, default terminal blocking, and OpenDive.app v1.1.0."
+    content="Run npx -y opendive-mcp on macOS 14+ for 20 annotated computer-use tools including window-scoped background control via ScreenCaptureKit + AXUIElement + CGEvent, permanent Privacy Shield, default terminal blocking, and OpenDive.app v1.2.0."
   />
   <meta property="og:url" content="https://tony-sha.github.io/opendive/" />
   <meta property="og:image" content="https://tony-sha.github.io/opendive/media/social-preview.png" />
@@ -31,7 +31,7 @@
   <meta name="twitter:title" content="OpenDive — Native macOS Computer-Use MCP Server &amp; Desktop Agent" />
   <meta
     name="twitter:description"
-    content="Zero-install npx -y opendive-mcp (v1.1.0). Native Swift daemon, 19 annotated tools, Privacy Shield, anti-injection blocking, --read-only mode, and OpenDive.app. MIT."
+    content="Zero-install npx -y opendive-mcp (v1.2.0). Native Swift daemon, 20 annotated tools, background window control, Privacy Shield, anti-injection blocking, --read-only mode, and OpenDive.app. MIT."
   />
   <meta name="twitter:image" content="https://tony-sha.github.io/opendive/media/social-preview.png" />
 
@@ -43,17 +43,17 @@
       "name": "OpenDive (opendive-mcp)",
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "macOS 14+",
-      "softwareVersion": "1.1.0",
+      "softwareVersion": "1.2.0",
       "license": "https://opensource.org/licenses/MIT",
       "url": "https://tony-sha.github.io/opendive/",
-      "downloadUrl": "https://github.com/tony-sha/opendive/releases/download/v1.1.0/OpenDive-v1.1.0-arm64.dmg",
+      "downloadUrl": "https://github.com/tony-sha/opendive/releases/download/v1.2.0/OpenDive-v1.2.0-arm64.dmg",
       "installUrl": "https://www.npmjs.com/package/opendive-mcp",
       "sameAs": [
         "https://github.com/tony-sha/opendive",
         "https://www.npmjs.com/package/opendive-mcp",
         "https://glama.ai/mcp/servers/tony-sha/opendive"
       ],
-      "description": "Open-source native macOS Computer-Use MCP Server (io.github.tony-sha/opendive) and real-time desktop agent built on ScreenCaptureKit, AXUIElement, and CGEvent, with 19 annotated tools, Privacy Shield, default terminal anti-injection blocking, --read-only mode, and a Liquid Glass menu bar app.",
+      "description": "Open-source native macOS Computer-Use MCP Server (io.github.tony-sha/opendive) and real-time desktop agent built on ScreenCaptureKit, AXUIElement, and CGEvent, with 20 annotated tools, window-scoped background control, Privacy Shield, default terminal anti-injection blocking, --read-only mode, and a Liquid Glass menu bar app.",
       "offers": {
         "@type": "Offer",
         "price": "0",
@@ -344,7 +344,7 @@
       font-size: 0.72rem;
     }
 
-    /* 19 Tools Grid */
+    /* 20 Tools Grid */
     .tool-cat-card {
       border-radius: 20px;
       border: 1px solid var(--border);
@@ -517,8 +517,8 @@
   data-base-path="."
   data-title-en="OpenDive — Native macOS Computer-Use MCP Server &amp; Desktop Agent"
   data-title-zh="OpenDive — macOS 原生 Computer-Use MCP Server 与实时桌面 Agent"
-  data-desc-en="OpenDive (opendive-mcp@1.1.0) is an open-source native macOS Computer-Use MCP Server (ScreenCaptureKit + AXUIElement + CGEvent) with 19 annotated tools, Privacy Shield, default terminal anti-injection blocking, --read-only mode, and a self-contained Liquid Glass desktop app."
-  data-desc-zh="OpenDive（opendive-mcp@1.1.0）是开源的 macOS 原生 Computer-Use MCP Server（ScreenCaptureKit + AXUIElement + CGEvent），内置 19 个带注解工具、永久隐私护栏、默认终端防注入拦截、--read-only 只读模式与自包含液态玻璃桌面应用。"
+  data-desc-en="OpenDive (opendive-mcp@1.2.0) is an open-source native macOS Computer-Use MCP Server (ScreenCaptureKit + AXUIElement + CGEvent) with 20 annotated tools, window-scoped background control, Privacy Shield, default terminal anti-injection blocking, --read-only mode, and a self-contained Liquid Glass desktop app."
+  data-desc-zh="OpenDive（opendive-mcp@1.2.0）是开源的 macOS 原生 Computer-Use MCP Server（ScreenCaptureKit + AXUIElement + CGEvent），内置 20 个带注解工具、窗口级后台无焦点操控、永久隐私护栏、默认终端防注入拦截、--read-only 只读模式与自包含液态玻璃桌面应用。"
 >
   <header class="site-nav">
     <div class="container nav-inner">
@@ -529,7 +529,7 @@
 
       <nav class="nav-links" aria-label="Primary">
         <a href="#mcp-setup" data-en="MCP Setup" data-zh="MCP 接入">MCP Setup</a>
-        <a href="#mcp-tools" data-en="19 Tools" data-zh="19 工具">19 Tools</a>
+        <a href="#mcp-tools" data-en="20 Tools" data-zh="20 工具">20 Tools</a>
         <a href="#benchmarks" data-en="Benchmarks" data-zh="实测基准">Benchmarks</a>
         <a href="#safety" data-en="Safety" data-zh="安全护栏">Safety</a>
         <a href="#install" data-en="Desktop App" data-zh="桌面应用">Desktop App</a>
@@ -546,7 +546,7 @@
 
     <div id="mobile-drawer" class="mobile-drawer">
       <a href="#mcp-setup" data-en="MCP Setup" data-zh="MCP 接入">MCP Setup</a>
-      <a href="#mcp-tools" data-en="19 Tools" data-zh="19 工具">19 Tools</a>
+      <a href="#mcp-tools" data-en="20 Tools" data-zh="20 工具">20 Tools</a>
       <a href="#benchmarks" data-en="Benchmarks" data-zh="实测基准">Benchmarks</a>
       <a href="#safety" data-en="Safety" data-zh="安全护栏">Safety</a>
       <a href="#install" data-en="Desktop App" data-zh="桌面应用">Desktop App</a>
@@ -559,13 +559,13 @@
     <!-- Hero: MCP Server C-Position -->
     <section id="mcp-setup" class="hero">
       <div class="container">
-        <div class="hero-badge" data-en="v1.1.0 · Native macOS Computer-Use MCP Server · MIT" data-zh="v1.1.0 · macOS 原生 Computer-Use MCP Server · MIT">
-          v1.1.0 · Native macOS Computer-Use MCP Server · MIT
+        <div class="hero-badge" data-en="v1.2.0 · Window-Scoped Background Control · Native macOS MCP Server · MIT" data-zh="v1.2.0 · 后台无焦点窗口操控 · macOS 原生 MCP Server · MIT">
+          v1.2.0 · Window-Scoped Background Control · Native macOS MCP Server · MIT
         </div>
 
         <div class="trust-badges" aria-label="Package and Registry Badges">
-          <a href="https://www.npmjs.com/package/opendive-mcp" target="_blank" rel="noopener noreferrer" aria-label="npm package opendive-mcp 1.1.0">
-            <img src="https://img.shields.io/badge/npm-opendive--mcp%401.1.0-cb3837?style=flat-square&amp;logo=npm&amp;logoColor=white" alt="npm opendive-mcp@1.1.0" />
+          <a href="https://www.npmjs.com/package/opendive-mcp" target="_blank" rel="noopener noreferrer" aria-label="npm package opendive-mcp 1.2.0">
+            <img src="https://img.shields.io/badge/npm-opendive--mcp%401.2.0-cb3837?style=flat-square&amp;logo=npm&amp;logoColor=white" alt="npm opendive-mcp@1.2.0" />
           </a>
           <a href="https://glama.ai/mcp/servers/tony-sha/opendive" target="_blank" rel="noopener noreferrer" aria-label="Glama MCP Score Badge">
             <img src="https://glama.ai/mcp/servers/tony-sha/opendive/badges/score.svg" alt="OpenDive Glama Score" />
@@ -585,10 +585,10 @@
 
         <p
           class="hero-sub"
-          data-en="Drop one command — npx -y opendive-mcp — into Claude Desktop, Cursor, Claude Code, or Codex. Powered by a persistent Swift daemon (ScreenCaptureKit + AXUIElement + CGEvent) with 19 annotated tools, permanent Privacy Shield, default terminal anti-injection blocking, and a self-contained Liquid Glass desktop app."
-          data-zh="一行命令 npx -y opendive-mcp 即可接入 Claude Desktop、Cursor、Claude Code 与 Codex。底层直连常驻 Swift 守护进程（ScreenCaptureKit + AXUIElement + CGEvent），提供 19 个带注解工具、永久隐私护栏、默认终端防注入拦截，并附带自包含 Liquid Glass 桌面应用。"
+          data-en="Drop one command — npx -y opendive-mcp — into Claude Desktop, Cursor, Claude Code, or Codex. Powered by a persistent Swift daemon (ScreenCaptureKit + AXUIElement + CGEvent) with 20 annotated tools, v1.2.0 window-scoped background control (zero focus, cursor, or clipboard theft), permanent Privacy Shield, default terminal anti-injection blocking, and a self-contained Liquid Glass desktop app."
+          data-zh="一行命令 npx -y opendive-mcp 即可接入 Claude Desktop、Cursor、Claude Code 与 Codex。底层直连常驻 Swift 守护进程（ScreenCaptureKit + AXUIElement + CGEvent），提供 20 个带注解工具、v1.2.0 后台无焦点窗口操控（零抢焦点/光标/剪贴板）、永久隐私护栏、默认终端防注入拦截，并附带自包含 Liquid Glass 桌面应用。"
         >
-          Drop one command — npx -y opendive-mcp — into Claude Desktop, Cursor, Claude Code, or Codex. Powered by a persistent Swift daemon (ScreenCaptureKit + AXUIElement + CGEvent) with 19 annotated tools, permanent Privacy Shield, default terminal anti-injection blocking, and a self-contained Liquid Glass desktop app.
+          Drop one command — npx -y opendive-mcp — into Claude Desktop, Cursor, Claude Code, or Codex. Powered by a persistent Swift daemon (ScreenCaptureKit + AXUIElement + CGEvent) with 20 annotated tools, v1.2.0 window-scoped background control (zero focus, cursor, or clipboard theft), permanent Privacy Shield, default terminal anti-injection blocking, and a self-contained Liquid Glass desktop app.
         </p>
 
         <!-- Interactive One-Click Client Config Switcher -->
@@ -620,20 +620,20 @@
             <span data-en="Requires macOS 14+ &amp; Node.js 22+ · Async swiftc compile-on-first-run (no Gatekeeper popup)" data-zh="需 macOS 14+ 与 Node.js 22+ · 首次运行自动本地 swiftc 编译（零 Gatekeeper 弹窗）">
               Requires macOS 14+ &amp; Node.js 22+ · Async swiftc compile-on-first-run (no Gatekeeper popup)
             </span>
-            <a href="#install" data-en="Or install OpenDive.app v1.1.0 ↓" data-zh="或下载 OpenDive.app v1.1.0 ↓">Or install OpenDive.app v1.1.0 ↓</a>
+            <a href="#install" data-en="Or install OpenDive.app v1.2.0 ↓" data-zh="或下载 OpenDive.app v1.2.0 ↓">Or install OpenDive.app v1.2.0 ↓</a>
           </div>
         </div>
 
         <div class="cta-row">
           <a
             class="btn-primary"
-            href="https://github.com/tony-sha/opendive/releases/download/v1.1.0/OpenDive-v1.1.0-arm64.dmg"
+            href="https://github.com/tony-sha/opendive/releases/download/v1.2.0/OpenDive-v1.2.0-arm64.dmg"
             target="_blank"
             rel="noopener noreferrer"
-            data-en="Download OpenDive.app v1.1.0 (.dmg)"
-            data-zh="下载 OpenDive.app v1.1.0 (.dmg)"
+            data-en="Download OpenDive.app v1.2.0 (.dmg)"
+            data-zh="下载 OpenDive.app v1.2.0 (.dmg)"
           >
-            Download OpenDive.app v1.1.0 (.dmg)
+            Download OpenDive.app v1.2.0 (.dmg)
           </a>
           <a
             class="btn-secondary"
@@ -746,13 +746,13 @@
       </div>
     </section>
 
-    <!-- 19 Annotated MCP Tools -->
+    <!-- 20 Annotated MCP Tools -->
     <section id="mcp-tools" class="section">
       <div class="container">
         <div class="section-header">
           <span class="section-eyebrow" data-en="Full Tool Surface" data-zh="完整工具清单">Full Tool Surface</span>
-          <h2 data-en="19 Annotated MCP Tools Built for Safety &amp; Precision" data-zh="19 个带完整注解的 MCP 工具">
-            19 Annotated MCP Tools Built for Safety &amp; Precision
+          <h2 data-en="20 Annotated MCP Tools Built for Safety &amp; Precision" data-zh="20 个带完整注解的 MCP 工具">
+            20 Annotated MCP Tools Built for Safety &amp; Precision
           </h2>
           <p
             data-en="Every tool declares readOnlyHint, destructiveHint, idempotentHint, and openWorldHint. Under --read-only, 11 mutating tools are hidden and hard-rejected."
@@ -763,13 +763,17 @@
         </div>
 
         <div class="grid-3">
-          <!-- Category 1: 7 Read-Only -->
+          <!-- Category 1: 8 Read-Only -->
           <div class="tool-cat-card">
             <div class="tool-cat-head">
               <h3 data-en="Read-Only &amp; Diagnostics" data-zh="只读与诊断工具">Read-Only &amp; Diagnostics</h3>
-              <span class="card-tag green" data-en="7 tools" data-zh="7 个工具">7 tools</span>
+              <span class="card-tag green" data-en="8 tools" data-zh="8 个工具">8 tools</span>
             </div>
             <div class="tool-rows">
+              <div class="tool-row">
+                <div class="tool-row-top"><code>opendive_list_windows</code><span class="tool-badge ro">readOnly</span></div>
+                <span data-en="Enumerate desktop windows with canonical CGWindowID, pid, bounds &amp; privacy redaction." data-zh="枚举窗口列表（规范 CGWindowID、pid、坐标与隐私脱敏）。">Enumerate desktop windows with canonical CGWindowID, pid, bounds &amp; privacy redaction.</span>
+              </div>
               <div class="tool-row">
                 <div class="tool-row-top"><code>opendive_permissions</code><span class="tool-badge ro">readOnly</span></div>
                 <span data-en="Inspect TCC permissions, Secure Input, bridge hash &amp; active security policy." data-zh="查看录屏/辅助功能/安全输入状态、bridge 哈希与安全策略。">Inspect TCC permissions, Secure Input, bridge hash &amp; active security policy.</span>
@@ -1251,12 +1255,12 @@
 
           <article class="card">
             <span class="card-tag" data-en="Bidirectional MCP" data-zh="双向 MCP">Bidirectional MCP</span>
-            <h3 data-en="19-Tool MCP Server + Stdio/SSE MCP Client" data-zh="19 工具 MCP 服务端 + 外部 MCP 客户端">19-Tool MCP Server + Stdio/SSE MCP Client</h3>
+            <h3 data-en="20-Tool MCP Server + Stdio/SSE MCP Client" data-zh="20 工具 MCP 服务端 + 外部 MCP 客户端">20-Tool MCP Server + Stdio/SSE MCP Client</h3>
             <p
-              data-en="Expose OpenDive desktop control to Claude Desktop, Cursor, Claude Code, or Codex via opendive-mcp@1.1.0 (npm, Official MCP Registry &amp; Glama), while calling external stdio/SSE MCP tools directly inside OpenDive workflows."
-              data-zh="通过 opendive-mcp@1.1.0（已上线 npm、Official MCP Registry 与 Glama）供 Claude Desktop / Cursor / Claude Code / Codex 调用，也能在工作流中直连外部 stdio/SSE MCP 工具。"
+              data-en="Expose OpenDive desktop control and v1.2.0 window-scoped background control to Claude Desktop, Cursor, Claude Code, or Codex via opendive-mcp@1.2.0 (npm, Official MCP Registry &amp; Glama), while calling external stdio/SSE MCP tools directly inside OpenDive workflows."
+              data-zh="通过 opendive-mcp@1.2.0（已上线 npm、Official MCP Registry 与 Glama）向 Claude Desktop / Cursor / Claude Code / Codex 暴露桌面与 v1.2.0 后台无焦点窗口操控能力，也能在工作流中直连外部 stdio/SSE MCP 工具。"
             >
-              Expose OpenDive desktop control to Claude Desktop, Cursor, Claude Code, or Codex via opendive-mcp@1.1.0 (npm, Official MCP Registry &amp; Glama), while calling external stdio/SSE MCP tools directly inside OpenDive workflows.
+              Expose OpenDive desktop control and v1.2.0 window-scoped background control to Claude Desktop, Cursor, Claude Code, or Codex via opendive-mcp@1.2.0 (npm, Official MCP Registry &amp; Glama), while calling external stdio/SSE MCP tools directly inside OpenDive workflows.
             </p>
           </article>
         </div>
@@ -1268,8 +1272,8 @@
       <div class="container">
         <div class="section-header">
           <span class="section-eyebrow" data-en="Desktop App Install" data-zh="独立桌面应用安装">Desktop App Install</span>
-          <h2 data-en="Install OpenDive.app v1.1.0 on macOS 14+" data-zh="一分钟内启动自包含 OpenDive.app v1.1.0">
-            Install OpenDive.app v1.1.0 on macOS 14+
+          <h2 data-en="Install OpenDive.app v1.2.0 on macOS 14+" data-zh="一分钟内启动自包含 OpenDive.app v1.2.0">
+            Install OpenDive.app v1.2.0 on macOS 14+
           </h2>
           <p
             data-en="Self-contained arm64 .app bundle with embedded Node.js runtime and prebuilt Swift bridge — no Xcode or Homebrew Node setup required. Also exposes opendive-mcp CLI."
@@ -1302,7 +1306,7 @@
 
           <div class="card">
             <span class="card-tag" data-en="Option 2 · Release DMG" data-zh="方式二 · 直接下载 DMG">Option 2 · Release DMG</span>
-            <h3 data-en="Download OpenDive-v1.1.0-arm64.dmg" data-zh="下载 OpenDive-v1.1.0-arm64.dmg">Download OpenDive-v1.1.0-arm64.dmg</h3>
+            <h3 data-en="Download OpenDive-v1.2.0-arm64.dmg" data-zh="下载 OpenDive-v1.2.0-arm64.dmg">Download OpenDive-v1.2.0-arm64.dmg</h3>
             <p
               data-en="Verify SHA256SUMS.txt, drag OpenDive.app into /Applications, and press Control + Space anywhere."
               data-zh="核验 SHA256SUMS.txt 后将 OpenDive.app 拖入「应用程序」，全局按 Control + Space 呼出悬浮指令条。"
@@ -1312,7 +1316,7 @@
             <div>
               <a
                 class="btn-primary"
-                href="https://github.com/tony-sha/opendive/releases/download/v1.1.0/OpenDive-v1.1.0-arm64.dmg"
+                href="https://github.com/tony-sha/opendive/releases/download/v1.2.0/OpenDive-v1.2.0-arm64.dmg"
                 target="_blank"
                 rel="noopener noreferrer"
                 data-en="Download from GitHub Releases"
@@ -1351,8 +1355,8 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div data-en="OpenDive v1.1.0 · opendive-mcp · MIT License · macOS 14+ Apple Silicon" data-zh="OpenDive v1.1.0 · opendive-mcp · MIT 开源协议 · macOS 14+ Apple Silicon">
-        OpenDive v1.1.0 · opendive-mcp · MIT License · macOS 14+ Apple Silicon
+      <div data-en="OpenDive v1.2.0 · opendive-mcp · MIT License · macOS 14+ Apple Silicon" data-zh="OpenDive v1.2.0 · opendive-mcp · MIT 开源协议 · macOS 14+ Apple Silicon">
+        OpenDive v1.2.0 · opendive-mcp · MIT License · macOS 14+ Apple Silicon
       </div>
       <div class="footer-links">
         <a href="https://www.npmjs.com/package/opendive-mcp" target="_blank" rel="noopener noreferrer">npm</a>
