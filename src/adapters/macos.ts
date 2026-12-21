@@ -19,7 +19,7 @@ import {
   shouldUseNativeAxSetValue
 } from "../core/hybrid-executor.js";
 import type { ActionSnapshotSummary } from "../core/post-action-verify.js";
-import { checkPrivacyShield } from "../core/safety.js";
+import { checkPrivacyShield, PROTECTED_APP_PATTERNS, PROTECTED_BUNDLE_IDS } from "../core/safety.js";
 import { findSmallestAxElementAtPoint } from "../core/som.js";
 import { resolveSafeTmpDir } from "../core/tmpdir.js";
 import type {
@@ -31,10 +31,15 @@ import type {
   Point,
   WindowInfo
 } from "../core/types.js";
+import { validateHttpUrl } from "./browser-bridge.js";
+import { ensureMacBridgeBinary, type EnsureMacBridgeOptions } from "./macos-bridge-resolver.js";
 import type {
+  AdapterGuardrailsPayload,
+  AdapterPermissionsInfo,
   AxActionResult,
   AxPressTarget,
   AxSetValueOptions,
+  BridgeStatusInfo,
   CaptureSnapshotOptions,
   ClickDispatchOptions,
   DesktopAdapter,
@@ -95,6 +100,39 @@ export interface MacOSAdapterOptions {
   frontmostProbe?: () => Promise<WindowInfo | null>;
   execFile?: MacExecFileFn;
   disableBridge?: boolean;
+  dataDir?: string;
+  resolverOptions?: Partial<EnsureMacBridgeOptions>;
+}
+
+const FALLBACK_PROTECTED_BUNDLE_IDS = new Set<string>([
+  ...Array.from(PROTECTED_BUNDLE_IDS).map((id) => id.toLowerCase()),
+  "com.apple.keychainaccess",
+  "com.apple.passwords",
+  "com.apple.systempreferences",
+  "com.lastpass.lastpass"
+]);
+
+function normalizeGuardrailsPayload(payload?: AdapterGuardrailsPayload | null): Required<AdapterGuardrailsPayload> {
+  const dedupe = (list?: string[]): string[] => {
+    if (!Array.isArray(list)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of list) {
+      if (typeof item !== "string") continue;
+      const trimmed = item.trim();
+      if (!trimmed) continue;
+      const lower = trimmed.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      out.push(trimmed);
+    }
+    return out;
+  };
+  return {
+    blockedBundleIds: dedupe(payload?.blockedBundleIds),
+    blockedAppNames: dedupe(payload?.blockedAppNames),
+    blockedTitlePatterns: dedupe(payload?.blockedTitlePatterns)
+  };
 }
 
 const JXA_FRONTMOST_SCRIPT = `
@@ -218,9 +256,14 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
   private displayOrigin: Point = { x: 0, y: 0 };
   private lastElements: AxElement[] = [];
   private lastFrontmost: WindowInfo | null = null;
-  private readonly bridgePath: string | null;
+  private bridgePath: string | null;
+  private readonly explicitBridgePath?: string;
+  private readonly disableBridge: boolean;
+  private readonly dataDir?: string;
+  private readonly resolverOptions?: Partial<EnsureMacBridgeOptions>;
   private readonly frontmostProbe?: () => Promise<WindowInfo | null>;
   private readonly execFileFn: MacExecFileFn;
+  private lastGuardrails: Required<AdapterGuardrailsPayload> | null = null;
 
   // Persistent ScreenCaptureKit RPC daemon state
   private daemonProc: ChildProcessWithoutNullStreams | null = null;
@@ -232,7 +275,11 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
   >();
 
   constructor(explicitBridgePath?: string, options?: MacOSAdapterOptions) {
-    this.bridgePath = options?.disableBridge ? null : resolveMacBridgePath(explicitBridgePath);
+    this.explicitBridgePath = explicitBridgePath;
+    this.disableBridge = Boolean(options?.disableBridge);
+    this.dataDir = options?.dataDir;
+    this.resolverOptions = options?.resolverOptions;
+    this.bridgePath = this.disableBridge ? null : resolveMacBridgePath(explicitBridgePath);
     this.frontmostProbe = options?.frontmostProbe;
     this.execFileFn = options?.execFile ?? execFileAsync;
   }
@@ -367,11 +414,191 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
   }
 
   dispose(): void {
+    for (const [, pending] of this.pendingRpc) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error("macOS adapter disposed"));
+    }
+    this.pendingRpc.clear();
     if (this.daemonProc && !this.daemonProc.killed) {
       this.daemonProc.kill();
     }
     this.daemonProc = null;
     this.daemonReadyPromise = null;
+  }
+
+  async ensureBridge(): Promise<BridgeStatusInfo> {
+    if (this.disableBridge) {
+      return {
+        state: "fallback",
+        bridgePath: null,
+        expectedHash: "",
+        actualHash: null,
+        hashMatched: false,
+        bridgeVersion: null,
+        capabilities: [],
+        source: "none",
+        compiling: false
+      };
+    }
+    const status = await ensureMacBridgeBinary({
+      ...this.resolverOptions,
+      explicitBridgePath: this.explicitBridgePath ?? this.resolverOptions?.explicitBridgePath,
+      dataDir: this.dataDir ?? this.resolverOptions?.dataDir
+    });
+    if (status.bridgePath && status.bridgePath !== this.bridgePath) {
+      if (this.daemonProc) {
+        this.dispose();
+      }
+      this.bridgePath = status.bridgePath;
+    }
+    return status;
+  }
+
+  async setBlockedApps(guardrails: AdapterGuardrailsPayload): Promise<void> {
+    const normalized = normalizeGuardrailsPayload(guardrails);
+    this.lastGuardrails = normalized;
+    if (this.bridgePath && this.daemonProc && !this.daemonProc.killed) {
+      try {
+        await this.rpcRaw("set-guardrails", {
+          blockedBundleIds: normalized.blockedBundleIds,
+          blockedAppNames: normalized.blockedAppNames,
+          blockedTitlePatterns: normalized.blockedTitlePatterns
+        });
+      } catch {
+        // Guardrails remain cached and will be re-sent on next daemon start/respawn
+      }
+    }
+  }
+
+  async getPermissions(): Promise<AdapterPermissionsInfo> {
+    if (this.bridgePath) {
+      try {
+        const resp = await this.rpcRaw("permissions");
+        if (resp.ok === true) {
+          return {
+            screenRecording: Boolean(resp.screenRecording),
+            accessibility: Boolean(resp.accessibility),
+            secureEventInput: Boolean(resp.secureEventInput),
+            pid: typeof resp.pid === "number" ? resp.pid : undefined,
+            source: "bridge"
+          };
+        }
+        return {
+          screenRecording: false,
+          accessibility: false,
+          secureEventInput: false,
+          source: "fallback",
+          error: String(resp.error ?? "permissions RPC failed")
+        };
+      } catch (err) {
+        return {
+          screenRecording: false,
+          accessibility: false,
+          secureEventInput: false,
+          source: "fallback",
+          error: err instanceof Error ? err.message : String(err)
+        };
+      }
+    }
+    return {
+      screenRecording: false,
+      accessibility: false,
+      secureEventInput: false,
+      source: "fallback",
+      error: "macOS native bridge binary is not available"
+    };
+  }
+
+  private matchesDaemonGuardrails(win: WindowInfo | null): string | null {
+    if (!win || !this.lastGuardrails) return null;
+    const bid = (win.bundleId ?? "").trim().toLowerCase();
+    if (bid && this.lastGuardrails.blockedBundleIds.some((r) => r.toLowerCase() === bid)) {
+      return `Blocked by app guardrail bundleId "${win.bundleId}"`;
+    }
+    const appName = (win.app ?? "").trim().toLowerCase();
+    if (appName && this.lastGuardrails.blockedAppNames.some((r) => r.toLowerCase() === appName)) {
+      return `Blocked by app guardrail application "${win.app}"`;
+    }
+    const title = (win.title ?? "").trim().toLowerCase();
+    if (title) {
+      const matched = this.lastGuardrails.blockedTitlePatterns.find((p) =>
+        title.includes(p.toLowerCase())
+      );
+      if (matched) {
+        return `Blocked by app guardrail title pattern "${matched}"`;
+      }
+    }
+    return null;
+  }
+
+  private async assertFallbackPrivacyAllowed(targetApp?: string): Promise<void> {
+    if (targetApp) {
+      const candidates = resolveMacOSAppCandidates(targetApp);
+      const allTerms = [targetApp, ...candidates]
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+      for (const term of allTerms) {
+        if (FALLBACK_PROTECTED_BUNDLE_IDS.has(term)) {
+          throw new Error(`Blocked by Privacy Shield: protected application "${targetApp}"`);
+        }
+        if (PROTECTED_APP_PATTERNS.some((re) => re.test(term))) {
+          throw new Error(`Blocked by Privacy Shield: protected application "${targetApp}"`);
+        }
+        if (this.lastGuardrails) {
+          if (this.lastGuardrails.blockedBundleIds.some((r) => r.toLowerCase() === term)) {
+            throw new Error(`Blocked by app guardrail: "${targetApp}"`);
+          }
+          if (this.lastGuardrails.blockedAppNames.some((r) => r.toLowerCase() === term)) {
+            throw new Error(`Blocked by app guardrail: "${targetApp}"`);
+          }
+        }
+      }
+    }
+
+    const liveFrontmost = await this.getFrontmostWindow().catch(() => null);
+    const win = liveFrontmost ?? this.lastFrontmost;
+    if (!win) return;
+
+    if (win.bundleId && FALLBACK_PROTECTED_BUNDLE_IDS.has(win.bundleId.trim().toLowerCase())) {
+      throw new Error(`Blocked by Privacy Shield: protected app "${win.bundleId}"`);
+    }
+    const privacy = checkPrivacyShield(win, true);
+    if (privacy.blocked) {
+      throw new Error(privacy.reason ?? "Blocked by Privacy Shield");
+    }
+    const guardrailReason = this.matchesDaemonGuardrails(win);
+    if (guardrailReason) {
+      throw new Error(guardrailReason);
+    }
+  }
+
+  private writeRawRpcToProc(
+    proc: ChildProcessWithoutNullStreams,
+    op: string,
+    params: Record<string, unknown> = {},
+    timeoutMs = 8000
+  ): Promise<Record<string, unknown>> {
+    const id = ++this.rpcSeq;
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingRpc.delete(id);
+        reject(new Error(`macOS daemon RPC timeout: ${op}`));
+      }, timeoutMs);
+      this.pendingRpc.set(id, { resolve, reject, timer });
+      if (!proc.stdin.writable) {
+        clearTimeout(timer);
+        this.pendingRpc.delete(id);
+        reject(new Error(`macOS daemon stdin closed: ${op}`));
+        return;
+      }
+      proc.stdin.write(JSON.stringify({ id, op, ...params }) + "\n", (err) => {
+        if (err) {
+          clearTimeout(timer);
+          this.pendingRpc.delete(id);
+          reject(err);
+        }
+      });
+    });
   }
 
   private ensureDaemon(): Promise<boolean> {
@@ -381,30 +608,48 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
     }
 
     this.daemonReadyPromise = new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finishReady = (proc: ChildProcessWithoutNullStreams, ok: boolean): void => {
+        if (settled) return;
+        settled = true;
+        if (!ok || !this.lastGuardrails) {
+          resolve(ok);
+          return;
+        }
+        const g = this.lastGuardrails;
+        this.writeRawRpcToProc(
+          proc,
+          "set-guardrails",
+          {
+            blockedBundleIds: g.blockedBundleIds,
+            blockedAppNames: g.blockedAppNames,
+            blockedTitlePatterns: g.blockedTitlePatterns
+          },
+          2000
+        )
+          .catch(() => {})
+          .finally(() => resolve(true));
+      };
+
       try {
         const proc = spawn(this.bridgePath!, ["daemon", "20"], { stdio: ["pipe", "pipe", "pipe"] });
         proc.stderr.resume();
         proc.on("error", () => {
           this.daemonProc = null;
           this.daemonReadyPromise = null;
-          if (!settled) {
-            settled = true;
-            resolve(false);
-          }
+          finishReady(proc, false);
         });
         proc.stdin.on("error", () => {});
         proc.stdout.on("error", () => {});
         proc.stderr.on("error", () => {});
         this.daemonProc = proc;
-        let settled = false;
 
         const rl = readline.createInterface({ input: proc.stdout });
         rl.on("line", (line) => {
           try {
             const msg = JSON.parse(line) as Record<string, unknown>;
             if (!settled && msg.ready === true) {
-              settled = true;
-              resolve(true);
+              finishReady(proc, true);
               return;
             }
             const id = Number(msg.id);
@@ -427,16 +672,12 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
             p.reject(new Error("macOS bridge daemon exited"));
           }
           this.pendingRpc.clear();
-          if (!settled) {
-            settled = true;
-            resolve(false);
-          }
+          finishReady(proc, false);
         });
 
         setTimeout(() => {
           if (!settled) {
-            settled = true;
-            resolve(true); // Proceed even if ready line was missed
+            finishReady(proc, true); // Proceed even if ready line was missed
           }
         }, 1200);
       } catch {
@@ -452,28 +693,7 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
     if (!ready || !this.daemonProc || this.daemonProc.killed) {
       throw new Error(`macOS native bridge daemon unavailable for op "${op}"`);
     }
-
-    const id = ++this.rpcSeq;
-    return await new Promise<Record<string, unknown>>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pendingRpc.delete(id);
-        reject(new Error(`macOS daemon RPC timeout: ${op}`));
-      }, 8000);
-      this.pendingRpc.set(id, { resolve, reject, timer });
-      if (!this.daemonProc!.stdin.writable) {
-        clearTimeout(timer);
-        this.pendingRpc.delete(id);
-        reject(new Error(`macOS daemon stdin closed: ${op}`));
-        return;
-      }
-      this.daemonProc!.stdin.write(JSON.stringify({ id, op, ...params }) + "\n", (err) => {
-        if (err) {
-          clearTimeout(timer);
-          this.pendingRpc.delete(id);
-          reject(err);
-        }
-      });
-    });
+    return await this.writeRawRpcToProc(this.daemonProc, op, params, 8000);
   }
 
   private async rpc(op: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
@@ -799,6 +1019,7 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
       const flags = drawCursorInVideo ? ["-x", "-C", "-t", "jpg", tmp] : ["-x", "-t", "jpg", tmp];
       await this.run("screencapture", flags);
       if (fs.existsSync(tmp)) {
+        await this.run("sips", ["--resampleHeightWidthMax", "1440", tmp]).catch(() => "");
         frameDataUrl = `data:image/jpeg;base64,${fs.readFileSync(tmp).toString("base64")}`;
         fs.unlinkSync(tmp);
       }
@@ -831,6 +1052,7 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
       await this.rpc("move", { x: global.x, y: global.y });
       return;
     }
+    await this.assertFallbackPrivacyAllowed();
     await this.run("cliclick", [`m:${global.x},${global.y}`]);
   }
 
@@ -923,11 +1145,16 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
   }
 
   async openUrl(url: string): Promise<void> {
+    const validated = validateHttpUrl(url);
+    if (!validated.ok) {
+      throw new Error(`Blocked unsafe URL in openUrl: ${validated.error}`);
+    }
     if (this.bridgePath) {
-      await this.rpc("open-url", { url });
+      await this.rpc("open-url", { url: validated.url });
       return;
     }
-    await this.run("open", [url]);
+    await this.assertFallbackPrivacyAllowed();
+    await this.run("open", [validated.url]);
   }
 
   async click(
@@ -963,6 +1190,7 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
       await this.rpc("click", { x: global.x, y: global.y, button, count });
       return;
     }
+    await this.assertFallbackPrivacyAllowed();
     const verb = button === "right" ? "rc" : count >= 2 ? "dc" : "c";
     await this.run("cliclick", [`${verb}:${global.x},${global.y}`]);
   }
@@ -974,6 +1202,7 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
       await this.rpc("down", { x: global.x, y: global.y, button });
       return;
     }
+    await this.assertFallbackPrivacyAllowed();
     await this.run("cliclick", [`dd:${global.x},${global.y}`]);
   }
 
@@ -984,6 +1213,7 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
       await this.rpc("up", { x: global.x, y: global.y, button });
       return;
     }
+    await this.assertFallbackPrivacyAllowed();
     await this.run("cliclick", [`du:${global.x},${global.y}`]);
   }
 
@@ -1000,6 +1230,7 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
       });
       return;
     }
+    await this.assertFallbackPrivacyAllowed();
     await this.mouseDown(from.x, from.y, "left");
     await this.mouseUp(to.x, to.y, "left");
   }
@@ -1009,6 +1240,7 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
       await this.rpc("scroll", { dy: Math.round(dy), dx: Math.round(dx) });
       return;
     }
+    await this.assertFallbackPrivacyAllowed();
     const dir = dy >= 0 ? "down" : "up";
     await this.run("osascript", [
       "-e",
@@ -1054,6 +1286,7 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
       await this.rpc("type", { text, delayMs });
       return;
     }
+    await this.assertFallbackPrivacyAllowed();
     const hasNonAsciiOrMultiline = /[^\x20-\x7e]/.test(text);
     if (hasNonAsciiOrMultiline) {
       const prev = await this.run("pbpaste", []).catch(() => "");
@@ -1086,6 +1319,7 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
       await this.rpc("press", { chord });
       return;
     }
+    await this.assertFallbackPrivacyAllowed();
     const parts = chord.split("+").map((p) => p.trim()).filter(Boolean);
     const key = parts.pop() ?? "";
     if (!key) {
@@ -1116,6 +1350,7 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
         }
       }
     }
+    await this.assertFallbackPrivacyAllowed();
     await this.run("osascript", [
       "-l",
       "JavaScript",
@@ -1141,6 +1376,7 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
         }
       }
     }
+    await this.assertFallbackPrivacyAllowed();
     await this.run("osascript", [
       "-l",
       "JavaScript",
@@ -1230,10 +1466,14 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
           return;
         } catch (err) {
           lastError = err instanceof Error ? err : new Error(String(err));
+          if (/privacy|blocked\b|guardrail/i.test(lastError.message)) {
+            throw lastError;
+          }
         }
       }
       throw lastError ?? new Error(`Failed to open application "${appName}"`);
     }
+    await this.assertFallbackPrivacyAllowed(appName);
     for (const candidate of candidates) {
       try {
         await this.run("open", ["-a", candidate]);

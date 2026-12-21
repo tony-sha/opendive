@@ -1,6 +1,9 @@
 // OpenDiveBridge.swift — Native macOS Persistent ScreenCaptureKit + AXUIElement + CGEvent Daemon
 // Compiles on macOS 14+ with Xcode Command Line Tools:
-//   swiftc -O -parse-as-library OpenDiveBridge.swift -framework AppKit -framework CoreGraphics -framework CoreImage -framework CoreMedia -framework CoreVideo -framework ApplicationServices -framework Carbon -framework ScreenCaptureKit -o build/opendive-mac-bridge
+//   Standalone:
+//     swiftc -O -parse-as-library OpenDiveBridge.swift -framework AppKit -framework CoreGraphics -framework CoreImage -framework CoreText -framework CoreMedia -framework CoreVideo -framework ApplicationServices -framework Carbon -framework ScreenCaptureKit -o build/opendive-mac-bridge
+//   With injected source hash:
+//     swiftc -O -parse-as-library -DOPENDIVE_HAS_BUILD_INFO OpenDiveBridge.swift BridgeBuildInfo.swift -framework AppKit -framework CoreGraphics -framework CoreImage -framework CoreText -framework CoreMedia -framework CoreVideo -framework ApplicationServices -framework Carbon -framework ScreenCaptureKit -o build/opendive-mac-bridge
 //
 // Supports TWO modes:
 //   1. Persistent NDJSON RPC Daemon (`opendive-mac-bridge daemon`):
@@ -23,10 +26,96 @@ import ScreenCaptureKit
 
 let overlayBundleID = "oss.opendive.app"
 
+enum BridgeBuildMeta {
+    static let version = "1.1.0"
+    static let capabilities: [String] = [
+        "permissions",
+        "set-guardrails",
+        "privacy-shield-input",
+        "keydown-keyup"
+    ]
+    static var sourceHash: String {
+        #if OPENDIVE_HAS_BUILD_INFO
+        return opendiveBridgeSourceHash
+        #else
+        return "dev-local"
+        #endif
+    }
+}
+
+struct DaemonGuardrails {
+    var blockedBundleIds: Set<String>
+    var blockedAppNames: Set<String>
+    var blockedTitlePatterns: [String]
+
+    static let empty = DaemonGuardrails(
+        blockedBundleIds: [],
+        blockedAppNames: [],
+        blockedTitlePatterns: []
+    )
+
+    static func from(
+        blockedBundleIds: [String] = [],
+        blockedAppNames: [String] = [],
+        blockedTitlePatterns: [String] = []
+    ) -> DaemonGuardrails {
+        let normalizedBundles = Set(
+            blockedBundleIds
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty }
+        )
+        let normalizedApps = Set(
+            blockedAppNames
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty }
+        )
+        let normalizedTitles = blockedTitlePatterns
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+        return DaemonGuardrails(
+            blockedBundleIds: normalizedBundles,
+            blockedAppNames: normalizedApps,
+            blockedTitlePatterns: normalizedTitles
+        )
+    }
+
+    var isEmpty: Bool {
+        blockedBundleIds.isEmpty && blockedAppNames.isEmpty && blockedTitlePatterns.isEmpty
+    }
+
+    func matchesExactApp(appName: String, bundleId: String) -> String? {
+        let bid = bundleId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !bid.isEmpty && blockedBundleIds.contains(bid) {
+            return "Blocked bundle ID '\(bundleId)'"
+        }
+        let appLower = appName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !appLower.isEmpty && blockedAppNames.contains(appLower) {
+            return "Blocked application '\(appName)'"
+        }
+        return nil
+    }
+
+    func matchesWindowTitle(_ windowTitle: String?) -> String? {
+        guard let wt = windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !wt.isEmpty else {
+            return nil
+        }
+        for pattern in blockedTitlePatterns {
+            if wt.contains(pattern) {
+                return "Blocked window title pattern '\(pattern)'"
+            }
+        }
+        return nil
+    }
+}
+
 let protectedBundleIDs: Set<String> = [
     "com.apple.keychainaccess",
+    "com.apple.passwords",            // com.apple.Passwords
+    "com.apple.systempreferences",    // System Settings / 系统设置
     "com.bitwarden.desktop",
     "com.dashlane.dashlanephonefinal",
+    "com.lastpass.lastpass",          // com.lastpass.LastPass
     "com.nordsec.nordpass",
     "me.proton.pass.catalyst",
     "me.proton.pass.electron",
@@ -424,11 +513,20 @@ let appAliasRules: [AppAliasRule] = [
     AppAliasRule(aliases: ["钉钉", "dingtalk"], bundleIDs: ["com.alibaba.DingTalkMac"], names: ["DingTalk", "钉钉"]),
     AppAliasRule(aliases: ["终端", "terminal"], bundleIDs: ["com.apple.Terminal"], names: ["Terminal", "终端"]),
     AppAliasRule(aliases: ["iterm", "iterm2"], bundleIDs: ["com.googlecode.iterm2"], names: ["iTerm", "iTerm2"]),
+    AppAliasRule(aliases: ["脚本编辑器", "script editor"], bundleIDs: ["com.apple.ScriptEditor2"], names: ["Script Editor", "脚本编辑器"]),
+    AppAliasRule(aliases: ["快捷指令", "shortcuts"], bundleIDs: ["com.apple.shortcuts"], names: ["Shortcuts", "快捷指令"]),
+    AppAliasRule(aliases: ["自动操作", "automator"], bundleIDs: ["com.apple.Automator"], names: ["Automator", "自动操作"]),
     AppAliasRule(aliases: ["谷歌浏览器", "谷歌", "chrome", "google chrome"], bundleIDs: ["com.google.Chrome"], names: ["Google Chrome"]),
     AppAliasRule(aliases: ["safari", "浏览器"], bundleIDs: ["com.apple.Safari"], names: ["Safari"]),
     AppAliasRule(aliases: ["访达", "finder"], bundleIDs: ["com.apple.finder"], names: ["Finder", "访达"]),
     AppAliasRule(aliases: ["备忘录", "notes"], bundleIDs: ["com.apple.Notes"], names: ["Notes", "备忘录"]),
     AppAliasRule(aliases: ["系统设置", "系统偏好设置", "设置", "system settings", "system preferences", "settings"], bundleIDs: ["com.apple.systempreferences"], names: ["System Settings", "System Preferences", "系统设置"]),
+    AppAliasRule(aliases: ["密码", "passwords", "apple passwords"], bundleIDs: ["com.apple.Passwords"], names: ["Passwords", "密码"]),
+    AppAliasRule(aliases: ["钥匙串访问", "钥匙串", "keychain", "keychain access"], bundleIDs: ["com.apple.keychainaccess"], names: ["Keychain Access", "钥匙串访问"]),
+    AppAliasRule(aliases: ["1password"], bundleIDs: ["com.1password.1password", "com.agilebits.onepassword7"], names: ["1Password"]),
+    AppAliasRule(aliases: ["bitwarden"], bundleIDs: ["com.bitwarden.desktop"], names: ["Bitwarden"]),
+    AppAliasRule(aliases: ["lastpass"], bundleIDs: ["com.lastpass.LastPass"], names: ["LastPass"]),
+    AppAliasRule(aliases: ["keepassxc"], bundleIDs: ["org.keepassxc.keepassxc"], names: ["KeePassXC"]),
     AppAliasRule(aliases: ["日历", "calendar"], bundleIDs: ["com.apple.iCal"], names: ["Calendar", "日历"]),
     AppAliasRule(aliases: ["邮件", "mail"], bundleIDs: ["com.apple.mail"], names: ["Mail", "邮件"]),
     AppAliasRule(aliases: ["提醒事项", "reminders"], bundleIDs: ["com.apple.reminders"], names: ["Reminders", "提醒事项"]),
@@ -657,16 +755,84 @@ func runOpenTool(arguments: [String]) -> (exitCode: Int32, stderr: String) {
     }
 }
 
-func openAndActivateApp(_ rawQuery: String) -> (ok: Bool, appName: String?, bundleId: String?, error: String?) {
+func checkOpenTargetGuardrail(_ rawQuery: String, guardrails: DaemonGuardrails) -> String? {
+    let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    let rawLower = trimmed.lowercased()
+
+    if protectedBundleIDs.contains(rawLower) || guardrails.blockedBundleIds.contains(rawLower) {
+        return "Blocked target bundle ID '\(trimmed)'"
+    }
+    if guardrails.blockedAppNames.contains(rawLower) {
+        return "Blocked target application '\(trimmed)'"
+    }
+
+    if rawLower.hasSuffix(".app") && trimmed.contains("/") {
+        let appURL = URL(fileURLWithPath: trimmed)
+        if let info = readBundleInfo(at: appURL) {
+            let bid = info.bundleId.lowercased()
+            if protectedBundleIDs.contains(bid) || guardrails.blockedBundleIds.contains(bid) {
+                return "Blocked target bundle '\(info.bundleId)'"
+            }
+            for n in info.names {
+                if guardrails.blockedAppNames.contains(n.lowercased()) {
+                    return "Blocked target application '\(n)'"
+                }
+            }
+        }
+    }
+
+    let (queries, bundleIDs) = candidateQuerySet(for: trimmed)
+    for bid in bundleIDs {
+        if protectedBundleIDs.contains(bid) || guardrails.blockedBundleIds.contains(bid) {
+            return "Blocked target bundle ID '\(bid)'"
+        }
+    }
+    for q in queries where !q.isEmpty {
+        if guardrails.blockedAppNames.contains(q) {
+            return "Blocked target application '\(trimmed)'"
+        }
+    }
+
+    if let running = matchRunningApplication(queries: queries, bundleIDs: bundleIDs) {
+        let bid = (running.bundleIdentifier ?? "").lowercased()
+        let name = running.localizedName ?? trimmed
+        if protectedBundleIDs.contains(bid) {
+            return "Blocked protected application '\(name)' (\(running.bundleIdentifier ?? ""))"
+        }
+        if let reason = guardrails.matchesExactApp(appName: name, bundleId: running.bundleIdentifier ?? "") {
+            return reason
+        }
+    }
+
+    return nil
+}
+
+func openAndActivateApp(
+    _ rawQuery: String,
+    guardrails: DaemonGuardrails = .empty
+) -> (ok: Bool, appName: String?, bundleId: String?, privacyBlocked: Bool, error: String?) {
     let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !query.isEmpty else {
-        return (false, nil, nil, "Application name is empty.")
+        return (false, nil, nil, false, "Application name is empty.")
+    }
+
+    if let blockedReason = checkOpenTargetGuardrail(query, guardrails: guardrails) {
+        return (false, nil, nil, true, blockedReason)
     }
 
     let (queries, bundleIDs) = candidateQuerySet(for: query)
 
     // 1. Check already-running applications first
     if let running = matchRunningApplication(queries: queries, bundleIDs: bundleIDs) {
+        let runBid = (running.bundleIdentifier ?? "").lowercased()
+        let runName = running.localizedName ?? query
+        if protectedBundleIDs.contains(runBid) {
+            return (false, nil, running.bundleIdentifier, true, "Blocked protected application '\(runName)' (\(runBid))")
+        }
+        if let reason = guardrails.matchesExactApp(appName: runName, bundleId: running.bundleIdentifier ?? "") {
+            return (false, nil, running.bundleIdentifier, true, reason)
+        }
         running.unhide()
         if #available(macOS 14.0, *) {
             running.activate(from: NSWorkspace.shared.frontmostApplication ?? running, options: .activateAllWindows)
@@ -689,7 +855,7 @@ func openAndActivateApp(_ rawQuery: String) -> (ok: Bool, appName: String?, bund
             }
             usleep(45_000)
         }
-        return (true, running.localizedName ?? query, running.bundleIdentifier ?? "", nil)
+        return (true, running.localizedName ?? query, running.bundleIdentifier ?? "", false, nil)
     }
 
     // 2. Scan installed .app bundles
@@ -717,31 +883,38 @@ func openAndActivateApp(_ rawQuery: String) -> (ok: Bool, appName: String?, bund
     }
 
     if let target = matchedBundle {
+        let targetBid = target.bundleId.lowercased()
+        if protectedBundleIDs.contains(targetBid) || guardrails.blockedBundleIds.contains(targetBid) {
+            return (false, nil, target.bundleId, true, "Blocked protected application '\(target.names.first ?? query)' (\(target.bundleId))")
+        }
+        if target.names.contains(where: { guardrails.blockedAppNames.contains($0.lowercased()) }) {
+            return (false, nil, target.bundleId, true, "Blocked application '\(target.names.first ?? query)'")
+        }
         let res = runOpenTool(arguments: [target.url.path])
         if res.exitCode != 0 {
-            return (false, nil, target.bundleId, "Failed to open '\(query)' (\(target.url.lastPathComponent)): \(res.stderr)")
+            return (false, nil, target.bundleId, false, "Failed to open '\(query)' (\(target.url.lastPathComponent)): \(res.stderr)")
         }
         for _ in 0..<24 {
             if let active = matchRunningApplication(queries: queries, bundleIDs: [target.bundleId.lowercased()]) {
                 active.unhide()
                 active.activate(options: .activateAllWindows)
                 unminimizeAndRaiseWindows(pid: active.processIdentifier)
-                return (true, active.localizedName ?? target.names.first ?? query, target.bundleId, nil)
+                return (true, active.localizedName ?? target.names.first ?? query, target.bundleId, false, nil)
             }
             usleep(60_000)
         }
-        return (true, target.names.first ?? query, target.bundleId, nil)
+        return (true, target.names.first ?? query, target.bundleId, false, nil)
     }
 
     // 3. Final fallback to `open -a <query>` (in case app lives in a custom path like /opt or Spotlight index)
     let fallbackRes = runOpenTool(arguments: ["-a", query])
     if fallbackRes.exitCode == 0 {
         usleep(250_000)
-        return (true, query, nil, nil)
+        return (true, query, nil, false, nil)
     }
 
     let errDetail = fallbackRes.stderr.isEmpty ? "Unable to find application named '\(query)'." : fallbackRes.stderr
-    return (false, nil, nil, errDetail)
+    return (false, nil, nil, false, errDetail)
 }
 
 // MARK: - macOS Desktop Helpers
@@ -775,38 +948,37 @@ func matchesBlockedAppRule(
     if !bid.isEmpty {
         if bid == needle { return true }
         if needle.contains(".") && bid.contains(needle) { return true }
-        let segments = bid.split(separator: ".").map(String.init)
-        if segments.contains(where: { needle.count >= 3 ? $0.contains(needle) : $0 == needle }) {
-            return true
-        }
     }
 
     let appLower = appName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    if !appLower.isEmpty && appLower.contains(needle) {
+    if !appLower.isEmpty && appLower == needle {
         return true
     }
 
-    if let wt = windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-       !wt.isEmpty && wt.contains(needle) {
-        return true
-    }
-
+    // Do NOT perform broad windowTitle substring matching for generic app rules.
+    // Explicit window title matching is handled exclusively by DaemonGuardrails.blockedTitlePatterns.
+    _ = windowTitle
     return false
 }
 
-func frontmostAppInfo(blockedApps: [String] = []) -> FrontmostInfo? {
+func frontmostAppInfo(
+    blockedApps: [String] = [],
+    guardrails: DaemonGuardrails = .empty
+) -> FrontmostInfo? {
     guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
     let bundleId = app.bundleIdentifier ?? ""
     let name = app.localizedName ?? "macOS"
     let secureInput = IsSecureEventInputEnabled()
     var blocked = secureInput
         || protectedBundleIDs.contains(bundleId.lowercased())
+        || guardrails.matchesExactApp(appName: name, bundleId: bundleId) != nil
         || blockedApps.contains { matchesBlockedAppRule($0, appName: name, bundleId: bundleId, windowTitle: nil) }
 
     var windowTitle = name
     var windowRect: CGRect? = nil
     if !blocked {
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(axApp, 0.25)
         var focusedWin: CFTypeRef?
         if AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &focusedWin) == .success,
            let winRef = focusedWin {
@@ -816,7 +988,7 @@ func frontmostAppInfo(blockedApps: [String] = []) -> FrontmostInfo? {
                let t = titleRef as? String, !t.isEmpty {
                 windowTitle = t
             }
-            if blockedApps.contains(where: { matchesBlockedAppRule($0, appName: name, bundleId: bundleId, windowTitle: windowTitle) }) {
+            if guardrails.matchesWindowTitle(windowTitle) != nil {
                 blocked = true
                 windowTitle = name
             } else {
@@ -1878,6 +2050,7 @@ func buildSnapshot(
     focusWindowCrop: Bool = true,
     requestedCropRegion: CropRegionInput? = nil,
     blockedApps: [String] = [],
+    guardrails: DaemonGuardrails = .empty,
     includeThumbnail: Bool = true,
     includeSecondaryDisplays: Bool = false,
     includeAxElements: Bool = true,
@@ -1885,7 +2058,7 @@ func buildSnapshot(
     displayTarget: String = "active",
     streamCache: AnyObject?
 ) -> SnapshotPayload {
-    let fm = frontmostAppInfo(blockedApps: blockedApps)
+    let fm = frontmostAppInfo(blockedApps: blockedApps, guardrails: guardrails)
     let target = targetDisplayForSnapshot(frontmost: fm, displayTarget: displayTarget)
     let effectiveIncludeSecondary = includeSecondaryDisplays || target.includeSecondary
     let effectiveFocusCrop = focusWindowCrop && (target.normalizedTarget == "active")
@@ -2283,6 +2456,44 @@ func releaseAllInputs() {
     }
 }
 
+func performKeyEvent(key: String, down: Bool) -> (ok: Bool, error: String?) {
+    let normalized = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !normalized.isEmpty else {
+        return (false, "Key name is empty")
+    }
+    let src = makeIsolatedInputSource()
+    let modifierMap: [String: (code: CGKeyCode, flag: CGEventFlags)] = [
+        "cmd": (55, .maskCommand),
+        "command": (55, .maskCommand),
+        "super": (55, .maskCommand),
+        "meta": (55, .maskCommand),
+        "ctrl": (59, .maskControl),
+        "control": (59, .maskControl),
+        "alt": (58, .maskAlternate),
+        "opt": (58, .maskAlternate),
+        "option": (58, .maskAlternate),
+        "shift": (56, .maskShift)
+    ]
+    if let mod = modifierMap[normalized] {
+        if let ev = CGEvent(keyboardEventSource: src, virtualKey: mod.code, keyDown: down) {
+            ev.type = .flagsChanged
+            ev.flags = down ? mod.flag : []
+            ev.post(tap: .cghidEventTap)
+            return (true, nil)
+        }
+        return (false, "Failed to create modifier CGEvent for '\(key)'")
+    }
+    guard let code = virtualKeyCode(for: normalized) else {
+        return (false, "Unsupported key for keydown/keyup: \(key)")
+    }
+    if let ev = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down) {
+        ev.flags = []
+        ev.post(tap: .cghidEventTap)
+        return (true, nil)
+    }
+    return (false, "Failed to create key CGEvent for '\(key)'")
+}
+
 // MARK: - Non-Cursor-Hijacking AX Semantic Actions & URL Launch
 
 struct AxActionOutcome {
@@ -2293,14 +2504,75 @@ struct AxActionOutcome {
     let error: String?
 }
 
-func isPrivacyBlockedPid(_ pid: pid_t) -> Bool {
+func isPrivacyBlockedPid(_ pid: pid_t, guardrails: DaemonGuardrails = .empty) -> Bool {
     if IsSecureEventInputEnabled() { return true }
     guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
     let bid = (app.bundleIdentifier ?? "").lowercased()
+    let name = app.localizedName ?? ""
     if bid == overlayBundleID || protectedBundleIDs.contains(bid) {
         return true
     }
+    if guardrails.matchesExactApp(appName: name, bundleId: bid) != nil {
+        return true
+    }
     return false
+}
+
+func checkInputPrivacyShield(
+    guardrails: DaemonGuardrails,
+    points: [CGPoint] = [],
+    checkFocusedSecure: Bool = false
+) -> String? {
+    if IsSecureEventInputEnabled() {
+        return "Blocked by Privacy Shield: Secure Event Input is active"
+    }
+    if let fm = frontmostAppInfo(guardrails: guardrails), fm.privacyBlocked {
+        return "Blocked by Privacy Shield: frontmost app '\(fm.app)' is protected"
+    }
+    if !points.isEmpty {
+        let sysWide = AXUIElementCreateSystemWide()
+        for pt in points {
+            var hitRef: AXUIElement?
+            if AXUIElementCopyElementAtPosition(sysWide, Float(pt.x), Float(pt.y), &hitRef) == .success,
+               let hit = hitRef {
+                var hitPid: pid_t = 0
+                if AXUIElementGetPid(hit, &hitPid) == .success,
+                   hitPid > 0,
+                   isPrivacyBlockedPid(hitPid, guardrails: guardrails) {
+                    let appName = NSRunningApplication(processIdentifier: hitPid)?.localizedName ?? "protected app"
+                    return "Blocked by Privacy Shield: target coordinates intersect '\(appName)'"
+                }
+            }
+        }
+    }
+    if checkFocusedSecure {
+        let sysWide = AXUIElementCreateSystemWide()
+        var sysFocusedRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(sysWide, kAXFocusedUIElementAttribute as CFString, &sysFocusedRef) == .success,
+           let sf = sysFocusedRef {
+            let el = sf as! AXUIElement
+            let role = axRoleName(el)
+            let subrole = axStringAttr(el, kAXSubroleAttribute)
+            if isSecureElement(el, role: role, subrole: subrole) {
+                return "Blocked by Privacy Shield: focused element is a secure password field"
+            }
+        }
+        if let app = NSWorkspace.shared.frontmostApplication {
+            let axApp = AXUIElementCreateApplication(app.processIdentifier)
+            AXUIElementSetMessagingTimeout(axApp, 0.25)
+            var focusedRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(axApp, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+               let focused = focusedRef {
+                let el = focused as! AXUIElement
+                let role = axRoleName(el)
+                let subrole = axStringAttr(el, kAXSubroleAttribute)
+                if isSecureElement(el, role: role, subrole: subrole) {
+                    return "Blocked by Privacy Shield: focused element is a secure password field"
+                }
+            }
+        }
+    }
+    return nil
 }
 
 func axStringAttr(_ el: AXUIElement, _ attr: String) -> String? {
@@ -2421,9 +2693,13 @@ func findAxElementInFrontmostTree(
     title: String?,
     index: Int?,
     forPress: Bool,
-    forInput: Bool
+    forInput: Bool,
+    guardrails: DaemonGuardrails = .empty
 ) -> AXUIElement? {
-    let fm = frontmostAppInfo()
+    let fm = frontmostAppInfo(guardrails: guardrails)
+    if fm?.privacyBlocked == true || isPrivacyBlockedPid(pid, guardrails: guardrails) {
+        return nil
+    }
     let target = targetDisplayForSnapshot(frontmost: fm)
     let logicalW = Int(target.bounds.width.rounded())
     let logicalH = Int(target.bounds.height.rounded())
@@ -2494,9 +2770,13 @@ func resolveTargetAxElement(
     title: String?,
     index: Int?,
     forPress: Bool,
-    forInput: Bool
+    forInput: Bool,
+    guardrails: DaemonGuardrails = .empty
 ) -> (element: AXUIElement?, privacyBlocked: Bool) {
-    if let fm = frontmostAppInfo(), fm.privacyBlocked {
+    if IsSecureEventInputEnabled() {
+        return (nil, true)
+    }
+    if let fm = frontmostAppInfo(guardrails: guardrails), fm.privacyBlocked {
         return (nil, true)
     }
 
@@ -2507,7 +2787,7 @@ func resolveTargetAxElement(
            let hit = hitRef {
             var hitPid: pid_t = 0
             AXUIElementGetPid(hit, &hitPid)
-            if isPrivacyBlockedPid(hitPid) {
+            if isPrivacyBlockedPid(hitPid, guardrails: guardrails) {
                 return (nil, true)
             }
             var cur: AXUIElement? = hit
@@ -2548,7 +2828,7 @@ func resolveTargetAxElement(
 
     if let app = NSWorkspace.shared.frontmostApplication {
         let pid = app.processIdentifier
-        if isPrivacyBlockedPid(pid) {
+        if isPrivacyBlockedPid(pid, guardrails: guardrails) {
             return (nil, true)
         }
         if (x != nil && y != nil) || index != nil || (role != nil && !role!.isEmpty) || (title != nil && !title!.isEmpty) {
@@ -2560,13 +2840,15 @@ func resolveTargetAxElement(
                 title: title,
                 index: index,
                 forPress: forPress,
-                forInput: forInput
+                forInput: forInput,
+                guardrails: guardrails
             ) {
                 return (matched, false)
             }
         }
         if forInput && x == nil && y == nil {
             let axApp = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(axApp, 0.25)
             var focusedRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(axApp, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
                let focused = focusedRef {
@@ -2582,19 +2864,29 @@ func resolveTargetAxElement(
     return (nil, false)
 }
 
-func performAxPress(x: Double?, y: Double?, role: String?, title: String?, index: Int?) -> AxActionOutcome {
-    if let rawRole = role?.replacingOccurrences(of: "AX", with: "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-       !rawRole.isEmpty,
-       nonAxPressRoles.contains(rawRole) {
-        return AxActionOutcome(ok: false, fallbackNeeded: true, role: rawRole, title: title, error: "Role '\(rawRole)' requires CGEvent click for reliable focus")
+func performAxPress(
+    x: Double?,
+    y: Double?,
+    role: String?,
+    title: String?,
+    index: Int?,
+    guardrails: DaemonGuardrails = .empty
+) -> AxActionOutcome {
+    if IsSecureEventInputEnabled() {
+        return AxActionOutcome(ok: false, fallbackNeeded: false, role: nil, title: nil, error: "Blocked by Privacy Shield")
     }
-    if let fm = frontmostAppInfo() {
+    if let fm = frontmostAppInfo(guardrails: guardrails) {
         if fm.privacyBlocked {
             return AxActionOutcome(ok: false, fallbackNeeded: false, role: nil, title: nil, error: "Blocked by Privacy Shield")
         }
         if isElectronOrBrowserApp(fm) {
             return AxActionOutcome(ok: false, fallbackNeeded: true, role: role, title: title, error: "Electron/browser window uses fast CGEvent click")
         }
+    }
+    if let rawRole = role?.replacingOccurrences(of: "AX", with: "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+       !rawRole.isEmpty,
+       nonAxPressRoles.contains(rawRole) {
+        return AxActionOutcome(ok: false, fallbackNeeded: true, role: rawRole, title: title, error: "Role '\(rawRole)' requires CGEvent click for reliable focus")
     }
 
     let resolved = resolveTargetAxElement(
@@ -2604,7 +2896,8 @@ func performAxPress(x: Double?, y: Double?, role: String?, title: String?, index
         title: title,
         index: index,
         forPress: true,
-        forInput: false
+        forInput: false,
+        guardrails: guardrails
     )
     if resolved.privacyBlocked {
         return AxActionOutcome(ok: false, fallbackNeeded: false, role: nil, title: nil, error: "Blocked by Privacy Shield")
@@ -2638,8 +2931,12 @@ func performAxSetValue(
     title: String?,
     index: Int?,
     focus: Bool,
-    submit: Bool
+    submit: Bool,
+    guardrails: DaemonGuardrails = .empty
 ) -> AxActionOutcome {
+    if let blockedReason = checkInputPrivacyShield(guardrails: guardrails, checkFocusedSecure: true) {
+        return AxActionOutcome(ok: false, fallbackNeeded: false, role: nil, title: nil, error: blockedReason)
+    }
     let resolved = resolveTargetAxElement(
         x: x,
         y: y,
@@ -2647,7 +2944,8 @@ func performAxSetValue(
         title: title,
         index: index,
         forPress: false,
-        forInput: true
+        forInput: true,
+        guardrails: guardrails
     )
     if resolved.privacyBlocked {
         return AxActionOutcome(ok: false, fallbackNeeded: false, role: nil, title: nil, error: "Blocked by Privacy Shield")
@@ -2734,7 +3032,10 @@ func isSecureElement(_ el: AXUIElement, role: String, subrole: String?) -> Bool 
     return false
 }
 
-func queryFocusedState(blockedApps: [String] = []) -> FocusedStatePayload {
+func queryFocusedState(
+    blockedApps: [String] = [],
+    guardrails: DaemonGuardrails = .empty
+) -> FocusedStatePayload {
     let startTime = CFAbsoluteTimeGetCurrent()
     let elapsedMs: () -> Double = {
         ((CFAbsoluteTimeGetCurrent() - startTime) * 1000.0 * 100.0).rounded() / 100.0
@@ -2764,6 +3065,7 @@ func queryFocusedState(blockedApps: [String] = []) -> FocusedStatePayload {
     let secureInput = IsSecureEventInputEnabled()
     let blockedEarly = secureInput
         || protectedBundleIDs.contains(bundleId.lowercased())
+        || guardrails.matchesExactApp(appName: appName, bundleId: bundleId) != nil
         || blockedApps.contains { matchesBlockedAppRule($0, appName: appName, bundleId: bundleId, windowTitle: nil) }
 
     if blockedEarly {
@@ -2785,6 +3087,7 @@ func queryFocusedState(blockedApps: [String] = []) -> FocusedStatePayload {
     }
 
     let axApp = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(axApp, 0.25)
     var windowTitle: String? = nil
     var winRef: CFTypeRef?
     if AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &winRef) != .success {
@@ -2797,8 +3100,7 @@ func queryFocusedState(blockedApps: [String] = []) -> FocusedStatePayload {
         }
     }
 
-    if let wt = windowTitle,
-       blockedApps.contains(where: { matchesBlockedAppRule($0, appName: appName, bundleId: bundleId, windowTitle: wt) }) {
+    if guardrails.matchesWindowTitle(windowTitle) != nil {
         return FocusedStatePayload(
             app: appName,
             bundleId: bundleId,
@@ -2938,6 +3240,10 @@ func performOpenUrl(_ rawUrl: String) -> (ok: Bool, url: String?, error: String?
 }
 
 func runDaemon(fps: Int) {
+    let systemWide = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(systemWide, 0.25)
+
+    var activeGuardrails = DaemonGuardrails.empty
     var streamCache: AnyObject? = nil
     if #available(macOS 14.0, *) {
         let cache = ScreenStreamCache()
@@ -2945,7 +3251,7 @@ func runDaemon(fps: Int) {
         streamCache = cache
     }
 
-    let readyLine = "{\"ready\":true,\"capture\":\"ScreenCaptureKit\",\"fps\":\(fps)}\n"
+    let readyLine = "{\"ready\":true,\"capture\":\"ScreenCaptureKit\",\"fps\":\(fps),\"bridgeVersion\":\"\(BridgeBuildMeta.version)\",\"sourceHash\":\"\(BridgeBuildMeta.sourceHash)\"}\n"
     FileHandle.standardOutput.write(Data(readyLine.utf8))
 
     while let line = readLine(strippingNewline: true) {
@@ -2957,6 +3263,30 @@ func runDaemon(fps: Int) {
 
         var responseObj: [String: Any] = ["id": reqId, "ok": true]
         switch op {
+        case "version":
+            responseObj["bridgeVersion"] = BridgeBuildMeta.version
+            responseObj["sourceHash"] = BridgeBuildMeta.sourceHash
+            responseObj["capabilities"] = BridgeBuildMeta.capabilities
+        case "permissions":
+            responseObj["screenRecording"] = CGPreflightScreenCaptureAccess()
+            responseObj["accessibility"] = AXIsProcessTrusted()
+            responseObj["secureEventInput"] = IsSecureEventInputEnabled()
+            responseObj["pid"] = Int(ProcessInfo.processInfo.processIdentifier)
+        case "set-guardrails":
+            let bundleIds = (req["blockedBundleIds"] as? [String])
+                ?? (req["blockedBundleIds"] as? [Any])?.compactMap { $0 as? String }
+                ?? []
+            let appNames = (req["blockedAppNames"] as? [String])
+                ?? (req["blockedAppNames"] as? [Any])?.compactMap { $0 as? String }
+                ?? []
+            let titlePatterns = (req["blockedTitlePatterns"] as? [String])
+                ?? (req["blockedTitlePatterns"] as? [Any])?.compactMap { $0 as? String }
+                ?? []
+            activeGuardrails = DaemonGuardrails.from(
+                blockedBundleIds: bundleIds,
+                blockedAppNames: appNames,
+                blockedTitlePatterns: titlePatterns
+            )
         case "snapshot":
             let drawCursor = (req["cursor"] as? Bool) ?? true
             let maxEdge = (req["maxEdge"] as? Int) ?? (req["maxEdge"] as? Double).map { Int($0) } ?? 1280
@@ -2995,6 +3325,7 @@ func runDaemon(fps: Int) {
                 focusWindowCrop: focusWindowCrop,
                 requestedCropRegion: requestedCropRegion,
                 blockedApps: blockedApps,
+                guardrails: activeGuardrails,
                 includeThumbnail: includeThumbnail,
                 includeSecondaryDisplays: includeSecondaryDisplays,
                 includeAxElements: !skipAxElements,
@@ -3030,6 +3361,7 @@ func runDaemon(fps: Int) {
                 focusWindowCrop: focusWindowCrop,
                 requestedCropRegion: nil,
                 blockedApps: blockedApps,
+                guardrails: activeGuardrails,
                 includeThumbnail: includeThumbnail,
                 includeSecondaryDisplays: false,
                 includeAxElements: false,
@@ -3044,58 +3376,158 @@ func runDaemon(fps: Int) {
             let blockedApps: [String] = (req["blockedApps"] as? [String])
                 ?? (req["blockedApps"] as? [Any])?.compactMap { $0 as? String }
                 ?? []
-            let state = queryFocusedState(blockedApps: blockedApps)
+            let state = queryFocusedState(blockedApps: blockedApps, guardrails: activeGuardrails)
             if let encoded = try? JSONEncoder().encode(state),
                let dict = try? JSONSerialization.jsonObject(with: encoded) {
                 responseObj["data"] = dict
             }
         case "move":
+            if let blockedReason = checkInputPrivacyShield(guardrails: activeGuardrails) {
+                responseObj["ok"] = false
+                responseObj["code"] = "PRIVACY_BLOCKED"
+                responseObj["fallbackNeeded"] = false
+                responseObj["error"] = blockedReason
+            } else {
+                let x = (req["x"] as? Double) ?? 0
+                let y = (req["y"] as? Double) ?? 0
+                performMove(x: x, y: y)
+            }
+        case "click":
             let x = (req["x"] as? Double) ?? 0
             let y = (req["y"] as? Double) ?? 0
-            performMove(x: x, y: y)
-        case "click":
-            performClick(
-                x: (req["x"] as? Double) ?? 0,
-                y: (req["y"] as? Double) ?? 0,
-                button: (req["button"] as? String) ?? "left",
-                count: (req["count"] as? Int) ?? 1
-            )
+            if let blockedReason = checkInputPrivacyShield(guardrails: activeGuardrails, points: [CGPoint(x: x, y: y)]) {
+                responseObj["ok"] = false
+                responseObj["code"] = "PRIVACY_BLOCKED"
+                responseObj["fallbackNeeded"] = false
+                responseObj["error"] = blockedReason
+            } else {
+                performClick(
+                    x: x,
+                    y: y,
+                    button: (req["button"] as? String) ?? "left",
+                    count: (req["count"] as? Int) ?? 1
+                )
+            }
         case "down":
             let x = (req["x"] as? Double) ?? 0
             let y = (req["y"] as? Double) ?? 0
-            performMouseButton(x: x, y: y, button: (req["button"] as? String) ?? "left", down: true)
+            if let blockedReason = checkInputPrivacyShield(guardrails: activeGuardrails, points: [CGPoint(x: x, y: y)]) {
+                responseObj["ok"] = false
+                responseObj["code"] = "PRIVACY_BLOCKED"
+                responseObj["fallbackNeeded"] = false
+                responseObj["error"] = blockedReason
+            } else {
+                performMouseButton(x: x, y: y, button: (req["button"] as? String) ?? "left", down: true)
+            }
         case "up":
             let x = (req["x"] as? Double) ?? 0
             let y = (req["y"] as? Double) ?? 0
-            performMouseButton(x: x, y: y, button: (req["button"] as? String) ?? "left", down: false)
+            if let blockedReason = checkInputPrivacyShield(guardrails: activeGuardrails, points: [CGPoint(x: x, y: y)]) {
+                responseObj["ok"] = false
+                responseObj["code"] = "PRIVACY_BLOCKED"
+                responseObj["fallbackNeeded"] = false
+                responseObj["error"] = blockedReason
+            } else {
+                performMouseButton(x: x, y: y, button: (req["button"] as? String) ?? "left", down: false)
+            }
         case "drag":
-            performDrag(
-                x1: (req["x1"] as? Double) ?? 0,
-                y1: (req["y1"] as? Double) ?? 0,
-                x2: (req["x2"] as? Double) ?? 0,
-                y2: (req["y2"] as? Double) ?? 0
-            )
+            let x1 = (req["x1"] as? Double) ?? 0
+            let y1 = (req["y1"] as? Double) ?? 0
+            let x2 = (req["x2"] as? Double) ?? 0
+            let y2 = (req["y2"] as? Double) ?? 0
+            if let blockedReason = checkInputPrivacyShield(
+                guardrails: activeGuardrails,
+                points: [CGPoint(x: x1, y: y1), CGPoint(x: x2, y: y2)]
+            ) {
+                responseObj["ok"] = false
+                responseObj["code"] = "PRIVACY_BLOCKED"
+                responseObj["fallbackNeeded"] = false
+                responseObj["error"] = blockedReason
+            } else {
+                performDrag(x1: x1, y1: y1, x2: x2, y2: y2)
+            }
         case "scroll":
-            let dy = Int32((req["dy"] as? Int) ?? 0)
-            let dx = Int32((req["dx"] as? Int) ?? 0)
-            performScroll(dy: dy, dx: dx)
+            if let blockedReason = checkInputPrivacyShield(guardrails: activeGuardrails) {
+                responseObj["ok"] = false
+                responseObj["code"] = "PRIVACY_BLOCKED"
+                responseObj["fallbackNeeded"] = false
+                responseObj["error"] = blockedReason
+            } else {
+                let dy = Int32((req["dy"] as? Int) ?? 0)
+                let dx = Int32((req["dx"] as? Int) ?? 0)
+                performScroll(dy: dy, dx: dx)
+            }
         case "type":
-            postTextReliably((req["text"] as? String) ?? "", delayMs: (req["delayMs"] as? Int) ?? 8)
+            if let blockedReason = checkInputPrivacyShield(guardrails: activeGuardrails, checkFocusedSecure: true) {
+                responseObj["ok"] = false
+                responseObj["code"] = "PRIVACY_BLOCKED"
+                responseObj["fallbackNeeded"] = false
+                responseObj["error"] = blockedReason
+            } else {
+                postTextReliably((req["text"] as? String) ?? "", delayMs: (req["delayMs"] as? Int) ?? 8)
+            }
         case "press":
-            postChord((req["chord"] as? String) ?? "")
+            if let blockedReason = checkInputPrivacyShield(guardrails: activeGuardrails, checkFocusedSecure: true) {
+                responseObj["ok"] = false
+                responseObj["code"] = "PRIVACY_BLOCKED"
+                responseObj["fallbackNeeded"] = false
+                responseObj["error"] = blockedReason
+            } else {
+                postChord((req["chord"] as? String) ?? "")
+            }
+        case "keydown":
+            if let blockedReason = checkInputPrivacyShield(guardrails: activeGuardrails, checkFocusedSecure: true) {
+                responseObj["ok"] = false
+                responseObj["code"] = "PRIVACY_BLOCKED"
+                responseObj["fallbackNeeded"] = false
+                responseObj["error"] = blockedReason
+            } else {
+                let key = (req["key"] as? String) ?? ""
+                let res = performKeyEvent(key: key, down: true)
+                if !res.ok {
+                    responseObj["ok"] = false
+                    responseObj["error"] = res.error ?? "keydown failed"
+                }
+            }
+        case "keyup":
+            if let blockedReason = checkInputPrivacyShield(guardrails: activeGuardrails) {
+                responseObj["ok"] = false
+                responseObj["code"] = "PRIVACY_BLOCKED"
+                responseObj["fallbackNeeded"] = false
+                responseObj["error"] = blockedReason
+            } else {
+                let key = (req["key"] as? String) ?? ""
+                let res = performKeyEvent(key: key, down: false)
+                if !res.ok {
+                    responseObj["ok"] = false
+                    responseObj["error"] = res.error ?? "keyup failed"
+                }
+            }
         case "release":
+            // PERMANENTLY EXEMPT from Privacy Shield so held modifiers/mouse buttons can never get stuck.
             releaseAllInputs()
         case "open":
-            let appName = (req["app"] as? String) ?? ""
-            let res = openAndActivateApp(appName)
-            if res.ok {
-                responseObj["data"] = [
-                    "app": res.appName ?? appName,
-                    "bundleId": res.bundleId ?? ""
-                ]
-            } else {
+            if let blockedReason = checkInputPrivacyShield(guardrails: activeGuardrails) {
                 responseObj["ok"] = false
-                responseObj["error"] = res.error ?? "Failed to open '\(appName)'"
+                responseObj["code"] = "PRIVACY_BLOCKED"
+                responseObj["fallbackNeeded"] = false
+                responseObj["error"] = blockedReason
+            } else {
+                let appName = (req["app"] as? String) ?? ""
+                let res = openAndActivateApp(appName, guardrails: activeGuardrails)
+                if res.ok {
+                    responseObj["data"] = [
+                        "app": res.appName ?? appName,
+                        "bundleId": res.bundleId ?? ""
+                    ]
+                } else {
+                    responseObj["ok"] = false
+                    if res.privacyBlocked {
+                        responseObj["code"] = "PRIVACY_BLOCKED"
+                        responseObj["fallbackNeeded"] = false
+                    }
+                    responseObj["error"] = res.error ?? "Failed to open '\(appName)'"
+                }
             }
         case "ax-press":
             let x = (req["x"] as? NSNumber)?.doubleValue
@@ -3103,7 +3535,14 @@ func runDaemon(fps: Int) {
             let role = req["role"] as? String
             let title = (req["title"] as? String) ?? (req["label"] as? String)
             let index = (req["index"] as? NSNumber)?.intValue
-            let outcome = performAxPress(x: x, y: y, role: role, title: title, index: index)
+            let outcome = performAxPress(
+                x: x,
+                y: y,
+                role: role,
+                title: title,
+                index: index,
+                guardrails: activeGuardrails
+            )
             responseObj["ok"] = outcome.ok
             responseObj["fallbackNeeded"] = outcome.fallbackNeeded
             if outcome.ok {
@@ -3113,6 +3552,9 @@ func runDaemon(fps: Int) {
                     "title": outcome.title ?? ""
                 ]
             } else {
+                if !outcome.fallbackNeeded {
+                    responseObj["code"] = "PRIVACY_BLOCKED"
+                }
                 responseObj["error"] = outcome.error ?? "ax-press failed"
             }
         case "ax-set-value":
@@ -3132,7 +3574,8 @@ func runDaemon(fps: Int) {
                 title: title,
                 index: index,
                 focus: focus,
-                submit: submit
+                submit: submit,
+                guardrails: activeGuardrails
             )
             responseObj["ok"] = outcome.ok
             responseObj["fallbackNeeded"] = outcome.fallbackNeeded
@@ -3143,16 +3586,26 @@ func runDaemon(fps: Int) {
                     "title": outcome.title ?? ""
                 ]
             } else {
+                if !outcome.fallbackNeeded {
+                    responseObj["code"] = "PRIVACY_BLOCKED"
+                }
                 responseObj["error"] = outcome.error ?? "ax-set-value failed"
             }
         case "open-url":
-            let rawUrl = (req["url"] as? String) ?? ""
-            let res = performOpenUrl(rawUrl)
-            if res.ok {
-                responseObj["data"] = ["url": res.url ?? rawUrl]
-            } else {
+            if let blockedReason = checkInputPrivacyShield(guardrails: activeGuardrails) {
                 responseObj["ok"] = false
-                responseObj["error"] = res.error ?? "Failed to open URL"
+                responseObj["code"] = "PRIVACY_BLOCKED"
+                responseObj["fallbackNeeded"] = false
+                responseObj["error"] = blockedReason
+            } else {
+                let rawUrl = (req["url"] as? String) ?? ""
+                let res = performOpenUrl(rawUrl)
+                if res.ok {
+                    responseObj["data"] = ["url": res.url ?? rawUrl]
+                } else {
+                    responseObj["ok"] = false
+                    responseObj["error"] = res.error ?? "Failed to open URL"
+                }
             }
         default:
             responseObj["ok"] = false
@@ -3172,11 +3625,34 @@ struct OpenDiveBridge {
     static func main() {
         let args = CommandLine.arguments
         guard args.count >= 2 else {
-            fputs("Usage: opendive-mac-bridge <daemon|snapshot|frontmost|focused-state|move|click|down|up|drag|scroll|type|press|release|open|ax-press|ax-set-value|open-url>\n", stderr)
+            fputs("Usage: opendive-mac-bridge <--version|permissions|daemon|snapshot|frontmost|focused-state|move|click|down|up|drag|scroll|type|press|keydown|keyup|release|open|ax-press|ax-set-value|open-url>\n", stderr)
             exit(1)
         }
 
         switch args[1] {
+        case "--version", "version":
+            let payload: [String: Any] = [
+                "ok": true,
+                "bridgeVersion": BridgeBuildMeta.version,
+                "sourceHash": BridgeBuildMeta.sourceHash,
+                "capabilities": BridgeBuildMeta.capabilities
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: payload),
+               let str = String(data: data, encoding: .utf8) {
+                print(str)
+            }
+        case "permissions":
+            let payload: [String: Any] = [
+                "ok": true,
+                "screenRecording": CGPreflightScreenCaptureAccess(),
+                "accessibility": AXIsProcessTrusted(),
+                "secureEventInput": IsSecureEventInputEnabled(),
+                "pid": Int(ProcessInfo.processInfo.processIdentifier)
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: payload),
+               let str = String(data: data, encoding: .utf8) {
+                print(str)
+            }
         case "daemon":
             let fps = args.count >= 3 ? (Int(args[2]) ?? 20) : 20
             runDaemon(fps: fps)
@@ -3237,6 +3713,20 @@ struct OpenDiveBridge {
         case "press":
             guard args.count >= 3 else { exit(2) }
             postChord(args[2])
+        case "keydown":
+            guard args.count >= 3 else { exit(2) }
+            let res = performKeyEvent(key: args[2], down: true)
+            if !res.ok {
+                fputs("\(res.error ?? "keydown failed")\n", stderr)
+                exit(1)
+            }
+        case "keyup":
+            guard args.count >= 3 else { exit(2) }
+            let res = performKeyEvent(key: args[2], down: false)
+            if !res.ok {
+                fputs("\(res.error ?? "keyup failed")\n", stderr)
+                exit(1)
+            }
         case "release":
             releaseAllInputs()
         case "open":
