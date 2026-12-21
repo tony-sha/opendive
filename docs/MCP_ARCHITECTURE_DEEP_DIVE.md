@@ -1,6 +1,6 @@
 # OpenDive v1.1.0 MCP Architecture Deep Dive
 
-> **Language:** [English](./MCP_ARCHITECTURE_DEEP_DIVE.md) · [简体中文](./MCP_ARCHITECTURE_DEEP_DIVE.zh-CN.md)  
+> **Language:** [English](./MCP_ARCHITECTURE_DEEP_DIVE.md) · [简体中文](./MCP_ARCHITECTURE_DEEP_DIVE.zh-CN.md)
 > **Related:** [README](../README.md) · [Official MCP Registry (`server.json`)](../server.json) · [Glama Inspector](https://glama.ai/mcp/servers/tony-sha/opendive) · [npm (`opendive-mcp`)](https://www.npmjs.com/package/opendive-mcp)
 
 This document is an implementation-level walkthrough of how **OpenDive v1.1.0** exposes native macOS computer-use capabilities over the Model Context Protocol (MCP). Every symbol, file path, threshold, and trade-off below reflects the actual source code in `origin/main` — including the failure modes we hit, the security bugs caught in a strict read-only pre-release audit, and the boundaries that are still unfinished.
@@ -72,21 +72,21 @@ flowchart TB
 
 OpenDive tracks per-step execution channels via `HistoryStepChannel` (`"instant" | "ax_direct" | "browser" | "vision" | "macro"` in [`src/core/types.ts`](../src/core/types.ts#L489)). Inside [`src/core/hybrid-executor.ts`](../src/core/hybrid-executor.ts), `HybridExecutor` routes live desktop work across four channels before reaching for a pixel click (with `"macro"` handling recorded 0-LLM replay):
 
-1. **`instant` (Zero-Screenshot Bilingual Fast-Path)**  
-   `HybridExecutor.matchFastPath` resolves deterministic English and Chinese intents directly (`open_url`, pure single-app launches via `isPureAppLaunchTarget` + `MACOS_APP_ALIASES`, safe shortcuts like `cmd+w`/`cmd+t`/`cmd+f`, scrolling, and annotation clearing) with `zeroScreenshot: true` — zero `captureSnapshot` calls and zero VLM turns.  
+1. **`instant` (Zero-Screenshot Bilingual Fast-Path)**
+   `HybridExecutor.matchFastPath` resolves deterministic English and Chinese intents directly (`open_url`, pure single-app launches via `isPureAppLaunchTarget` + `MACOS_APP_ALIASES`, safe shortcuts like `cmd+w`/`cmd+t`/`cmd+f`, scrolling, and annotation clearing) with `zeroScreenshot: true` — zero `captureSnapshot` calls and zero VLM turns.
    Safety invariant: lock-screen chords (`ctrl+cmd+q`, `cmd+ctrl+q`) are never fast-pathed, and risky submit/delete chords (`RISKY_FASTPATH_CHORDS`, e.g., `enter`, `return`, `cmd+enter`, `delete`, `backspace`, `cmd+shift+delete`) force `zeroScreenshot: false` so the Safety Gate always sees the real frontmost window and AX tree.
 
-2. **`ax_direct` (Native AppKit AX Semantic Control)**  
+2. **`ax_direct` (Native AppKit AX Semantic Control)**
    - `dispatchClick` tries `adapter.axPress` (`kAXPressAction`), and `dispatchText` tries `adapter.axSetValue` (`kAXValueAttribute`) with read-back verification (`axRawValueString` before vs. after).
    - **Hard-earned Electron/Chromium lesson:** Both Node (`shouldUseNativeAxPress` / `shouldUseNativeAxSetValue` in [`src/core/hybrid-executor.ts`](../src/core/hybrid-executor.ts#L386-L412)) and Swift (`isElectronOrBrowserApp` / `axElementInsideWebArea` in [`native/macos/OpenDiveBridge.swift`](../native/macos/OpenDiveBridge.swift#L2607-L2686)) **intentionally bypass** `axPress` and `axSetValue` on Electron/Chromium/WebArea controls and text inputs:
      - Electron/browser controls can burn seconds in AX IPC without reliably moving keyboard focus; direct `CGEvent` clicks land focus cleanly.
      - Rich-text editors (e.g., ProseMirror contenteditable) frequently accept a partial `kAXValueAttribute` write while failing read-back verification, causing the fallback paste path to insert the text or emoji a second time (literally producing duplicate `😊😊`).
      - In `performAxSetValue` ([`OpenDiveBridge.swift`](../native/macos/OpenDiveBridge.swift#L2992-L2997)), fallback paste is allowed **only** when `afterValue` is unchanged (a true no-op). If the value mutated at all, it never pastes a duplicate.
 
-3. **`browser` (Focus-Free CDP + AppleScript Bridge)**  
+3. **`browser` (Focus-Free CDP + AppleScript Bridge)**
    `executeBrowserAction` probes local Chromium CDP (`cdp-bridge.ts`) with a `300ms` timeout (`list`, `active`, `open`, `click_dom`, `type_dom`) and falls back to AppleScript (`browser-bridge.ts`) for Google Chrome, Arc, Safari, and Microsoft Edge. Every read and mutation is gated by `evaluateBrowserBridgeGuardrail` and `verifyCdpDomGuardrails`, checking Privacy Shield and `blockedApps` / `alwaysConfirmApps` against both the frontmost window and the target tab's title/URL.
 
-4. **`vision` (Persistent `ScreenCaptureKit` + SoM + `CGEvent` Fallback)**  
+4. **`vision` (Persistent `ScreenCaptureKit` + SoM + `CGEvent` Fallback)**
    When neither AX direct nor the browser bridge applies — or when Swift returns `fallbackNeeded: true` (as opposed to `fallbackNeeded: false`, which signals a hard `PRIVACY_BLOCKED` error and aborts fallback immediately) — `HybridExecutor` falls back to:
    - **`ScreenStreamCache`** ([`OpenDiveBridge.swift`](../native/macos/OpenDiveBridge.swift#L340-L499)): holds an active `SCStream` excluding `oss.opendive.app` windows, hashes strided samples of each `CVPixelBuffer` (skipping frame conversion when unchanged), and composites the cursor arrow and optional Set-of-Mark (`#N`) badges via CoreGraphics/CoreText.
    - **Adaptive payload capping**: `encodeAdaptiveFrameDataURL` steps down width/quality (`1024` → `800` → `640` → `512` → `400` → `320`) to stay within `DEFAULT_MAX_IMAGE_BASE64_CHARS = 450_000`.

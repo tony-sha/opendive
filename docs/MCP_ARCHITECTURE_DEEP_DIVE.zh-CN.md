@@ -1,6 +1,6 @@
 # OpenDive v1.1.0 MCP 架构与安全工程深析
 
-> **语言版本：** [English](./MCP_ARCHITECTURE_DEEP_DIVE.md) · [简体中文](./MCP_ARCHITECTURE_DEEP_DIVE.zh-CN.md)  
+> **语言版本：** [English](./MCP_ARCHITECTURE_DEEP_DIVE.md) · [简体中文](./MCP_ARCHITECTURE_DEEP_DIVE.zh-CN.md)
 > **相关链接：** [README](../README.zh-CN.md) · [Official MCP Registry (`server.json`)](../server.json) · [Glama Inspector](https://glama.ai/mcp/servers/tony-sha/opendive) · [npm (`opendive-mcp`)](https://www.npmjs.com/package/opendive-mcp)
 
 本文基于 `origin/main` 真实源码，硬核拆解 **OpenDive v1.1.0** 如何通过 Model Context Protocol (MCP) 暴露 macOS 原生 Computer-Use 能力。文中所有函数名、文件路径、阈值与工程权衡均来自可核验实现，完整覆盖架构选型、Gatekeeper 破局方案、上线前严格只读安全审计抓出的 6 个真实高危坑，以及当前的诚实边界。
@@ -72,21 +72,21 @@ flowchart TB
 
 OpenDive 在 [`src/core/types.ts`](../src/core/types.ts#L489) 中以 `HistoryStepChannel` 记录每一步通道（`"instant" | "ax_direct" | "browser" | "vision" | "macro"`）。在 [`src/core/hybrid-executor.ts`](../src/core/hybrid-executor.ts) 内，`HybridExecutor` 负责 4 条实时执行通道（外加用于 0-LLM 本地回放的 `"macro"`）：
 
-1. **`instant`（中英文零截图快路径）**  
-   `HybridExecutor.matchFastPath` 直接匹配确定性中英文指令（打开 URL、纯单应用启动 `isPureAppLaunchTarget` + `MACOS_APP_ALIASES`、`cmd+w`/`cmd+t`/`cmd+f` 等安全快捷键、滚动与清除标注），标记 `zeroScreenshot: true`，全程 0 次截图、0 轮视觉推理。  
+1. **`instant`（中英文零截图快路径）**
+   `HybridExecutor.matchFastPath` 直接匹配确定性中英文指令（打开 URL、纯单应用启动 `isPureAppLaunchTarget` + `MACOS_APP_ALIASES`、`cmd+w`/`cmd+t`/`cmd+f` 等安全快捷键、滚动与清除标注），标记 `zeroScreenshot: true`，全程 0 次截图、0 轮视觉推理。
    安全兜底：锁屏快捷键（`ctrl+cmd+q`、`cmd+ctrl+q`）绝不走快路径；高风险提交/删除键（`RISKY_FASTPATH_CHORDS`，如 `enter`、`return`、`cmd+enter`、`delete`、`backspace`、`cmd+shift+delete`）强制置为 `zeroScreenshot: false`，确保安全门禁始终能看到真实前台窗口与 AX 树。
 
-2. **`ax_direct`（原生 AppKit AX 语义直达）**  
+2. **`ax_direct`（原生 AppKit AX 语义直达）**
    - `dispatchClick` 优先尝试 `adapter.axPress`（`kAXPressAction`），`dispatchText` 优先尝试 `adapter.axSetValue`（`kAXValueAttribute`），并做写入前后回读校验（`axRawValueString`）。
    - **来自真实踩坑的 Electron/Chromium 规避：** Node 层（`shouldUseNativeAxPress` / `shouldUseNativeAxSetValue`，[`src/core/hybrid-executor.ts`](../src/core/hybrid-executor.ts#L386-L412)）与 Swift 层（`isElectronOrBrowserApp` / `axElementInsideWebArea`，[`native/macos/OpenDiveBridge.swift`](../native/macos/OpenDiveBridge.swift#L2607-L2686)）**主动跳过** Electron、Chromium、WebArea 以及文本输入框的 `axPress`/`axSetValue`：
      - Electron/浏览器控件走 AX IPC 往往耗费数秒且未必能可靠把键盘焦点切过去，直接 `CGEvent` 坐标点击更稳定。
      - 富文本编辑器（如 ProseMirror `contenteditable`）经常出现“AX 部分写入成功、回读校验却失败”的情况，一旦回退剪贴板粘贴，就会把同一段文字或表情写两遍（真实出现过 `😊😊`）。
      - 因此 `performAxSetValue`（[`OpenDiveBridge.swift`](../native/macos/OpenDiveBridge.swift#L2992-L2997)）规定：**只有** `afterValue` 与 `beforeValue` 完全未变（真正的 no-op）时才允许回退粘贴；只要值已发生变化，绝不再贴第二次。
 
-3. **`browser`（无焦点浏览器桥：CDP + AppleScript）**  
+3. **`browser`（无焦点浏览器桥：CDP + AppleScript）**
    `executeBrowserAction` 先以 `300ms` 超时探测本地 Chromium CDP（`cdp-bridge.ts`，支持 `list` / `active` / `open` / `click_dom` / `type_dom`），不可用时平滑回退 AppleScript（`browser-bridge.ts`），覆盖 Google Chrome、Arc、Safari 与 Microsoft Edge。每一次读写均经过 `evaluateBrowserBridgeGuardrail` 与 `verifyCdpDomGuardrails`，同时校验前台窗口与目标标签页标题/URL。
 
-4. **`vision`（常驻 `ScreenCaptureKit` + SoM + `CGEvent` 回退）**  
+4. **`vision`（常驻 `ScreenCaptureKit` + SoM + `CGEvent` 回退）**
    当 AX 直达或浏览器桥不适用，或 Swift 返回 `fallbackNeeded: true`（注意：`fallbackNeeded: false` 表示命中 `PRIVACY_BLOCKED` 硬拦截，严禁回退！）时，平滑落入视觉兜底通道：
    - **`ScreenStreamCache`**（[`OpenDiveBridge.swift`](../native/macos/OpenDiveBridge.swift#L340-L499)）：维护排除 `oss.opendive.app` 自身窗口的 `SCStream`，对每帧 `CVPixelBuffer` 做跨步采样哈希（画面未变直接跳过编码），按需叠加光标箭头与 Set-of-Mark (`#N`) 徽标。
    - **自适应压缩封顶**：`encodeAdaptiveFrameDataURL` 按 `1024` → `800` → `640` → `512` → `400` → `320` 逐级降采样压缩，严格控制在 `DEFAULT_MAX_IMAGE_BASE64_CHARS = 450_000` 内。
