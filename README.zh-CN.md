@@ -9,7 +9,7 @@
     <a href="https://tony-sha.github.io/opendive/?lang=zh"><img src="https://img.shields.io/badge/%E5%AE%98%E7%BD%91-OpenDive%20Website-2563eb?style=flat-square" alt="官方网站" /></a>
     <a href="./README.md"><img src="https://img.shields.io/badge/lang-English-0ea5e9?style=flat-square" alt="English" /></a>
     <a href="./README.zh-CN.md"><img src="https://img.shields.io/badge/lang-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-38bdf8?style=flat-square" alt="简体中文" /></a>
-    <a href="https://glama.ai/mcp/servers/@tony-sha/opendive"><img src="https://img.shields.io/badge/Glama-MCP%20Directory-6366f1?style=flat-square" alt="Glama MCP Directory" /></a>
+    <a href="https://glama.ai/mcp/servers/tony-sha/opendive"><img src="https://img.shields.io/badge/Glama-MCP%20Directory-6366f1?style=flat-square" alt="Glama MCP Directory" /></a>
     <a href="https://www.npmjs.com/package/opendive-mcp"><img src="https://img.shields.io/badge/npm-opendive--mcp-cb3837?style=flat-square" alt="npm 包 opendive-mcp" /></a>
     <a href="https://github.com/tony-sha/opendive/releases/tag/v1.1.0"><img src="https://img.shields.io/badge/release-v1.1.0-10b981?style=flat-square" alt="Release v1.1.0" /></a>
     <a href="https://github.com/tony-sha/opendive/releases/latest"><img src="https://img.shields.io/github/v/release/tony-sha/opendive?label=%E4%B8%8B%E8%BD%BD%20.dmg&color=0ea5e9&style=flat-square" alt="最新发布" /></a>
@@ -23,7 +23,7 @@
     &nbsp;·&nbsp;
     <strong><a href="#安全与隐私护栏">安全与隐私护栏</a></strong>
     &nbsp;·&nbsp;
-    <strong><a href="https://glama.ai/mcp/servers/@tony-sha/opendive">Glama Inspector</a></strong>
+    <strong><a href="https://glama.ai/mcp/servers/tony-sha/opendive">Glama Inspector</a></strong>
     &nbsp;·&nbsp;
     <strong><a href="https://github.com/tony-sha/opendive/releases/download/v1.1.0/OpenDive-v1.1.0-arm64.dmg">下载 .dmg</a></strong>
     &nbsp;·&nbsp;
@@ -54,7 +54,7 @@
 
 ## MCP Server 快速接入
 
-> **发版进度说明：** `opendive-mcp` npm 公开包与 Official MCP Registry 清单（`server.json`，`io.github.tony-sha/opendive`）已在仓库内就绪，计划随 `v1.1.0` 发版流水线同步上线。在 `v1.1.0` 正式发布至 npm 前，也可通过下方源码方式或 `.dmg` / Homebrew Cask 直接使用。
+> **发版状态：** `opendive-mcp@1.1.0` 已正式发布至 [npm](https://www.npmjs.com/package/opendive-mcp)，Official MCP Registry 清单（`server.json`，`io.github.tony-sha/opendive`）通过 [`.github/workflows/publish-mcp-registry.yml`](./.github/workflows/publish-mcp-registry.yml) 自动发布。也可通过下方源码方式或 `.dmg` / Homebrew Cask 直接使用。
 
 ### 一键配置（`npx -y opendive-mcp`）
 
@@ -151,12 +151,12 @@ args = ["-y", "opendive-mcp"]
 ### Glama MCP Directory 与 Inspector
 
 <p>
-  <a href="https://glama.ai/mcp/servers/@tony-sha/opendive">
-    <img src="https://glama.ai/mcp/servers/@tony-sha/opendive/badges/card.svg" alt="Glama 上的 OpenDive MCP Server" />
+  <a href="https://glama.ai/mcp/servers/tony-sha/opendive">
+    <img src="https://glama.ai/mcp/servers/tony-sha/opendive/badges/card.svg" alt="Glama 上的 OpenDive MCP Server" />
   </a>
 </p>
 
-已通过 [`glama.json`](./glama.json) 接入 [Glama MCP Directory & Inspector](https://glama.ai/mcp/servers/@tony-sha/opendive)。
+已通过 [`glama.json`](./glama.json) 接入 [Glama MCP Directory & Inspector](https://glama.ai/mcp/servers/tony-sha/opendive)。
 
 ---
 
