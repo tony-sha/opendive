@@ -37,6 +37,8 @@
   </p>
 </div>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-tony-sha-opendive-31875cf2/badge.svg)](https://www.tensorblock.co/mcp/servers/github-tony-sha-opendive-31875cf2)
+
 <p align="center">
   <img src="docs/assets/opendive-mcp-overview.svg" alt="OpenDive v1.2.0 — macOS 原生 Computer-Use MCP Server 架构图、实测耗时与 20 工具摘要" width="100%" />
 </p>
