@@ -15,18 +15,25 @@ import { SandboxDesktopAdapter } from "../adapters/sandbox.js";
 import type {
   AdapterPermissionsInfo,
   BridgeStatusInfo,
-  DesktopAdapter
+  DesktopAdapter,
+  ListWindowsOptions
 } from "../adapters/types.js";
+import { BACKGROUND_CONTROL_ERROR_CODES } from "../core/background-errors.js";
 import { HistoryDatabase } from "../core/history-db.js";
 import { evaluateBrowserBridgeGuardrail } from "../core/hybrid-executor.js";
 import type { McpSecurityProfile } from "../core/safety.js";
-import { DesktopSession, type HeadlessConfirmationMode } from "../core/session.js";
+import {
+  DesktopSession,
+  type AtomicActionTargetOptions,
+  type HeadlessConfirmationMode
+} from "../core/session.js";
 import { assignSomIds, formatSomElementsPrompt, getElementCenter } from "../core/som.js";
 import { OpenDiveMemoryStore } from "../core/store.js";
 import type {
   DesktopSnapshot,
   OpenDiveMacro,
-  OpenDiveSettings
+  OpenDiveSettings,
+  WindowInfo
 } from "../core/types.js";
 import { resolveProvider } from "../providers/index.js";
 import type { PlannerProvider } from "../providers/types.js";
@@ -41,7 +48,8 @@ import {
   redactDesktopSnapshot,
   redactSecretText,
   redactUnknownOutbound,
-  redactWindowInfo
+  redactWindowInfo,
+  redactWindowList
 } from "./redaction.js";
 
 export const SUPPORTED_PROTOCOL_VERSIONS = [
@@ -52,6 +60,8 @@ export const SUPPORTED_PROTOCOL_VERSIONS = [
 ] as const;
 
 export const DEFAULT_MAX_IMAGE_BASE64_CHARS = 450_000;
+
+export const FALLBACK_SERVER_VERSION = "1.2.0";
 
 function readPackageVersion(): string {
   const candidates = [
@@ -68,7 +78,7 @@ function readPackageVersion(): string {
       // Try next candidate
     }
   }
-  return "1.1.0";
+  return FALLBACK_SERVER_VERSION;
 }
 
 export const OPENDIVE_SERVER_VERSION = readPackageVersion();
@@ -162,21 +172,38 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     }
   },
   {
+    name: "opendive_list_windows",
+    description: "List visible desktop windows with canonical CGWindowID, pid, app, bundleId, title, bounds, and state. Titles and bounds are stripped for privacy-blocked or incognito windows.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      properties: {
+        app: { type: "string", description: "Optional case-insensitive app name or bundle ID filter." },
+        includeMinimized: { type: "boolean", description: "Include minimized windows (default false)." }
+      },
+      additionalProperties: false
+    }
+  },
+  {
     name: "opendive_observe",
-    description: "Capture current desktop state, active window, visible AX elements, and Privacy Shield status. Secret-like tokens in outbound text are redacted. Set includeImage=true to attach a compressed screenshot image content block (pixels cannot be regex-redacted).",
+    description: "Capture current desktop state or a specific background window, visible AX elements, and Privacy Shield status. Secret-like tokens in outbound text are redacted. Set includeImage=true to attach a compressed screenshot image content block (pixels cannot be regex-redacted).",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
       properties: {
         includeImage: { type: "boolean", description: "Attach a compressed screenshot as an MCP image content block (default false)." },
-        includeFrame: { type: "boolean", description: "Alias for includeImage (default false)." }
+        includeFrame: { type: "boolean", description: "Alias for includeImage (default false)." },
+        windowId: { type: "string", description: "Target window canonical CGWindowID string from opendive_list_windows. Defaults to background mode when provided." },
+        pid: { type: "number", description: "Target process ID. Defaults to background mode when provided." },
+        background: { type: "boolean", description: "Run strictly in background without stealing focus, cursor, or clipboard. Defaults to true when windowId or pid is provided." },
+        includeMenuBar: { type: "boolean", description: "Include target application's menu bar AX elements (default false)." }
       },
       additionalProperties: false
     }
   },
   {
     name: "opendive_som_inspect",
-    description: "Inspect current desktop state and return a structured Set-of-Mark (#N) UI element summary with coordinates. Set includeImage=true to attach a compressed screenshot image content block (pixels cannot be regex-redacted).",
+    description: "Inspect current desktop state or a specific background window and return a structured Set-of-Mark (#N) UI element summary with coordinates and window metadata. Set includeImage=true to attach a compressed screenshot image content block (pixels cannot be regex-redacted).",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
@@ -184,7 +211,10 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         limit: { type: "number", description: "Maximum number of SoM elements to return (default 40)." },
         filter: { type: "string", description: "Optional case-insensitive filter matching element role, label, or id." },
         includeImage: { type: "boolean", description: "Attach a compressed screenshot as an MCP image content block (default false)." },
-        includeFrame: { type: "boolean", description: "Alias for includeImage (default false)." }
+        includeFrame: { type: "boolean", description: "Alias for includeImage (default false)." },
+        windowId: { type: "string", description: "Target window canonical CGWindowID string from opendive_list_windows. Defaults to background mode when provided." },
+        pid: { type: "number", description: "Target process ID. Defaults to background mode when provided." },
+        background: { type: "boolean", description: "Run strictly in background without stealing focus, cursor, or clipboard. Defaults to true when windowId or pid is provided." }
       },
       additionalProperties: false
     }
@@ -258,7 +288,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "opendive_click",
-    description: "Click a UI element by unredacted elementId (AX-press first) or screen coordinates through OpenDive's full Safety Gate.",
+    description: "Click a UI element by unredacted elementId (AX-press first) or screen coordinates through OpenDive's full Safety Gate. Supports background window targeting via windowId/pid/background/pageId.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: "object",
@@ -267,14 +297,18 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         x: { type: "number", description: "Target X coordinate." },
         y: { type: "number", description: "Target Y coordinate." },
         button: { type: "string", enum: ["left", "right", "middle"], description: "Mouse button (default 'left')." },
-        clicks: { type: "number", description: "Number of clicks (1-3, default 1)." }
+        clicks: { type: "number", description: "Number of clicks (1-3, default 1)." },
+        windowId: { type: "string", description: "Target window canonical CGWindowID string from opendive_list_windows. Defaults to background mode when provided." },
+        pid: { type: "number", description: "Target process ID. Defaults to background mode when provided." },
+        background: { type: "boolean", description: "Run strictly in background without stealing focus, cursor, or clipboard. Defaults to true when windowId or pid is provided." },
+        pageId: { type: "string", description: "Optional CDP target page ID for background browser click." }
       },
       additionalProperties: false
     }
   },
   {
     name: "opendive_type",
-    description: "Type text into an element (AX-set-value first) or focused field. When submit=true, Enter submission safety is explicitly evaluated in Node before dispatching.",
+    description: "Type text into an element (AX-set-value first) or focused field. When submit=true, Enter submission safety is explicitly evaluated in Node before dispatching. Supports background window targeting via windowId/pid/background/pageId.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: "object",
@@ -283,7 +317,11 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         elementId: { type: "string", description: "Optional target element ID from opendive_observe or opendive_som_inspect." },
         x: { type: "number", description: "Optional target X coordinate to focus before typing." },
         y: { type: "number", description: "Optional target Y coordinate to focus before typing." },
-        submit: { type: "boolean", description: "If true, evaluate Enter submit safety and press Enter after typing." }
+        submit: { type: "boolean", description: "If true, evaluate Enter submit safety and press Enter after typing." },
+        windowId: { type: "string", description: "Target window canonical CGWindowID string from opendive_list_windows. Defaults to background mode when provided." },
+        pid: { type: "number", description: "Target process ID. Defaults to background mode when provided." },
+        background: { type: "boolean", description: "Run strictly in background without stealing focus, cursor, or clipboard. Defaults to true when windowId or pid is provided." },
+        pageId: { type: "string", description: "Optional CDP target page ID for background browser input." }
       },
       required: ["text"],
       additionalProperties: false
@@ -291,13 +329,17 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "opendive_press_key",
-    description: "Press a keyboard key or shortcut chord (MCP mode blocks Spotlight cmd+space and IDE terminal ctrl+` unless --allow-terminal; cmd+` remains allowed).",
+    description: "Press a keyboard key or shortcut chord (MCP mode blocks Spotlight cmd+space and IDE terminal ctrl+` unless --allow-terminal; cmd+` remains allowed). Supports background window targeting via windowId/pid/background/pageId.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: "object",
       properties: {
         key: { type: "string", description: "Key name or chord (e.g. 'enter', 'tab', 'a', 'cmd+c')." },
-        modifiers: { type: "array", items: { type: "string" }, description: "Optional modifier keys (e.g. ['cmd', 'shift'])." }
+        modifiers: { type: "array", items: { type: "string" }, description: "Optional modifier keys (e.g. ['cmd', 'shift'])." },
+        windowId: { type: "string", description: "Target window canonical CGWindowID string from opendive_list_windows. Defaults to background mode when provided." },
+        pid: { type: "number", description: "Target process ID. Defaults to background mode when provided." },
+        background: { type: "boolean", description: "Run strictly in background without stealing focus, cursor, or clipboard. Defaults to true when windowId or pid is provided." },
+        pageId: { type: "string", description: "Optional CDP target page ID for background browser key press." }
       },
       required: ["key"],
       additionalProperties: false
@@ -305,7 +347,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "opendive_scroll",
-    description: "Scroll vertically/horizontally at the current cursor or specified screen coordinates.",
+    description: "Scroll vertically/horizontally at the current cursor or specified screen coordinates. Supports background window targeting via windowId/pid/background/pageId.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: "object",
@@ -313,7 +355,11 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         deltaY: { type: "number", description: "Vertical scroll delta (negative scrolls down)." },
         deltaX: { type: "number", description: "Optional horizontal scroll delta." },
         x: { type: "number", description: "Optional X coordinate to move to before scrolling." },
-        y: { type: "number", description: "Optional Y coordinate to move to before scrolling." }
+        y: { type: "number", description: "Optional Y coordinate to move to before scrolling." },
+        windowId: { type: "string", description: "Target window canonical CGWindowID string from opendive_list_windows. Defaults to background mode when provided." },
+        pid: { type: "number", description: "Target process ID. Defaults to background mode when provided." },
+        background: { type: "boolean", description: "Run strictly in background without stealing focus, cursor, or clipboard. Defaults to true when windowId or pid is provided." },
+        pageId: { type: "string", description: "Optional CDP target page ID for background browser scroll." }
       },
       required: ["deltaY"],
       additionalProperties: false
@@ -425,6 +471,7 @@ const MCP_TOOL_MAP = new Map<string, McpToolDefinition>(MCP_TOOLS.map((t) => [t.
 // Tools always permitted in --read-only mode (opendive_browser_tabs additionally rejects action="switch")
 const READ_ONLY_VISIBLE_TOOLS = new Set<string>([
   "opendive_permissions",
+  "opendive_list_windows",
   "opendive_observe",
   "opendive_som_inspect",
   "opendive_ask_screen",
@@ -498,6 +545,78 @@ function parseImageDataUrl(dataUrl?: string): { data: string; mimeType: string }
   const data = match[2].trim();
   if (!data) return null;
   return { mimeType: match[1].toLowerCase(), data };
+}
+
+interface BackgroundTargetArgs {
+  windowId?: string;
+  pid?: number;
+  background?: boolean;
+  pageId?: string;
+  includeMenuBar?: boolean;
+  hasBackgroundRequest: boolean;
+}
+
+function extractBackgroundTargetArgs(args: Record<string, unknown>): BackgroundTargetArgs {
+  const windowId =
+    typeof args.windowId === "string" && args.windowId.trim() ? args.windowId.trim() : undefined;
+  const pid =
+    typeof args.pid === "number" && Number.isFinite(args.pid) ? args.pid : undefined;
+  const pageId =
+    typeof args.pageId === "string" && args.pageId.trim() ? args.pageId.trim() : undefined;
+  const explicitBackground = typeof args.background === "boolean" ? args.background : undefined;
+  const background =
+    explicitBackground !== undefined
+      ? explicitBackground
+      : windowId !== undefined || pid !== undefined
+        ? true
+        : undefined;
+  const includeMenuBar =
+    typeof args.includeMenuBar === "boolean" ? args.includeMenuBar : undefined;
+  const hasBackgroundRequest =
+    windowId !== undefined || pid !== undefined || explicitBackground === true;
+
+  return {
+    ...(windowId !== undefined ? { windowId } : {}),
+    ...(pid !== undefined ? { pid } : {}),
+    ...(background !== undefined ? { background } : {}),
+    ...(pageId !== undefined ? { pageId } : {}),
+    ...(includeMenuBar !== undefined ? { includeMenuBar } : {}),
+    hasBackgroundRequest
+  };
+}
+
+function extractWindowBounds(
+  win: WindowInfo
+): { x: number; y: number; width: number; height: number } | undefined {
+  if (win.privacyBlocked || win.isPrivateOrIncognito) return undefined;
+  const maybeBounds = (
+    win as WindowInfo & {
+      bounds?: { x?: number; y?: number; width?: number; height?: number };
+    }
+  ).bounds;
+  if (
+    maybeBounds &&
+    typeof maybeBounds.x === "number" &&
+    typeof maybeBounds.y === "number" &&
+    typeof maybeBounds.width === "number" &&
+    typeof maybeBounds.height === "number"
+  ) {
+    return {
+      x: maybeBounds.x,
+      y: maybeBounds.y,
+      width: maybeBounds.width,
+      height: maybeBounds.height
+    };
+  }
+  if (
+    typeof win.x === "number" &&
+    typeof win.y === "number" &&
+    typeof win.width === "number" &&
+    typeof win.height === "number"
+  ) {
+    return { x: win.x, y: win.y, width: win.width, height: win.height };
+  }
+  return undefined;
 }
 
 function validateToolArgs(tool: McpToolDefinition, rawArgs: unknown): Record<string, unknown> {
@@ -1137,6 +1256,8 @@ export class OpenDiveMcpServer {
     switch (name) {
       case "opendive_permissions":
         return await this.handlePermissions();
+      case "opendive_list_windows":
+        return await this.handleListWindows(args, signal);
       case "opendive_observe":
         return await this.handleObserve(args, signal);
       case "opendive_som_inspect":
@@ -1180,8 +1301,14 @@ export class OpenDiveMcpServer {
 
   private async handlePermissions(): Promise<unknown> {
     const adapter = this.session.getAdapter();
-    const bridgeStatus: BridgeStatusInfo | null =
-      adapter.platform === "macos" ? getBridgeStatus() : null;
+    const readBridgeStatus = (): BridgeStatusInfo | null => {
+      if (adapter.platform !== "macos") return null;
+      const macAdapter = adapter as DesktopAdapter & { getBridgeStatus?: () => BridgeStatusInfo };
+      return typeof macAdapter.getBridgeStatus === "function"
+        ? macAdapter.getBridgeStatus()
+        : getBridgeStatus();
+    };
+    let bridgeStatus: BridgeStatusInfo | null = readBridgeStatus();
     let permissions: AdapterPermissionsInfo | { error: string } | null = null;
     const skipRpcWhileCompiling = Boolean(bridgeStatus?.compiling);
     if (!skipRpcWhileCompiling && typeof adapter.getPermissions === "function") {
@@ -1196,6 +1323,21 @@ export class OpenDiveMcpServer {
 
     const permInfo =
       permissions && "screenRecording" in permissions ? permissions : null;
+    if (adapter.platform === "macos") {
+      bridgeStatus = readBridgeStatus();
+      if (
+        permInfo?.source === "bridge" &&
+        bridgeStatus &&
+        !bridgeStatus.compiling &&
+        bridgeStatus.state !== "ready"
+      ) {
+        bridgeStatus = {
+          ...bridgeStatus,
+          state: "ready",
+          compiling: false
+        };
+      }
+    }
     const screenRecording =
       typeof permInfo?.screenRecording === "boolean" ? permInfo.screenRecording : null;
     const accessibility =
@@ -1252,14 +1394,58 @@ export class OpenDiveMcpServer {
     };
   }
 
+  private buildHttpBackgroundUnsupported(toolName: string): Record<string, unknown> {
+    return {
+      ok: false,
+      code: BACKGROUND_CONTROL_ERROR_CODES.HTTP_BACKGROUND_UNSUPPORTED,
+      tool: toolName,
+      mode: this.mode,
+      error: `Background window control is not supported in --mode http for "${toolName}".`,
+      hint: "Run the MCP server in standalone session mode (--mode session or omit --server-url) to use windowId, pid, or background targeting."
+    };
+  }
+
+  private async handleListWindows(
+    args: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<unknown> {
+    if (this.mode === "http") {
+      return this.buildHttpBackgroundUnsupported("opendive_list_windows");
+    }
+
+    const listOpts: ListWindowsOptions = {
+      ...(typeof args.app === "string" && args.app.trim() ? { app: args.app.trim() } : {}),
+      ...(typeof args.includeMinimized === "boolean" ? { includeMinimized: args.includeMinimized } : {})
+    };
+
+    const windows = await this.session.listWindows(listOpts);
+
+    if (signal.aborted) {
+      return { ok: false, code: "ABORTED", error: "Request cancelled" };
+    }
+
+    const redacted = redactWindowList(windows);
+    return {
+      ok: true,
+      count: redacted.length,
+      windows: redacted
+    };
+  }
+
   private async handleObserve(
     args: Record<string, unknown>,
     signal: AbortSignal
   ): Promise<unknown> {
     const includeImage = Boolean(args.includeImage || args.includeFrame);
+    const target = extractBackgroundTargetArgs(args);
+
+    if (this.mode === "http" && target.hasBackgroundRequest) {
+      return this.buildHttpBackgroundUnsupported("opendive_observe");
+    }
+
     let snapshot: DesktopSnapshot | null = null;
 
-    if (await this.shouldUseHttp(signal)) {
+    if (!target.hasBackgroundRequest && (await this.shouldUseHttp(signal))) {
       const res = await this.requestHttp<{ snapshot?: DesktopSnapshot }>("/api/state", {}, undefined, signal);
       if (!res.ok) {
         return {
@@ -1274,7 +1460,11 @@ export class OpenDiveMcpServer {
     } else {
       snapshot = await this.session.observe({
         signal,
-        ...(includeImage ? { maxBase64Chars: DEFAULT_MAX_IMAGE_BASE64_CHARS } : {})
+        ...(includeImage ? { maxBase64Chars: DEFAULT_MAX_IMAGE_BASE64_CHARS } : {}),
+        ...(target.windowId !== undefined ? { windowId: target.windowId } : {}),
+        ...(target.pid !== undefined ? { pid: target.pid } : {}),
+        ...(target.background !== undefined ? { background: target.background } : {}),
+        ...(target.includeMenuBar !== undefined ? { includeMenuBar: target.includeMenuBar } : {})
       });
     }
 
@@ -1309,7 +1499,21 @@ export class OpenDiveMcpServer {
     return safePayload;
   }
 
+  private buildBackgroundActionTarget(target: BackgroundTargetArgs): AtomicActionTargetOptions {
+    return {
+      ...(target.windowId !== undefined ? { windowId: target.windowId } : {}),
+      ...(target.pid !== undefined ? { pid: target.pid } : {}),
+      ...(target.background !== undefined ? { background: target.background } : {}),
+      ...(target.pageId !== undefined ? { pageId: target.pageId } : {})
+    };
+  }
+
   private async handleClick(args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+    const target = extractBackgroundTargetArgs(args);
+    if (this.mode === "http" && target.hasBackgroundRequest) {
+      return this.buildHttpBackgroundUnsupported("opendive_click");
+    }
+    const bgTarget = this.buildBackgroundActionTarget(target);
     return await this.session.executeAtomicAction(
       {
         kind: "click",
@@ -1319,13 +1523,19 @@ export class OpenDiveMcpServer {
         ...(args.button === "left" || args.button === "right" || args.button === "middle"
           ? { button: args.button }
           : {}),
-        ...(typeof args.clicks === "number" ? { clicks: args.clicks } : {})
+        ...(typeof args.clicks === "number" ? { clicks: args.clicks } : {}),
+        ...bgTarget
       },
       { signal }
     );
   }
 
   private async handleType(args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+    const target = extractBackgroundTargetArgs(args);
+    if (this.mode === "http" && target.hasBackgroundRequest) {
+      return this.buildHttpBackgroundUnsupported("opendive_type");
+    }
+    const bgTarget = this.buildBackgroundActionTarget(target);
     return await this.session.executeAtomicAction(
       {
         kind: "type",
@@ -1333,31 +1543,44 @@ export class OpenDiveMcpServer {
         ...(typeof args.elementId === "string" ? { elementId: args.elementId } : {}),
         ...(typeof args.x === "number" ? { x: args.x } : {}),
         ...(typeof args.y === "number" ? { y: args.y } : {}),
-        ...(typeof args.submit === "boolean" ? { submit: args.submit } : {})
+        ...(typeof args.submit === "boolean" ? { submit: args.submit } : {}),
+        ...bgTarget
       },
       { signal }
     );
   }
 
   private async handlePressKey(args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+    const target = extractBackgroundTargetArgs(args);
+    if (this.mode === "http" && target.hasBackgroundRequest) {
+      return this.buildHttpBackgroundUnsupported("opendive_press_key");
+    }
+    const bgTarget = this.buildBackgroundActionTarget(target);
     return await this.session.executeAtomicAction(
       {
         kind: "press_key",
         key: String(args.key),
-        ...(Array.isArray(args.modifiers) ? { modifiers: args.modifiers.map(String) } : {})
+        ...(Array.isArray(args.modifiers) ? { modifiers: args.modifiers.map(String) } : {}),
+        ...bgTarget
       },
       { signal }
     );
   }
 
   private async handleScroll(args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+    const target = extractBackgroundTargetArgs(args);
+    if (this.mode === "http" && target.hasBackgroundRequest) {
+      return this.buildHttpBackgroundUnsupported("opendive_scroll");
+    }
+    const bgTarget = this.buildBackgroundActionTarget(target);
     return await this.session.executeAtomicAction(
       {
         kind: "scroll",
         deltaY: Number(args.deltaY),
         ...(typeof args.deltaX === "number" ? { deltaX: args.deltaX } : {}),
         ...(typeof args.x === "number" ? { x: args.x } : {}),
-        ...(typeof args.y === "number" ? { y: args.y } : {})
+        ...(typeof args.y === "number" ? { y: args.y } : {}),
+        ...bgTarget
       },
       { signal }
     );
@@ -1535,9 +1758,14 @@ export class OpenDiveMcpServer {
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.round(rawLimit)) : 40;
     const filter = typeof args.filter === "string" ? args.filter.trim().toLowerCase() : "";
     const includeImage = Boolean(args.includeImage || args.includeFrame);
+    const target = extractBackgroundTargetArgs(args);
+
+    if (this.mode === "http" && target.hasBackgroundRequest) {
+      return this.buildHttpBackgroundUnsupported("opendive_som_inspect");
+    }
 
     let snapshot: DesktopSnapshot | undefined;
-    if (await this.shouldUseHttp(signal)) {
+    if (!target.hasBackgroundRequest && (await this.shouldUseHttp(signal))) {
       const res = await this.requestHttp<{ snapshot?: DesktopSnapshot }>("/api/state", {}, undefined, signal);
       if (!res.ok || !res.data?.snapshot) {
         return {
@@ -1552,7 +1780,10 @@ export class OpenDiveMcpServer {
     } else {
       snapshot = await this.session.observe({
         signal,
-        ...(includeImage ? { maxBase64Chars: DEFAULT_MAX_IMAGE_BASE64_CHARS } : {})
+        ...(includeImage ? { maxBase64Chars: DEFAULT_MAX_IMAGE_BASE64_CHARS } : {}),
+        ...(target.windowId !== undefined ? { windowId: target.windowId } : {}),
+        ...(target.pid !== undefined ? { pid: target.pid } : {}),
+        ...(target.background !== undefined ? { background: target.background } : {})
       });
     }
 
@@ -1565,6 +1796,9 @@ export class OpenDiveMcpServer {
           reason: redactSecretText(snapshot.privacyBlocked.reason)
         },
         frontmostWindow: redactWindowInfo(snapshot.frontmostWindow),
+        ...(snapshot.targetWindow !== undefined
+          ? { targetWindow: redactWindowInfo(snapshot.targetWindow) }
+          : {}),
         elementCount: 0,
         elements: [],
         somSummary: "",
@@ -1587,20 +1821,40 @@ export class OpenDiveMcpServer {
     // Outbound redaction strictly on cloned elements — internal lastSnapshot stays raw for AX targeting
     const redactedSliced = sliced.map((el) => redactAxElement(el));
     const imageBlock = includeImage ? parseImageDataUrl(snapshot.frameDataUrl) : null;
+    const effectiveWin = snapshot.targetWindow ?? snapshot.frontmostWindow;
+    const safeEffective = redactWindowInfo(effectiveWin);
+    const effectiveBounds = effectiveWin ? extractWindowBounds(effectiveWin) : undefined;
 
     const payload: Record<string, unknown> = {
       ok: true,
       timestamp: snapshot.timestamp,
       dimensions: snapshot.dimensions,
       cursor: snapshot.cursor,
+      ...(snapshot.captureScope ? { captureScope: snapshot.captureScope } : {}),
+      ...(safeEffective ? { windowId: safeEffective.id } : {}),
+      ...(safeEffective?.pid !== undefined ? { pid: safeEffective.pid } : {}),
+      ...(safeEffective?.bundleId !== undefined ? { bundleId: safeEffective.bundleId } : {}),
+      ...(effectiveBounds ? { bounds: effectiveBounds } : {}),
       frontmostWindow: redactWindowInfo(snapshot.frontmostWindow),
+      ...(snapshot.targetWindow !== undefined
+        ? { targetWindow: redactWindowInfo(snapshot.targetWindow) }
+        : {}),
       windows: snapshot.windows.map((w) => {
         const rw = redactWindowInfo(w)!;
+        const wBounds = extractWindowBounds(w);
         return {
           id: rw.id,
+          windowId: rw.id,
+          ...(rw.pid !== undefined ? { pid: rw.pid } : {}),
+          ...(rw.bundleId !== undefined ? { bundleId: rw.bundleId } : {}),
           app: rw.app,
           title: rw.title,
-          focused: rw.focused
+          focused: rw.focused,
+          ...(rw.privacyBlocked !== undefined ? { privacyBlocked: rw.privacyBlocked } : {}),
+          ...(rw.isPrivateOrIncognito !== undefined
+            ? { isPrivateOrIncognito: rw.isPrivateOrIncognito }
+            : {}),
+          ...(wBounds ? { bounds: wBounds } : {})
         };
       }),
       elementCount: redactedSliced.length,
@@ -2031,10 +2285,29 @@ export class OpenDiveMcpServer {
     const action = args.action === "switch" ? "switch" : "list";
     const browser = typeof args.browser === "string" && args.browser.trim() ? args.browser.trim() : undefined;
     const useHttp = await this.shouldUseHttp(signal);
+    const frontmostWindow = this.session.getLastSnapshot()?.frontmostWindow ?? null;
+    const privacyShield = this.session.getSettings().privacyShield;
+    const guardrails = this.session.getEffectiveAppGuardrails();
 
     // Direct local browser bridge in session mode (and auto fallback when HTTP server offline)
     if (!useHttp) {
       if (action === "list") {
+        if (browser) {
+          const browserGuard = evaluateBrowserBridgeGuardrail({
+            browser,
+            frontmostWindow,
+            privacyShield,
+            guardrails
+          });
+          if (!browserGuard.allowed) {
+            return {
+              ok: false,
+              code: "PRIVACY_BLOCKED",
+              action: "list",
+              error: browserGuard.reason ?? "Blocked by Privacy Shield / App Guardrail."
+            };
+          }
+        }
         const res = await listBrowserTabs(browser);
         if (!res.ok) {
           return {
@@ -2044,11 +2317,26 @@ export class OpenDiveMcpServer {
             error: res.error ?? "Failed to list browser tabs via local bridge."
           };
         }
+        const filteredTabs = res.tabs.filter((tab) => {
+          const rawTab = tab as { privacyBlocked?: boolean; isPrivateOrIncognito?: boolean };
+          if (rawTab.privacyBlocked || rawTab.isPrivateOrIncognito) return false;
+          const tabGuard = evaluateBrowserBridgeGuardrail({
+            browser: tab.browser ?? res.browser ?? browser,
+            targetTitle: tab.title,
+            targetUrl: tab.url,
+            frontmostWindow,
+            privacyShield,
+            guardrails
+          });
+          return tabGuard.allowed;
+        });
+        const filteredCount = res.tabs.length - filteredTabs.length;
         return redactUnknownOutbound({
           ok: true,
           action: "list",
           browser: res.browser,
-          tabs: res.tabs
+          tabs: filteredTabs,
+          ...(filteredCount > 0 ? { filteredCount } : {})
         });
       }
 
@@ -2079,9 +2367,9 @@ export class OpenDiveMcpServer {
         browser,
         targetTitle: title,
         targetUrl: url,
-        frontmostWindow: this.session.getLastSnapshot()?.frontmostWindow ?? null,
-        privacyShield: this.session.getSettings().privacyShield,
-        guardrails: this.session.getEffectiveAppGuardrails()
+        frontmostWindow,
+        privacyShield,
+        guardrails
       });
       if (!guardEval.allowed) {
         return {
@@ -2089,6 +2377,66 @@ export class OpenDiveMcpServer {
           code: "PRIVACY_BLOCKED",
           action: "switch",
           error: guardEval.reason ?? "Blocked by Privacy Shield / App Guardrail."
+        };
+      }
+
+      // Resolve the actual target tab first and re-verify Privacy Shield / App Guardrails
+      // so index or fuzzy matching cannot switch into an incognito or blocked tab.
+      const listed = await listBrowserTabs(browser);
+      if (!listed.ok) {
+        return {
+          ok: false,
+          code: "EXECUTION_ERROR",
+          action: "switch",
+          error: listed.error ?? "Failed to resolve target browser tab before switching."
+        };
+      }
+
+      const needle = String(queryOrIndex).trim().toLowerCase();
+      const isNumeric = /^\d+$/.test(needle);
+      const numericIdx = isNumeric ? Number(needle) : -1;
+      const resolvedTab =
+        isNumeric && numericIdx >= 1 && numericIdx <= listed.tabs.length
+          ? listed.tabs[numericIdx - 1]
+          : listed.tabs.find(
+              (tab) =>
+                tab.title.toLowerCase().includes(needle) ||
+                tab.url.toLowerCase().includes(needle)
+            );
+
+      if (!resolvedTab) {
+        return {
+          ok: false,
+          code: "EXECUTION_ERROR",
+          action: "switch",
+          error: `No tab matched: ${String(queryOrIndex)}`
+        };
+      }
+
+      const rawResolvedTab = resolvedTab as { privacyBlocked?: boolean; isPrivateOrIncognito?: boolean };
+      if (rawResolvedTab.privacyBlocked || rawResolvedTab.isPrivateOrIncognito) {
+        return {
+          ok: false,
+          code: "PRIVACY_BLOCKED",
+          action: "switch",
+          error: "Target browser tab is private/incognito or blocked by Privacy Shield."
+        };
+      }
+
+      const resolvedGuard = evaluateBrowserBridgeGuardrail({
+        browser: resolvedTab.browser ?? browser,
+        targetTitle: resolvedTab.title,
+        targetUrl: resolvedTab.url,
+        frontmostWindow,
+        privacyShield,
+        guardrails
+      });
+      if (!resolvedGuard.allowed) {
+        return {
+          ok: false,
+          code: "PRIVACY_BLOCKED",
+          action: "switch",
+          error: resolvedGuard.reason ?? "Target browser tab blocked by Privacy Shield / App Guardrail."
         };
       }
 
@@ -2111,6 +2459,22 @@ export class OpenDiveMcpServer {
 
     // HTTP proxy mode (preserves /api/browser/* behavior for explicit --mode http)
     if (action === "list") {
+      if (browser) {
+        const browserGuard = evaluateBrowserBridgeGuardrail({
+          browser,
+          frontmostWindow,
+          privacyShield,
+          guardrails
+        });
+        if (!browserGuard.allowed) {
+          return {
+            ok: false,
+            code: "PRIVACY_BLOCKED",
+            action: "list",
+            error: browserGuard.reason ?? "Blocked by Privacy Shield / App Guardrail."
+          };
+        }
+      }
       const qs = browser ? `?browser=${encodeURIComponent(browser)}` : "";
       const res = await this.requestHttp<Record<string, unknown>>(
         `/api/browser/tabs${qs}`,
@@ -2132,10 +2496,29 @@ export class OpenDiveMcpServer {
             : `Browser tab endpoint /api/browser/tabs returned ${res.status}: ${res.error}`
         };
       }
+      const data = { ...(res.data ?? {}) };
+      if (Array.isArray(data.tabs)) {
+        const rawTabs = data.tabs as Array<Record<string, unknown>>;
+        const filteredTabs = rawTabs.filter((tab) => {
+          if (tab.privacyBlocked || tab.isPrivateOrIncognito) return false;
+          const tabGuard = evaluateBrowserBridgeGuardrail({
+            browser: typeof tab.browser === "string" ? tab.browser : browser,
+            targetTitle: typeof tab.title === "string" ? tab.title : undefined,
+            targetUrl: typeof tab.url === "string" ? tab.url : undefined,
+            frontmostWindow,
+            privacyShield,
+            guardrails
+          });
+          return tabGuard.allowed;
+        });
+        data.tabs = filteredTabs;
+        const filteredCount = rawTabs.length - filteredTabs.length;
+        if (filteredCount > 0) data.filteredCount = filteredCount;
+      }
       return redactUnknownOutbound({
         ok: true,
         action: "list",
-        ...(res.data ?? {})
+        ...data
       });
     }
 
@@ -2150,6 +2533,23 @@ export class OpenDiveMcpServer {
         code: "EXECUTION_ERROR",
         action: "switch",
         error: "When action is 'switch', provide at least one of: tabId, index, title, or url."
+      };
+    }
+
+    const httpSwitchGuard = evaluateBrowserBridgeGuardrail({
+      browser,
+      targetTitle: title,
+      targetUrl: url,
+      frontmostWindow,
+      privacyShield,
+      guardrails
+    });
+    if (!httpSwitchGuard.allowed) {
+      return {
+        ok: false,
+        code: "PRIVACY_BLOCKED",
+        action: "switch",
+        error: httpSwitchGuard.reason ?? "Blocked by Privacy Shield / App Guardrail."
       };
     }
 
@@ -2177,9 +2577,17 @@ export class OpenDiveMcpServer {
     }
 
     if (!res.ok) {
+      const privacyBlocked =
+        res.status === 403 ||
+        res.data?.blocked === true ||
+        res.data?.code === "PRIVACY_BLOCKED";
       return {
         ok: false,
-        code: signal.aborted ? "ABORTED" : "EXECUTION_ERROR",
+        code: signal.aborted
+          ? "ABORTED"
+          : privacyBlocked
+            ? "PRIVACY_BLOCKED"
+            : "EXECUTION_ERROR",
         action: "switch",
         offline: res.offline,
         endpointUnavailable: !res.offline && (res.status === 404 || res.status === 501),
@@ -2187,8 +2595,20 @@ export class OpenDiveMcpServer {
         serverUrl: this.serverUrl,
         error: res.offline
           ? `${res.error} (headless/offline mode: browser tab switching requires a running OpenDive HTTP server)`
-          : `Browser tab switch endpoint /api/browser/tabs/switch returned ${res.status}: ${res.error}`
+          : privacyBlocked
+            ? res.error
+            : `Browser tab switch endpoint /api/browser/tabs/switch returned ${res.status}: ${res.error}`
       };
+    }
+
+    if (res.data?.ok === false) {
+      const privacyBlocked = res.data.blocked === true || res.data.code === "PRIVACY_BLOCKED";
+      return redactUnknownOutbound({
+        ok: false,
+        code: privacyBlocked ? "PRIVACY_BLOCKED" : "EXECUTION_ERROR",
+        action: "switch",
+        ...res.data
+      });
     }
 
     return redactUnknownOutbound({

@@ -23,11 +23,16 @@ import {
   cdpTypeSelector,
   listCdpPages,
   probeCdpStatus,
+  resolveCdpPageIdStrict,
   type CdpActionResult,
   type CdpBridgeOptions
 } from "../adapters/cdp-bridge.js";
 import type { DesktopAdapter } from "../adapters/types.js";
 import { evaluateAppGuardrailDetail, type AppGuardrailsConfig } from "./app-guardrails.js";
+import {
+  BACKGROUND_CONTROL_ERROR_CODES,
+  type BackgroundControlErrorCode
+} from "./background-errors.js";
 import { InstantCommandMatcher, type InstantMatch } from "./instant-commands.js";
 import { checkPrivacyShield } from "./safety.js";
 import { findSmallestAxElementAtPoint } from "./som.js";
@@ -84,9 +89,13 @@ export interface HybridFastPathMatch extends InstantMatch {
 
 export interface HybridDispatchResult {
   channel: HistoryStepChannel;
-  method: string;
+  method: "requires_foreground" | "post_to_pid" | (string & {});
   usedAxDirect: boolean;
   usedVisionFallback: boolean;
+  ok?: boolean;
+  requiresForeground?: boolean;
+  code?: BackgroundControlErrorCode | string;
+  error?: string;
 }
 
 export interface BrowserActionExecutionOptions {
@@ -95,6 +104,9 @@ export interface BrowserActionExecutionOptions {
   browserBridgeOptions?: BrowserBridgeOptions;
   allowedBrowsers?: SupportedBrowser[];
   blockedBrowsers?: SupportedBrowser[];
+  background?: boolean;
+  targetWindow?: WindowInfo | null;
+  pageId?: string;
   isTabAllowed?: (tab: { browser?: string; title?: string; url?: string }) => {
     allowed: boolean;
     reason?: string;
@@ -105,6 +117,7 @@ export interface BrowserActionExecutionOptions {
 export interface BrowserActionExecutionResult {
   ok: boolean;
   channel: "cdp" | "applescript" | "os_open";
+  code?: BackgroundControlErrorCode | string;
   summaryText: string;
   data?: Record<string, unknown>;
   error?: string;
@@ -114,6 +127,12 @@ export interface HybridDispatchClickOptions {
   forceCgEvent?: boolean;
   signal?: AbortSignal;
   isCurrent?: () => boolean;
+  windowId?: string;
+  pid?: number;
+  background?: boolean;
+  allowGlobalFallback?: boolean;
+  targetWindow?: WindowInfo | null;
+  pageId?: string;
 }
 
 export interface HybridDispatchTextOptions {
@@ -121,6 +140,12 @@ export interface HybridDispatchTextOptions {
   focusByClick?: boolean;
   signal?: AbortSignal;
   isCurrent?: () => boolean;
+  windowId?: string;
+  pid?: number;
+  background?: boolean;
+  allowGlobalFallback?: boolean;
+  targetWindow?: WindowInfo | null;
+  pageId?: string;
 }
 
 export const PRESSABLE_AX_ROLES = new Set<string>([
@@ -1109,19 +1134,38 @@ export class HybridExecutor {
 
     const tx = cmd.x ?? snapshot.cursor.x;
     const ty = cmd.y ?? snapshot.cursor.y;
+    const effectiveTargetWindow =
+      options?.targetWindow ?? snapshot.targetWindow ?? snapshot.frontmostWindow;
+    const isBackground =
+      Boolean(options?.background) ||
+      Boolean((options?.windowId || options?.pid !== undefined) && options?.background !== false);
+    const allowGlobalFallback = isBackground ? false : options?.allowGlobalFallback !== false;
+    const targetWindowId = isBackground
+      ? (options?.windowId ?? effectiveTargetWindow?.id)
+      : options?.windowId;
+    const targetPid = isBackground
+      ? (options?.pid ?? effectiveTargetWindow?.pid)
+      : options?.pid;
+
+    const scopedElements =
+      isBackground && targetWindowId
+        ? snapshot.elements.filter((e) => e.windowId === targetWindowId)
+        : snapshot.elements;
 
     const hitElement =
       resolvedElement ??
       (cmd.somId !== undefined
-        ? snapshot.elements.find((e) => e.somId === cmd.somId)
-        : findSmallestAxElementAtPoint(snapshot.elements, tx, ty));
+        ? scopedElements.find((e) => e.somId === cmd.somId)
+        : findSmallestAxElementAtPoint(scopedElements, tx, ty));
 
     const canTryAx =
       !options?.forceCgEvent &&
       Boolean(adapter.axPress) &&
       cmd.button === "left" &&
       cmd.count === 1 &&
-      shouldUseNativeAxPress(hitElement, snapshot.frontmostWindow);
+      (isBackground
+        ? Boolean(hitElement ? !hitElement.secure : true)
+        : shouldUseNativeAxPress(hitElement, effectiveTargetWindow));
 
     if (canTryAx && adapter.axPress) {
       const axRes = await adapter.axPress({
@@ -1129,20 +1173,67 @@ export class HybridExecutor {
         y: ty,
         role: hitElement?.role,
         title: hitElement?.label,
-        index: cmd.somId ?? hitElement?.somId
+        index: cmd.somId ?? hitElement?.somId,
+        ...(targetWindowId ? { windowId: targetWindowId } : {}),
+        ...(targetPid !== undefined ? { pid: targetPid } : {}),
+        ...(isBackground ? { background: true, allowGlobalFallback: false } : {})
       });
       if (!canContinue()) return abortedResult();
       if (axRes.ok) {
         return {
+          ok: true,
           channel: "ax_direct",
           method: axRes.method ?? "ax-press",
           usedAxDirect: true,
           usedVisionFallback: false
         };
       }
+      if (axRes.privacyBlocked || axRes.code === "PRIVACY_BLOCKED") {
+        throw new Error(axRes.reason ?? "Action blocked by Privacy Shield");
+      }
+      if (
+        axRes.requiresForeground ||
+        axRes.code === BACKGROUND_CONTROL_ERROR_CODES.REQUIRES_FOREGROUND
+      ) {
+        return {
+          ok: false,
+          channel: "ax_direct",
+          method: "requires_foreground",
+          usedAxDirect: false,
+          usedVisionFallback: false,
+          requiresForeground: true,
+          code: BACKGROUND_CONTROL_ERROR_CODES.REQUIRES_FOREGROUND,
+          error: axRes.reason ?? "Background click requires foreground activation"
+        };
+      }
+      if (isBackground || !allowGlobalFallback) {
+        return {
+          ok: false,
+          channel: "ax_direct",
+          method: "requires_foreground",
+          usedAxDirect: false,
+          usedVisionFallback: false,
+          requiresForeground: axRes.code !== BACKGROUND_CONTROL_ERROR_CODES.PERMISSION_DENIED,
+          code: axRes.code ?? BACKGROUND_CONTROL_ERROR_CODES.REQUIRES_FOREGROUND,
+          error: axRes.reason ?? "Background click cannot fall back to foreground CGEvent"
+        };
+      }
       if (axRes.fallbackNeeded === false) {
         throw new Error(axRes.reason ?? "Action blocked by Privacy Shield");
       }
+    }
+
+    if (isBackground || !allowGlobalFallback) {
+      return {
+        ok: false,
+        channel: "vision",
+        method: "requires_foreground",
+        usedAxDirect: false,
+        usedVisionFallback: false,
+        requiresForeground: true,
+        code: BACKGROUND_CONTROL_ERROR_CODES.REQUIRES_FOREGROUND,
+        error: "Background click requires AX semantic press (or CDP selector) and cannot fall back to global CGEvent"
+      };
     }
 
     if (!canContinue()) return abortedResult();
@@ -1157,6 +1248,7 @@ export class HybridExecutor {
     }
     if (!canContinue()) return abortedResult();
     return {
+      ok: true,
       channel: "vision",
       method: "cgevent-click",
       usedAxDirect: false,
@@ -1187,25 +1279,43 @@ export class HybridExecutor {
 
     if (!canContinue()) return abortedResult();
 
+    const effectiveTargetWindow =
+      options?.targetWindow ?? snapshot.targetWindow ?? snapshot.frontmostWindow;
+    const isBackground =
+      Boolean(options?.background) ||
+      Boolean((options?.windowId || options?.pid !== undefined) && options?.background !== false);
+    const allowGlobalFallback = isBackground ? false : options?.allowGlobalFallback !== false;
+    const targetWindowId = isBackground
+      ? (options?.windowId ?? effectiveTargetWindow?.id)
+      : options?.windowId;
+    const targetPid = isBackground
+      ? (options?.pid ?? effectiveTargetWindow?.pid)
+      : options?.pid;
+
+    const scopedElements =
+      isBackground && targetWindowId
+        ? snapshot.elements.filter((e) => e.windowId === targetWindowId)
+        : snapshot.elements;
+
     const hitElement =
       resolvedElement ??
       (cmd.somId !== undefined
-        ? snapshot.elements.find((e) => e.somId === cmd.somId)
+        ? scopedElements.find((e) => e.somId === cmd.somId)
         : typeof cmd.x === "number" && typeof cmd.y === "number"
-          ? findSmallestAxElementAtPoint(snapshot.elements, cmd.x, cmd.y)
+          ? findSmallestAxElementAtPoint(scopedElements, cmd.x, cmd.y)
           : undefined);
 
-    const hasInputElementInFocus = snapshot.elements.some((el) => isInputAxElement(el));
-    const hasWebArea = snapshot.elements.some((el) => el.role.toLowerCase() === "webarea");
-    const isElectronOrBrowser = isElectronOrBrowserWindow(snapshot.frontmostWindow);
+    const hasInputElementInFocus = scopedElements.some((el) => isInputAxElement(el));
+    const hasWebArea = scopedElements.some((el) => el.role.toLowerCase() === "webarea");
+    const isElectronOrBrowser = isElectronOrBrowserWindow(effectiveTargetWindow);
     const canTryAx =
       !options?.forceCgEvent &&
       !isElectronOrBrowser &&
       !hasWebArea &&
       Boolean(adapter.axSetValue) &&
       (hitElement
-        ? shouldUseNativeAxSetValue(hitElement, snapshot.frontmostWindow)
-        : cmd.somId !== undefined || hasInputElementInFocus || snapshot.elements.length === 0);
+        ? shouldUseNativeAxSetValue(hitElement, effectiveTargetWindow)
+        : cmd.somId !== undefined || hasInputElementInFocus || scopedElements.length === 0);
 
     if (canTryAx && adapter.axSetValue) {
       const axRes = await adapter.axSetValue(cmd.content, {
@@ -1214,21 +1324,94 @@ export class HybridExecutor {
         role: hitElement?.role,
         title: hitElement?.label,
         index: cmd.somId ?? hitElement?.somId,
-        focus: true,
-        submit: cmd.submit ?? false
+        focus: isBackground ? false : true,
+        submit: cmd.submit ?? false,
+        ...(targetWindowId ? { windowId: targetWindowId } : {}),
+        ...(targetPid !== undefined ? { pid: targetPid } : {}),
+        ...(isBackground ? { background: true, allowGlobalFallback: false } : {})
       });
       if (!canContinue()) return abortedResult();
       if (axRes.ok) {
         return {
+          ok: true,
           channel: "ax_direct",
           method: axRes.method ?? "ax-set-value",
           usedAxDirect: true,
           usedVisionFallback: false
         };
       }
-      if (axRes.fallbackNeeded === false) {
+      if (axRes.privacyBlocked || axRes.code === "PRIVACY_BLOCKED") {
         throw new Error(axRes.reason ?? "Action blocked by Privacy Shield");
       }
+      if (!isBackground && allowGlobalFallback && axRes.fallbackNeeded === false) {
+        throw new Error(axRes.reason ?? "Action blocked by Privacy Shield");
+      }
+      if (isBackground && axRes.code === BACKGROUND_CONTROL_ERROR_CODES.PERMISSION_DENIED) {
+        return {
+          ok: false,
+          channel: "ax_direct",
+          method: "requires_foreground",
+          usedAxDirect: false,
+          usedVisionFallback: false,
+          requiresForeground: false,
+          code: BACKGROUND_CONTROL_ERROR_CODES.PERMISSION_DENIED,
+          error: axRes.reason ?? "Accessibility permission denied"
+        };
+      }
+    }
+
+    if (isBackground || !allowGlobalFallback) {
+      // Safe plain-text postTextToPid route (strictly no submit, no newlines, non-secure target)
+      const isSafePlainText =
+        !hitElement?.secure &&
+        !cmd.submit &&
+        !/[\r\n]/.test(cmd.content) &&
+        typeof targetPid === "number" &&
+        Number.isInteger(targetPid) &&
+        targetPid > 1;
+      if (isSafePlainText && adapter.postTextToPid) {
+        const postRes = await adapter.postTextToPid({
+          pid: targetPid,
+          ...(targetWindowId ? { windowId: targetWindowId } : {}),
+          text: cmd.content
+        });
+        if (!canContinue()) return abortedResult();
+        if (postRes.ok) {
+          return {
+            ok: true,
+            channel: "ax_direct",
+            method: postRes.method ?? "post_to_pid",
+            usedAxDirect: false,
+            usedVisionFallback: false
+          };
+        }
+        if (postRes.privacyBlocked || postRes.code === "PRIVACY_BLOCKED") {
+          throw new Error(postRes.error ?? "Action blocked by Privacy Shield");
+        }
+        if (postRes.code === BACKGROUND_CONTROL_ERROR_CODES.PERMISSION_DENIED) {
+          return {
+            ok: false,
+            channel: "vision",
+            method: "requires_foreground",
+            usedAxDirect: false,
+            usedVisionFallback: false,
+            requiresForeground: false,
+            code: BACKGROUND_CONTROL_ERROR_CODES.PERMISSION_DENIED,
+            error: postRes.error ?? "Accessibility permission denied"
+          };
+        }
+      }
+      return {
+        ok: false,
+        channel: "vision",
+        method: "requires_foreground",
+        usedAxDirect: false,
+        usedVisionFallback: false,
+        requiresForeground: true,
+        code: BACKGROUND_CONTROL_ERROR_CODES.REQUIRES_FOREGROUND,
+        error:
+          "Background text input requires AX semantic write or safe postTextToPid and cannot fall back to foreground clipboard/CGEvent"
+      };
     }
 
     if (!canContinue()) return abortedResult();
@@ -1256,6 +1439,7 @@ export class HybridExecutor {
     }
     if (!canContinue()) return abortedResult();
     return {
+      ok: true,
       channel: "vision",
       method: "paste-type",
       usedAxDirect: false,
@@ -1322,141 +1506,185 @@ export class HybridExecutor {
             }
 
             if (actionSpec.action === "active") {
-              const first = pagesRes.pages[0];
-              if (first) {
-                const tab: BrowserTabInfo = {
-                  browser: cdpBrowser,
-                  windowIndex: 1,
-                  tabIndex: 1,
-                  title: first.title,
-                  url: first.url,
-                  active: true
-                };
-                const tabGuard = isTabAllowed(tab);
-                if (!tabGuard.allowed) {
-                  const err = tabGuard.reason ?? "Active tab blocked by guardrail";
-                  return { ok: false, channel: "cdp", summaryText: err, error: err };
-                }
+              const targetResolved = resolveCdpPageIdStrict(pagesRes.pages, {
+                pageId: options.pageId,
+                title: options.targetWindow?.title,
+                background: options.background
+              });
+              if (!targetResolved.ok) {
                 return {
-                  ok: true,
+                  ok: false,
                   channel: "cdp",
-                  data: { browser: cdpBrowser, tab, cdpPort: pagesRes.port },
-                  summaryText: `${tab.title || tab.url}`
+                  code: targetResolved.code,
+                  summaryText: targetResolved.error,
+                  error: targetResolved.error
                 };
               }
+              const first = targetResolved.page;
+              const tab: BrowserTabInfo = {
+                browser: cdpBrowser,
+                windowIndex: 1,
+                tabIndex: 1,
+                title: first.title,
+                url: first.url,
+                active: true
+              };
+              const tabGuard = isTabAllowed(tab);
+              if (!tabGuard.allowed) {
+                const err = tabGuard.reason ?? "Active tab blocked by guardrail";
+                return { ok: false, channel: "cdp", summaryText: err, error: err };
+              }
+              return {
+                ok: true,
+                channel: "cdp",
+                data: { browser: cdpBrowser, tab, cdpPort: pagesRes.port },
+                summaryText: `${tab.title || tab.url}`
+              };
             }
 
             if (actionSpec.action === "open") {
-              const first = pagesRes.pages[0];
-              if (first) {
-                const targetTab: BrowserTabInfo = {
-                  browser: cdpBrowser,
-                  windowIndex: 1,
-                  tabIndex: 1,
-                  title: first.title,
-                  url: first.url,
-                  active: true
+              const targetResolved = resolveCdpPageIdStrict(pagesRes.pages, {
+                pageId: options.pageId,
+                title: options.targetWindow?.title,
+                background: options.background
+              });
+              if (!targetResolved.ok) {
+                return {
+                  ok: false,
+                  channel: "cdp",
+                  code: targetResolved.code,
+                  summaryText: targetResolved.error,
+                  error: targetResolved.error
                 };
-                const tabGuard = isTabAllowed(targetTab);
-                if (!tabGuard.allowed) {
-                  const err = tabGuard.reason ?? "Target tab blocked by guardrail";
-                  return { ok: false, channel: "cdp", summaryText: err, error: err };
-                }
-                const navRes = await cdpNavigate(first.id, actionSpec.url, cdpOpts);
-                if (navRes.ok) {
-                  return {
-                    ok: true,
-                    channel: "cdp",
-                    data: {
-                      browser: cdpBrowser,
-                      url: navRes.url ?? actionSpec.url,
-                      pageId: navRes.pageId,
-                      cdpPort: pagesRes.port
-                    },
-                    summaryText: `Opened ${navRes.url ?? actionSpec.url} via CDP`
-                  };
-                }
+              }
+              const first = targetResolved.page;
+              const targetTab: BrowserTabInfo = {
+                browser: cdpBrowser,
+                windowIndex: 1,
+                tabIndex: 1,
+                title: first.title,
+                url: first.url,
+                active: true
+              };
+              const tabGuard = isTabAllowed(targetTab);
+              if (!tabGuard.allowed) {
+                const err = tabGuard.reason ?? "Target tab blocked by guardrail";
+                return { ok: false, channel: "cdp", summaryText: err, error: err };
+              }
+              const navRes = await cdpNavigate(first.id, actionSpec.url, cdpOpts);
+              if (navRes.ok) {
+                return {
+                  ok: true,
+                  channel: "cdp",
+                  data: {
+                    browser: cdpBrowser,
+                    url: navRes.url ?? actionSpec.url,
+                    pageId: navRes.pageId,
+                    cdpPort: pagesRes.port
+                  },
+                  summaryText: `Opened ${navRes.url ?? actionSpec.url} via CDP`
+                };
               }
             }
 
             if (actionSpec.action === "click_dom") {
-              const targetPage =
-                (actionSpec.pageId
-                  ? pagesRes.pages.find((p) => p.id === actionSpec.pageId)
-                  : undefined) ?? pagesRes.pages[0];
-              if (targetPage) {
-                const clickRes = await this.cdpClickIfAvailable(
-                  targetPage.id,
-                  actionSpec.selector,
-                  {
-                    ...cdpOpts,
-                    blockedBrowsers: options.blockedBrowsers,
-                    allowedBrowsers: options.allowedBrowsers,
-                    isTabAllowed: options.isTabAllowed
-                  }
-                );
-                if (clickRes.ok) {
-                  return {
-                    ok: true,
-                    channel: "cdp",
-                    data: {
-                      browser: cdpBrowser,
-                      pageId: targetPage.id,
-                      selector: actionSpec.selector,
-                      detail: clickRes.detail,
-                      cdpPort: pagesRes.port
-                    },
-                    summaryText: `Clicked ${actionSpec.selector} via CDP`
-                  };
-                }
+              const targetResolved = resolveCdpPageIdStrict(pagesRes.pages, {
+                pageId: actionSpec.pageId ?? options.pageId,
+                title: options.targetWindow?.title,
+                background: options.background
+              });
+              if (!targetResolved.ok) {
                 return {
                   ok: false,
                   channel: "cdp",
-                  error: clickRes.error ?? "CDP click failed",
-                  summaryText: clickRes.error ?? "CDP click failed"
+                  code: targetResolved.code,
+                  error: targetResolved.error,
+                  summaryText: targetResolved.error
                 };
               }
+              const targetPage = targetResolved.page;
+              const clickRes = await this.cdpClickIfAvailable(
+                targetPage.id,
+                actionSpec.selector,
+                {
+                  ...cdpOpts,
+                  blockedBrowsers: options.blockedBrowsers,
+                  allowedBrowsers: options.allowedBrowsers,
+                  isTabAllowed: options.isTabAllowed
+                }
+              );
+              if (clickRes.ok) {
+                return {
+                  ok: true,
+                  channel: "cdp",
+                  data: {
+                    browser: cdpBrowser,
+                    pageId: targetPage.id,
+                    selector: actionSpec.selector,
+                    detail: clickRes.detail,
+                    cdpPort: pagesRes.port
+                  },
+                  summaryText: `Clicked ${actionSpec.selector} via CDP`
+                };
+              }
+              return {
+                ok: false,
+                channel: "cdp",
+                ...(clickRes.code ? { code: clickRes.code } : {}),
+                error: clickRes.error ?? "CDP click failed",
+                summaryText: clickRes.error ?? "CDP click failed"
+              };
             }
 
             if (actionSpec.action === "type_dom") {
-              const targetPage =
-                (actionSpec.pageId
-                  ? pagesRes.pages.find((p) => p.id === actionSpec.pageId)
-                  : undefined) ?? pagesRes.pages[0];
-              if (targetPage) {
-                const typeRes = await this.cdpTypeIfAvailable(
-                  targetPage.id,
-                  actionSpec.selector,
-                  actionSpec.text,
-                  {
-                    ...cdpOpts,
-                    pressEnter: actionSpec.pressEnter,
-                    blockedBrowsers: options.blockedBrowsers,
-                    allowedBrowsers: options.allowedBrowsers,
-                    isTabAllowed: options.isTabAllowed
-                  }
-                );
-                if (typeRes.ok) {
-                  return {
-                    ok: true,
-                    channel: "cdp",
-                    data: {
-                      browser: cdpBrowser,
-                      pageId: targetPage.id,
-                      selector: actionSpec.selector,
-                      detail: typeRes.detail,
-                      cdpPort: pagesRes.port
-                    },
-                    summaryText: `Typed into ${actionSpec.selector} via CDP`
-                  };
-                }
+              const targetResolved = resolveCdpPageIdStrict(pagesRes.pages, {
+                pageId: actionSpec.pageId ?? options.pageId,
+                title: options.targetWindow?.title,
+                background: options.background
+              });
+              if (!targetResolved.ok) {
                 return {
                   ok: false,
                   channel: "cdp",
-                  error: typeRes.error ?? "CDP type failed",
-                  summaryText: typeRes.error ?? "CDP type failed"
+                  code: targetResolved.code,
+                  error: targetResolved.error,
+                  summaryText: targetResolved.error
                 };
               }
+              const targetPage = targetResolved.page;
+              const typeRes = await this.cdpTypeIfAvailable(
+                targetPage.id,
+                actionSpec.selector,
+                actionSpec.text,
+                {
+                  ...cdpOpts,
+                  pressEnter: actionSpec.pressEnter,
+                  blockedBrowsers: options.blockedBrowsers,
+                  allowedBrowsers: options.allowedBrowsers,
+                  isTabAllowed: options.isTabAllowed
+                }
+              );
+              if (typeRes.ok) {
+                return {
+                  ok: true,
+                  channel: "cdp",
+                  data: {
+                    browser: cdpBrowser,
+                    pageId: targetPage.id,
+                    selector: actionSpec.selector,
+                    detail: typeRes.detail,
+                    cdpPort: pagesRes.port
+                  },
+                  summaryText: `Typed into ${actionSpec.selector} via CDP`
+                };
+              }
+              return {
+                ok: false,
+                channel: "cdp",
+                ...(typeRes.code ? { code: typeRes.code } : {}),
+                error: typeRes.error ?? "CDP type failed",
+                summaryText: typeRes.error ?? "CDP type failed"
+              };
             }
           }
         }

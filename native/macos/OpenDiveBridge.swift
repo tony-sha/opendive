@@ -14,6 +14,7 @@
 //   2. Single-shot CLI (`opendive-mac-bridge <snapshot|frontmost|move|click|...>`)
 
 import Foundation
+import Darwin
 import AppKit
 import CoreGraphics
 import CoreImage
@@ -27,12 +28,17 @@ import ScreenCaptureKit
 let overlayBundleID = "oss.opendive.app"
 
 enum BridgeBuildMeta {
-    static let version = "1.1.0"
+    static let version = "1.2.0"
     static let capabilities: [String] = [
         "permissions",
         "set-guardrails",
         "privacy-shield-input",
-        "keydown-keyup"
+        "keydown-keyup",
+        "list-windows",
+        "window-snapshot",
+        "post-key-to-pid",
+        "post-text-to-pid",
+        "background-ax"
     ]
     static var sourceHash: String {
         #if OPENDIVE_HAS_BUILD_INFO
@@ -111,11 +117,17 @@ struct DaemonGuardrails {
 
 let protectedBundleIDs: Set<String> = [
     "com.apple.keychainaccess",
-    "com.apple.passwords",            // com.apple.Passwords
-    "com.apple.systempreferences",    // System Settings / 系统设置
+    "com.apple.passwords",                  // com.apple.Passwords
+    "com.apple.systempreferences",          // System Settings / 系统设置
+    "com.apple.securityagent",              // Security / authentication prompt
+    "com.apple.localauthentication.uiagent",// Touch ID / biometric auth dialog
+    "com.apple.coreservicesuiagent",        // System CoreServices auth dialog
+    "com.apple.usernotificationcenter",     // System notification / prompt center
+    "com.apple.loginwindow",                // macOS lock / login window
+    "com.apple.screensaver.engine",         // Screen saver / lock screen
     "com.bitwarden.desktop",
     "com.dashlane.dashlanephonefinal",
-    "com.lastpass.lastpass",          // com.lastpass.LastPass
+    "com.lastpass.lastpass",                // com.lastpass.LastPass
     "com.nordsec.nordpass",
     "me.proton.pass.catalyst",
     "me.proton.pass.electron",
@@ -123,6 +135,99 @@ let protectedBundleIDs: Set<String> = [
     "com.agilebits.onepassword7",
     "org.keepassxc.keepassxc"
 ]
+
+private let privateWindowTitlePatterns: [NSRegularExpression] = {
+    let rawPatterns = [
+        "\\(incognito\\)",
+        "\\(inkognito\\)",
+        "\\(private\\)",
+        "\\binprivate\\b",
+        "private\\s+browsing",
+        "无痕模式",
+        "隐私窗口",
+        "隐私浏览",
+        "私密浏览",
+        "访客模式",
+        "\\bguest\\b",
+        "(?:^|\\s)[-(]\\s*private\\s*$"
+    ]
+    return rawPatterns.compactMap {
+        try? NSRegularExpression(pattern: $0, options: [.caseInsensitive])
+    }
+}()
+
+func isPrivateWindowTitle(_ title: String?) -> Bool {
+    guard let raw = title?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+        return false
+    }
+    let nsRange = NSRange(raw.startIndex..<raw.endIndex, in: raw)
+    return privateWindowTitlePatterns.contains { $0.firstMatch(in: raw, options: [], range: nsRange) != nil }
+}
+
+typealias AXUIElementGetWindowFn = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+
+private let cachedAXUIElementGetWindow: AXUIElementGetWindowFn? = {
+    // RTLD_DEFAULT is ((void *) -2) in <dlfcn.h> and unavailable as a macro in Swift
+    guard let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2),
+          let sym = dlsym(rtldDefault, "_AXUIElementGetWindow") else {
+        return nil
+    }
+    return unsafeBitCast(sym, to: AXUIElementGetWindowFn.self)
+}()
+
+func axWindowId(for axWin: AXUIElement) -> CGWindowID? {
+    guard let fn = cachedAXUIElementGetWindow else { return nil }
+    var wid: CGWindowID = 0
+    let err = fn(axWin, &wid)
+    guard err == .success, wid != 0 else { return nil }
+    return wid
+}
+
+private let configuredAxAppPidsLock = NSLock()
+private var configuredAxAppPids = Set<pid_t>()
+
+func makeTimedAxApp(pid: pid_t, timeout: Float = 0.25) -> AXUIElement {
+    let axApp = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(axApp, timeout)
+    return axApp
+}
+
+func ensureAxAccessibilityEnabled(axApp: AXUIElement, pid: pid_t) {
+    configuredAxAppPidsLock.lock()
+    let alreadySet = configuredAxAppPids.contains(pid)
+    if !alreadySet {
+        configuredAxAppPids.insert(pid)
+    }
+    configuredAxAppPidsLock.unlock()
+    if !alreadySet {
+        AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(axApp, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+    }
+}
+
+struct BridgeWindowBounds: Codable {
+    let x: Int
+    let y: Int
+    let width: Int
+    let height: Int
+}
+
+struct BridgeWindowInfo: Codable {
+    let windowId: String
+    let cgWindowId: UInt32
+    let pid: Int32
+    let app: String
+    let bundleId: String
+    let title: String
+    let bounds: BridgeWindowBounds?
+    let displayId: UInt32?
+    let isOnScreen: Bool
+    let minimized: Bool
+    let isFrontmost: Bool
+    let privacyBlocked: Bool
+    let hasSecureInput: Bool
+    let isPrivateOrIncognito: Bool
+}
 
 struct AxNodeInfo: Codable {
     let id: String
@@ -134,6 +239,31 @@ struct AxNodeInfo: Codable {
     let width: Int
     let height: Int
     let secure: Bool
+    let windowId: String?
+
+    init(
+        id: String,
+        somId: Int?,
+        role: String,
+        label: String,
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int,
+        secure: Bool,
+        windowId: String? = nil
+    ) {
+        self.id = id
+        self.somId = somId
+        self.role = role
+        self.label = label
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.secure = secure
+        self.windowId = windowId
+    }
 }
 
 struct FrontmostInfo: Codable {
@@ -976,19 +1106,22 @@ func frontmostAppInfo(
 
     var windowTitle = name
     var windowRect: CGRect? = nil
+    var resolvedWindowId: CGWindowID = 0
     if !blocked {
-        let axApp = AXUIElementCreateApplication(app.processIdentifier)
-        AXUIElementSetMessagingTimeout(axApp, 0.25)
+        let axApp = makeTimedAxApp(pid: app.processIdentifier, timeout: 0.25)
         var focusedWin: CFTypeRef?
         if AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &focusedWin) == .success,
            let winRef = focusedWin {
             let winEl = winRef as! AXUIElement
+            if let wid = axWindowId(for: winEl) {
+                resolvedWindowId = wid
+            }
             var titleRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(winEl, kAXTitleAttribute as CFString, &titleRef) == .success,
                let t = titleRef as? String, !t.isEmpty {
                 windowTitle = t
             }
-            if guardrails.matchesWindowTitle(windowTitle) != nil {
+            if guardrails.matchesWindowTitle(windowTitle) != nil || isPrivateWindowTitle(windowTitle) {
                 blocked = true
                 windowTitle = name
             } else {
@@ -1010,10 +1143,17 @@ func frontmostAppInfo(
         if !blocked && windowRect == nil {
             windowRect = frontmostWindowRectFallback(pid: app.processIdentifier)
         }
+        if resolvedWindowId == 0 {
+            resolvedWindowId = uniqueCGWindowIdFallback(
+                pid: app.processIdentifier,
+                bounds: windowRect,
+                title: windowTitle == name ? nil : windowTitle
+            )
+        }
     }
 
     return FrontmostInfo(
-        id: "\(app.processIdentifier)",
+        id: resolvedWindowId != 0 ? "\(resolvedWindowId)" : "\(app.processIdentifier)",
         app: name,
         bundleId: bundleId,
         title: windowTitle,
@@ -1025,6 +1165,39 @@ func frontmostAppInfo(
         width: windowRect.map { Int($0.size.width.rounded()) },
         height: windowRect.map { Int($0.size.height.rounded()) }
     )
+}
+
+func uniqueCGWindowIdFallback(pid: pid_t, bounds: CGRect?, title: String?) -> CGWindowID {
+    guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+        return 0
+    }
+    var matches: [CGWindowID] = []
+    let expectedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    for win in list {
+        guard let ownerPid = (win[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, ownerPid == pid,
+              let layer = (win[kCGWindowLayer as String] as? NSNumber)?.intValue, layer == 0,
+              let wid = (win[kCGWindowNumber as String] as? NSNumber)?.uint32Value, wid != 0,
+              let boundsDict = win[kCGWindowBounds as String] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: boundsDict),
+              rect.width >= 50 && rect.height >= 50 else {
+            continue
+        }
+        if let expected = bounds {
+            let delta = abs(rect.origin.x - expected.origin.x)
+                + abs(rect.origin.y - expected.origin.y)
+                + abs(rect.size.width - expected.size.width)
+                + abs(rect.size.height - expected.size.height)
+            if delta > 8.0 { continue }
+        }
+        if !expectedTitle.isEmpty {
+            let cgTitle = ((win[kCGWindowName as String] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cgTitle.isEmpty && cgTitle != expectedTitle {
+                continue
+            }
+        }
+        matches.append(wid)
+    }
+    return matches.count == 1 ? matches[0] : 0
 }
 
 func resolveRequestedCropRegion(
@@ -1154,8 +1327,8 @@ func isWatermarkOverlayElement(_ el: AXUIElement) -> Bool {
     return false
 }
 
-func preferredInteractiveWindow(for pid: pid_t) -> AXUIElement? {
-    let axApp = AXUIElementCreateApplication(pid)
+func preferredInteractiveWindow(for pid: pid_t, axApp existingAxApp: AXUIElement? = nil) -> AXUIElement? {
+    let axApp = existingAxApp ?? makeTimedAxApp(pid: pid, timeout: 0.25)
     var focusedWin: CFTypeRef?
     if AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &focusedWin) == .success,
        let fw = focusedWin {
@@ -1208,16 +1381,19 @@ func collectAxInteractiveRecords(
     viewportRect: CGRect,
     somEnabled: Bool,
     limit: Int = 40,
-    timeBudgetSec: Double? = nil
+    timeBudgetSec: Double? = nil,
+    axAppOverride: AXUIElement? = nil,
+    rootOverride: AXUIElement? = nil,
+    windowId: String? = nil,
+    includeMenuBar: Bool = false
 ) -> [AxCandidateRecord] {
     var records: [AxCandidateRecord] = []
     let deadline: CFAbsoluteTime? = timeBudgetSec.map { CFAbsoluteTimeGetCurrent() + $0 }
-    let axApp = AXUIElementCreateApplication(pid)
-    // Enable Chromium/Electron accessibility tree (Chromium, VS Code, messaging clients, etc.)
-    AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-    AXUIElementSetAttributeValue(axApp, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+    let axApp = axAppOverride ?? makeTimedAxApp(pid: pid, timeout: 0.25)
+    // Enable Chromium/Electron accessibility tree (cached per PID to avoid repeated write side effects)
+    ensureAxAccessibilityEnabled(axApp: axApp, pid: pid)
 
-    guard let root = preferredInteractiveWindow(for: pid) else {
+    guard let root = rootOverride ?? preferredInteractiveWindow(for: pid, axApp: axApp) else {
         return records
     }
 
@@ -1230,6 +1406,13 @@ func collectAxInteractiveRecords(
     let containerRoles: Set<String> = ["AXWindow", "AXScrollArea", "AXSplitGroup", "AXApplication", "AXSheet", "AXDrawer"]
 
     var queue: [(AXUIElement, Int)] = [(root, 0)]
+    if includeMenuBar {
+        var menuBarRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(axApp, kAXMenuBarAttribute as CFString, &menuBarRef) == .success,
+           let menuBar = menuBarRef {
+            queue.append((menuBar as! AXUIElement, 0))
+        }
+    }
     var seenRectKeys = Set<String>()
     var seenCenters: [(label: String, cx: Int, cy: Int)] = []
     var idx = 0
@@ -1331,7 +1514,8 @@ func collectAxInteractiveRecords(
                             y: ry,
                             width: rw,
                             height: rh,
-                            secure: false
+                            secure: false,
+                            windowId: windowId
                         )
                         records.append(AxCandidateRecord(
                             info: nodeInfo,
@@ -2225,7 +2409,9 @@ func virtualKeyCode(for name: String) -> CGKeyCode? {
         "l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46,
         ".": 47, "tab": 48, "space": 49, " ": 49, "`": 50, "backspace": 51, "delete": 51, "esc": 53, "escape": 53,
         "left": 123, "right": 124, "down": 125, "up": 126,
-        "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100
+        "home": 115, "end": 119, "pageup": 116, "pagedown": 121, "forwarddelete": 117,
+        "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100,
+        "f9": 101, "f10": 109, "f11": 103, "f12": 111
     ]
     return map[name.lowercased()]
 }
@@ -2499,13 +2685,51 @@ func performKeyEvent(key: String, down: Bool) -> (ok: Bool, error: String?) {
 struct AxActionOutcome {
     let ok: Bool
     let fallbackNeeded: Bool
+    let code: String?
+    let requiresForeground: Bool
     let role: String?
     let title: String?
     let error: String?
+    let method: String?
+
+    init(
+        ok: Bool,
+        fallbackNeeded: Bool,
+        code: String? = nil,
+        requiresForeground: Bool = false,
+        role: String?,
+        title: String?,
+        error: String?,
+        method: String? = nil
+    ) {
+        self.ok = ok
+        self.fallbackNeeded = fallbackNeeded
+        self.code = code
+        self.requiresForeground = requiresForeground
+        self.role = role
+        self.title = title
+        self.error = error
+        self.method = method
+    }
 }
 
-func isPrivacyBlockedPid(_ pid: pid_t, guardrails: DaemonGuardrails = .empty) -> Bool {
-    if IsSecureEventInputEnabled() { return true }
+func elementSupportsAction(_ el: AXUIElement, _ action: String) -> Bool {
+    var actionsRef: CFArray?
+    guard AXUIElementCopyActionNames(el, &actionsRef) == .success,
+          let actions = actionsRef as? [String] else {
+        return false
+    }
+    return actions.contains(action)
+}
+
+func isPrivacyBlockedPid(
+    _ pid: pid_t,
+    guardrails: DaemonGuardrails = .empty,
+    checkGlobalSecureInput: Bool = true
+) -> Bool {
+    if checkGlobalSecureInput && IsSecureEventInputEnabled() { return true }
+    guard pid > 1 else { return true }
+    if pid == getpid() { return true }
     guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
     let bid = (app.bundleIdentifier ?? "").lowercased()
     let name = app.localizedName ?? ""
@@ -2553,26 +2777,1035 @@ func checkInputPrivacyShield(
             let el = sf as! AXUIElement
             let role = axRoleName(el)
             let subrole = axStringAttr(el, kAXSubroleAttribute)
-            if isSecureElement(el, role: role, subrole: subrole) {
+            if isSecureElement(el, role: role, subrole: subrole, guardrails: guardrails) {
                 return "Blocked by Privacy Shield: focused element is a secure password field"
             }
         }
         if let app = NSWorkspace.shared.frontmostApplication {
-            let axApp = AXUIElementCreateApplication(app.processIdentifier)
-            AXUIElementSetMessagingTimeout(axApp, 0.25)
+            let axApp = makeTimedAxApp(pid: app.processIdentifier, timeout: 0.25)
             var focusedRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(axApp, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
                let focused = focusedRef {
                 let el = focused as! AXUIElement
                 let role = axRoleName(el)
                 let subrole = axStringAttr(el, kAXSubroleAttribute)
-                if isSecureElement(el, role: role, subrole: subrole) {
+                if isSecureElement(el, role: role, subrole: subrole, guardrails: guardrails) {
                     return "Blocked by Privacy Shield: focused element is a secure password field"
                 }
             }
         }
     }
     return nil
+}
+
+// MARK: - Window-Scoped Background Control (v1.2)
+
+struct TargetWindowValidation {
+    let ok: Bool
+    let code: String?
+    let error: String?
+    let pid: pid_t
+    let windowId: CGWindowID
+    let appName: String
+    let bundleId: String
+    let title: String
+    let bounds: CGRect
+    let isOnScreen: Bool
+    let isPrivateOrIncognito: Bool
+    let privacyBlocked: Bool
+}
+
+func displayId(for rect: CGRect) -> UInt32 {
+    let center = CGPoint(x: rect.midX, y: rect.midY)
+    for screen in NSScreen.screens {
+        if screen.frame.contains(center) {
+            return cgDisplayID(for: screen)
+        }
+    }
+    return CGMainDisplayID()
+}
+
+func backingScaleFactor(for rect: CGRect) -> Double {
+    let center = CGPoint(x: rect.midX, y: rect.midY)
+    for screen in NSScreen.screens {
+        if screen.frame.contains(center) {
+            return Double(max(1.0, screen.backingScaleFactor))
+        }
+    }
+    return Double(max(1.0, NSScreen.main?.backingScaleFactor ?? 2.0))
+}
+
+func axWindowBounds(of axWin: AXUIElement) -> CGRect? {
+    var posRef: CFTypeRef?
+    var sizeRef: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(axWin, kAXPositionAttribute as CFString, &posRef) == .success,
+          AXUIElementCopyAttributeValue(axWin, kAXSizeAttribute as CFString, &sizeRef) == .success,
+          let pVal = posRef, let sVal = sizeRef else {
+        return nil
+    }
+    var pt = CGPoint.zero
+    var sz = CGSize.zero
+    AXValueGetValue(pVal as! AXValue, .cgPoint, &pt)
+    AXValueGetValue(sVal as! AXValue, .cgSize, &sz)
+    guard sz.width > 0 && sz.height > 0 else { return nil }
+    return CGRect(origin: pt, size: sz)
+}
+
+func axWindowIsMinimized(_ axWin: AXUIElement) -> Bool {
+    var minRef: CFTypeRef?
+    if AXUIElementCopyAttributeValue(axWin, kAXMinimizedAttribute as CFString, &minRef) == .success,
+       let isMin = minRef as? Bool {
+        return isMin
+    }
+    return false
+}
+
+func resolveTargetAxWindow(
+    axApp: AXUIElement,
+    pid: pid_t,
+    targetWindowId: CGWindowID,
+    expectedBounds: CGRect?,
+    expectedTitle: String?
+) -> (window: AXUIElement?, code: String?, error: String?) {
+    var winsRef: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &winsRef) == .success,
+          let wins = winsRef as? [AXUIElement], !wins.isEmpty else {
+        return (nil, "WINDOW_AMBIGUOUS", "Unable to inspect AX windows for pid \(pid)")
+    }
+
+    // 1. Primary path: exact CGWindowID via cached _AXUIElementGetWindow symbol
+    for winEl in wins where !isWatermarkOverlayElement(winEl) {
+        if let wid = axWindowId(for: winEl), wid == targetWindowId {
+            return (winEl, nil, nil)
+        }
+    }
+
+    // 2. Fallback: only accept a UNIQUE (pid + bounds + title) match
+    let normExpectedTitle = (expectedTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    var candidates: [AXUIElement] = []
+    for winEl in wins where !isWatermarkOverlayElement(winEl) {
+        guard let b = axWindowBounds(of: winEl), let expB = expectedBounds else {
+            continue
+        }
+        let delta = abs(b.origin.x - expB.origin.x)
+            + abs(b.origin.y - expB.origin.y)
+            + abs(b.size.width - expB.size.width)
+            + abs(b.size.height - expB.size.height)
+        guard delta <= 4.0 else { continue }
+        if !normExpectedTitle.isEmpty {
+            let axTitle = (axStringAttr(winEl, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if axTitle != normExpectedTitle {
+                continue
+            }
+        }
+        candidates.append(winEl)
+    }
+
+    if candidates.count == 1 {
+        return (candidates[0], nil, nil)
+    }
+    return (nil, "WINDOW_AMBIGUOUS", "Unable to uniquely resolve AXWindow for CGWindowID \(targetWindowId) (pid \(pid))")
+}
+
+func validateTargetWindow(
+    pid providedPid: pid_t?,
+    windowId providedWindowId: CGWindowID?,
+    requireUniqueForWrite: Bool,
+    guardrails: DaemonGuardrails = .empty
+) -> TargetWindowValidation {
+    func fail(_ code: String, _ error: String) -> TargetWindowValidation {
+        TargetWindowValidation(
+            ok: false,
+            code: code,
+            error: error,
+            pid: providedPid ?? 0,
+            windowId: providedWindowId ?? 0,
+            appName: "",
+            bundleId: "",
+            title: "",
+            bounds: .zero,
+            isOnScreen: false,
+            isPrivateOrIncognito: false,
+            privacyBlocked: false
+        )
+    }
+
+    let selfPid = getpid()
+    if let p = providedPid {
+        if p <= 1 || p == selfPid {
+            return fail("INVALID_TARGET_PID", "Invalid target PID \(p)")
+        }
+        guard let running = NSRunningApplication(processIdentifier: p), !running.isTerminated else {
+            return fail("INVALID_TARGET_PID", "Target PID \(p) is not running")
+        }
+        if (running.bundleIdentifier ?? "").lowercased() == overlayBundleID {
+            return fail("INVALID_TARGET_PID", "Cannot target OpenDive overlay process")
+        }
+    }
+
+    var resolvedPid: pid_t = providedPid ?? 0
+    var resolvedWindowId: CGWindowID = providedWindowId ?? 0
+    var resolvedBounds: CGRect = .zero
+    var resolvedOnScreen = false
+    var resolvedTitle = ""
+
+    if let wid = providedWindowId, wid != 0 {
+        guard let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], wid) as? [[String: Any]],
+              let entry = list.first(where: { (($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value ?? 0) == wid }) else {
+            return fail("WINDOW_NOT_FOUND", "Window ID \(wid) not found")
+        }
+        let ownerPid = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
+        let layer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1
+        if ownerPid <= 1 || ownerPid == selfPid {
+            return fail("INVALID_TARGET_PID", "Window \(wid) belongs to invalid PID \(ownerPid)")
+        }
+        if let p = providedPid, ownerPid != p {
+            return fail("WINDOW_NOT_FOUND", "Window \(wid) belongs to PID \(ownerPid), not requested PID \(p)")
+        }
+        if layer != 0 {
+            return fail("WINDOW_NOT_FOUND", "Window \(wid) is not a standard layer-0 window (layer=\(layer))")
+        }
+        resolvedPid = ownerPid
+        resolvedWindowId = wid
+        if let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
+           let rect = CGRect(dictionaryRepresentation: boundsDict) {
+            resolvedBounds = rect
+        }
+        resolvedOnScreen = (entry[kCGWindowIsOnscreen as String] as? Bool) ?? false
+        resolvedTitle = ((entry[kCGWindowName as String] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    } else {
+        guard resolvedPid > 1 else {
+            return fail("INVALID_TARGET_PID", "Either windowId or valid pid is required")
+        }
+        guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return fail("WINDOW_NOT_FOUND", "Unable to enumerate windows")
+        }
+        var matches: [(wid: CGWindowID, bounds: CGRect, onScreen: Bool, title: String)] = []
+        for entry in list {
+            guard let ownerPid = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, ownerPid == resolvedPid,
+                  let layer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue, layer == 0,
+                  let wid = (entry[kCGWindowNumber as String] as? NSNumber)?.uint32Value, wid != 0,
+                  let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: boundsDict),
+                  rect.width >= 50 && rect.height >= 50 else {
+                continue
+            }
+            let onScreen = (entry[kCGWindowIsOnscreen as String] as? Bool) ?? false
+            let title = ((entry[kCGWindowName as String] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            matches.append((wid: wid, bounds: rect, onScreen: onScreen, title: title))
+        }
+        if matches.isEmpty {
+            return fail("WINDOW_NOT_FOUND", "No layer-0 windows found for PID \(resolvedPid)")
+        }
+        if requireUniqueForWrite && matches.count > 1 {
+            return fail("WINDOW_AMBIGUOUS", "PID \(resolvedPid) owns \(matches.count) windows; explicit windowId is required")
+        }
+        let chosen = matches[0]
+        resolvedWindowId = chosen.wid
+        resolvedBounds = chosen.bounds
+        resolvedOnScreen = chosen.onScreen
+        resolvedTitle = chosen.title
+    }
+
+    guard let app = NSRunningApplication(processIdentifier: resolvedPid), !app.isTerminated else {
+        return fail("INVALID_TARGET_PID", "Target PID \(resolvedPid) is not running")
+    }
+    let appName = app.localizedName ?? "macOS"
+    let bundleId = app.bundleIdentifier ?? ""
+    let bidLower = bundleId.lowercased()
+    if bidLower == overlayBundleID {
+        return fail("INVALID_TARGET_PID", "Cannot target OpenDive overlay window")
+    }
+
+    var blocked = protectedBundleIDs.contains(bidLower)
+        || guardrails.matchesExactApp(appName: appName, bundleId: bundleId) != nil
+
+    // If CGWindowName is unavailable (e.g. without Screen Recording), check AX title via timed axApp
+    if !blocked && resolvedTitle.isEmpty && AXIsProcessTrusted() {
+        let axApp = makeTimedAxApp(pid: resolvedPid, timeout: 0.25)
+        let axWinRes = resolveTargetAxWindow(
+            axApp: axApp,
+            pid: resolvedPid,
+            targetWindowId: resolvedWindowId,
+            expectedBounds: resolvedBounds.width > 0 ? resolvedBounds : nil,
+            expectedTitle: nil
+        )
+        if let axWin = axWinRes.window,
+           let axTitle = axStringAttr(axWin, kAXTitleAttribute)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !axTitle.isEmpty {
+            resolvedTitle = axTitle
+        }
+    }
+
+    let isPrivate = isPrivateWindowTitle(resolvedTitle)
+    if isPrivate || guardrails.matchesWindowTitle(resolvedTitle) != nil {
+        blocked = true
+    }
+
+    return TargetWindowValidation(
+        ok: true,
+        code: nil,
+        error: nil,
+        pid: resolvedPid,
+        windowId: resolvedWindowId,
+        appName: appName,
+        bundleId: bundleId,
+        title: resolvedTitle,
+        bounds: resolvedBounds,
+        isOnScreen: resolvedOnScreen,
+        isPrivateOrIncognito: isPrivate,
+        privacyBlocked: blocked
+    )
+}
+
+func checkTargetPrivacyShield(
+    validation: TargetWindowValidation,
+    guardrails: DaemonGuardrails,
+    targetElement: AXUIElement? = nil,
+    checkGlobalSecureInput: Bool,
+    checkTargetSecureFocus: Bool
+) -> String? {
+    if checkGlobalSecureInput && IsSecureEventInputEnabled() {
+        return "Blocked by Privacy Shield: Secure Event Input is active"
+    }
+    if validation.privacyBlocked {
+        return "Blocked by Privacy Shield: target window '\(validation.appName)' is protected"
+    }
+    if isPrivacyBlockedPid(validation.pid, guardrails: guardrails, checkGlobalSecureInput: checkGlobalSecureInput) {
+        return "Blocked by Privacy Shield: target app '\(validation.appName)' is protected"
+    }
+    if let el = targetElement {
+        let role = axRoleName(el)
+        let subrole = axStringAttr(el, kAXSubroleAttribute)
+        if isSecureElement(el, role: role, subrole: subrole, guardrails: guardrails, checkGlobalSecureInput: checkGlobalSecureInput) {
+            return "Blocked by Privacy Shield: target element is a secure password field"
+        }
+    }
+    if checkTargetSecureFocus && AXIsProcessTrusted() {
+        let axApp = makeTimedAxApp(pid: validation.pid, timeout: 0.25)
+        var focusedRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(axApp, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+           let focused = focusedRef {
+            let el = focused as! AXUIElement
+            let role = axRoleName(el)
+            let subrole = axStringAttr(el, kAXSubroleAttribute)
+            if isSecureElement(el, role: role, subrole: subrole, guardrails: guardrails, checkGlobalSecureInput: checkGlobalSecureInput) {
+                return "Blocked by Privacy Shield: target app's focused element is a secure password field"
+            }
+        }
+    }
+    return nil
+}
+
+func isWindowUniqueOrFocusedInApp(axApp: AXUIElement, targetWindowId: CGWindowID, targetPid: pid_t) -> Bool {
+    if let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+        var count = 0
+        for entry in list {
+            guard let ownerPid = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, ownerPid == targetPid,
+                  let layer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue, layer == 0,
+                  let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: boundsDict),
+                  rect.width >= 50 && rect.height >= 50 else {
+                continue
+            }
+            count += 1
+        }
+        if count <= 1 {
+            return true
+        }
+    }
+    var focusedRef: CFTypeRef?
+    if AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &focusedRef) == .success,
+       let fw = focusedRef {
+        if let wid = axWindowId(for: fw as! AXUIElement), wid == targetWindowId {
+            return true
+        }
+    }
+    return false
+}
+
+func listWindows(
+    appFilter: String? = nil,
+    includeMinimized: Bool = true,
+    includePrivacyBlocked: Bool = true,
+    guardrails: DaemonGuardrails = .empty
+) -> [BridgeWindowInfo] {
+    guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+        return []
+    }
+    let selfPid = getpid()
+    let frontmostApp = NSWorkspace.shared.frontmostApplication
+    let frontmostPid = frontmostApp?.processIdentifier ?? 0
+    let frontmostWid: CGWindowID = {
+        guard frontmostPid > 1 else { return 0 }
+        let fm = frontmostAppInfo(guardrails: guardrails)
+        if let idStr = fm?.id, let wid = UInt32(idStr), wid != 0, idStr != String(frontmostPid) {
+            return wid
+        }
+        return 0
+    }()
+    let globalSecureInput = IsSecureEventInputEnabled()
+    let normalizedFilter = appFilter?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+
+    struct RawEntry {
+        let wid: CGWindowID
+        let pid: pid_t
+        let appName: String
+        let bundleId: String
+        let cgTitle: String
+        let bounds: CGRect
+        let isOnScreen: Bool
+        let zIndex: Int
+        let appBlocked: Bool
+    }
+
+    var rawEntries: [RawEntry] = []
+    var runningCache: [pid_t: NSRunningApplication] = [:]
+    for (idx, win) in list.enumerated() {
+        guard let ownerPid = (win[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+              ownerPid > 1, ownerPid != selfPid,
+              let layer = (win[kCGWindowLayer as String] as? NSNumber)?.intValue, layer == 0,
+              let wid = (win[kCGWindowNumber as String] as? NSNumber)?.uint32Value, wid != 0,
+              let boundsDict = win[kCGWindowBounds as String] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: boundsDict),
+              rect.width >= 50 && rect.height >= 50 else {
+            continue
+        }
+        let app: NSRunningApplication
+        if let cached = runningCache[ownerPid] {
+            app = cached
+        } else if let found = NSRunningApplication(processIdentifier: ownerPid), !found.isTerminated {
+            runningCache[ownerPid] = found
+            app = found
+        } else {
+            continue
+        }
+        let bundleId = app.bundleIdentifier ?? ""
+        let bidLower = bundleId.lowercased()
+        if bidLower == overlayBundleID { continue }
+        let appName = app.localizedName ?? "macOS"
+        let cgTitle = ((win[kCGWindowName as String] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let isOnScreen = (win[kCGWindowIsOnscreen as String] as? Bool) ?? false
+        let appBlocked = protectedBundleIDs.contains(bidLower)
+            || guardrails.matchesExactApp(appName: appName, bundleId: bundleId) != nil
+        rawEntries.append(RawEntry(
+            wid: wid,
+            pid: ownerPid,
+            appName: appName,
+            bundleId: bundleId,
+            cgTitle: cgTitle,
+            bounds: rect,
+            isOnScreen: isOnScreen,
+            zIndex: idx,
+            appBlocked: appBlocked
+        ))
+    }
+
+    // Batch AX inspection per PID using a single timed axApp and shared total budget
+    let axTrusted = AXIsProcessTrusted()
+    let axDeadline = CFAbsoluteTimeGetCurrent() + 1.0
+    var axMinimizedByWid: [CGWindowID: Bool] = [:]
+    var axTitleByWid: [CGWindowID: String] = [:]
+    if axTrusted {
+        var pidsSeen = Set<pid_t>()
+        for entry in rawEntries where !entry.appBlocked {
+            if CFAbsoluteTimeGetCurrent() >= axDeadline { break }
+            if pidsSeen.contains(entry.pid) { continue }
+            pidsSeen.insert(entry.pid)
+            let axApp = makeTimedAxApp(pid: entry.pid, timeout: 0.25)
+            var winsRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &winsRef) == .success,
+               let axWins = winsRef as? [AXUIElement] {
+                for axWin in axWins {
+                    if CFAbsoluteTimeGetCurrent() >= axDeadline { break }
+                    guard let wid = axWindowId(for: axWin) else { continue }
+                    axMinimizedByWid[wid] = axWindowIsMinimized(axWin)
+                    if let t = axStringAttr(axWin, kAXTitleAttribute)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !t.isEmpty {
+                        axTitleByWid[wid] = t
+                    }
+                }
+            }
+        }
+    }
+
+    var results: [(info: BridgeWindowInfo, zIndex: Int)] = []
+    for entry in rawEntries {
+        let resolvedTitle = !entry.cgTitle.isEmpty ? entry.cgTitle : (axTitleByWid[entry.wid] ?? "")
+        let isPrivate = isPrivateWindowTitle(resolvedTitle)
+        let titleBlocked = guardrails.matchesWindowTitle(resolvedTitle) != nil
+        let privacyBlocked = entry.appBlocked || isPrivate || titleBlocked
+        if privacyBlocked && !includePrivacyBlocked { continue }
+
+        let minimized = axMinimizedByWid[entry.wid] ?? false
+        if minimized && !includeMinimized { continue }
+
+        if !normalizedFilter.isEmpty {
+            let appMatch = entry.appName.lowercased().contains(normalizedFilter)
+                || entry.bundleId.lowercased().contains(normalizedFilter)
+            let titleMatch = !privacyBlocked && resolvedTitle.lowercased().contains(normalizedFilter)
+            if !appMatch && !titleMatch { continue }
+        }
+
+        let isFrontmost = (frontmostWid != 0)
+            ? (entry.wid == frontmostWid)
+            : (entry.pid == frontmostPid && entry.isOnScreen)
+        let safeTitle = privacyBlocked ? "" : resolvedTitle
+        let safeBounds: BridgeWindowBounds? = privacyBlocked
+            ? nil
+            : BridgeWindowBounds(
+                x: Int(entry.bounds.origin.x.rounded()),
+                y: Int(entry.bounds.origin.y.rounded()),
+                width: Int(entry.bounds.size.width.rounded()),
+                height: Int(entry.bounds.size.height.rounded())
+            )
+        let winDisplayId: UInt32? = privacyBlocked ? nil : displayId(for: entry.bounds)
+
+        results.append((
+            info: BridgeWindowInfo(
+                windowId: String(entry.wid),
+                cgWindowId: entry.wid,
+                pid: entry.pid,
+                app: entry.appName,
+                bundleId: entry.bundleId,
+                title: safeTitle,
+                bounds: safeBounds,
+                displayId: winDisplayId,
+                isOnScreen: entry.isOnScreen,
+                minimized: minimized,
+                isFrontmost: isFrontmost,
+                privacyBlocked: privacyBlocked,
+                hasSecureInput: isFrontmost && globalSecureInput,
+                isPrivateOrIncognito: isPrivate
+            ),
+            zIndex: entry.zIndex
+        ))
+    }
+
+    results.sort { lhs, rhs in
+        if lhs.info.isFrontmost != rhs.info.isFrontmost { return lhs.info.isFrontmost }
+        if lhs.info.isOnScreen != rhs.info.isOnScreen { return lhs.info.isOnScreen }
+        return lhs.zIndex < rhs.zIndex
+    }
+    return results.map { $0.info }
+}
+
+private let windowSnapshotLock = NSLock()
+private var windowSnapshotInFlight = false
+
+final class SendableCGImageBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var image: CGImage?
+    private var frame: CGRect = .zero
+    private var code: String?
+    private var error: String?
+
+    func setSuccess(image: CGImage, frame: CGRect) {
+        lock.lock()
+        self.image = image
+        self.frame = frame
+        lock.unlock()
+    }
+
+    func setFailure(code: String, error: String) {
+        lock.lock()
+        self.code = code
+        self.error = error
+        lock.unlock()
+    }
+
+    func snapshot() -> (image: CGImage?, frame: CGRect, code: String?, error: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (image, frame, code, error)
+    }
+}
+
+struct WindowSnapshotResult {
+    let ok: Bool
+    let code: String?
+    let error: String?
+    let data: [String: Any]?
+}
+
+func buildWindowSnapshot(
+    windowId providedWindowId: CGWindowID?,
+    pid providedPid: pid_t?,
+    maxEdge: Int = 1280,
+    quality: Double = 0.6,
+    somEnabled: Bool = true,
+    includeThumbnail: Bool = false,
+    includeAxElements: Bool = true,
+    includeMenuBar: Bool = false,
+    maxBase64Chars: Int = 1_200_000,
+    timeoutSec: Double = 1.5,
+    guardrails: DaemonGuardrails = .empty
+) -> WindowSnapshotResult {
+    let validation = validateTargetWindow(
+        pid: providedPid,
+        windowId: providedWindowId,
+        requireUniqueForWrite: false,
+        guardrails: guardrails
+    )
+    if !validation.ok {
+        return WindowSnapshotResult(ok: false, code: validation.code ?? "WINDOW_NOT_FOUND", error: validation.error, data: nil)
+    }
+
+    let safeTargetDict: [String: Any] = [
+        "id": String(validation.windowId),
+        "cgWindowId": Int(validation.windowId),
+        "pid": Int(validation.pid),
+        "app": validation.appName,
+        "bundleId": validation.bundleId,
+        "title": validation.privacyBlocked ? "" : validation.title,
+        "privacyBlocked": validation.privacyBlocked,
+        "hasSecureInput": false,
+        "isPrivateOrIncognito": validation.isPrivateOrIncognito,
+        "x": validation.privacyBlocked ? 0 : Int(validation.bounds.origin.x.rounded()),
+        "y": validation.privacyBlocked ? 0 : Int(validation.bounds.origin.y.rounded()),
+        "width": validation.privacyBlocked ? 0 : Int(validation.bounds.size.width.rounded()),
+        "height": validation.privacyBlocked ? 0 : Int(validation.bounds.size.height.rounded())
+    ]
+
+    if let shieldReason = checkTargetPrivacyShield(
+        validation: validation,
+        guardrails: guardrails,
+        checkGlobalSecureInput: false,
+        checkTargetSecureFocus: false
+    ) {
+        return WindowSnapshotResult(
+            ok: true,
+            code: "PRIVACY_BLOCKED",
+            error: shieldReason,
+            data: [
+                "windowId": String(validation.windowId),
+                "captureScope": "window",
+                "privacyBlocked": true,
+                "targetWindow": safeTargetDict,
+                "width": 0,
+                "height": 0,
+                "scaleFactor": 1.0,
+                "displayOriginX": 0,
+                "displayOriginY": 0,
+                "cursorX": 0,
+                "cursorY": 0,
+                "cursorComposited": false,
+                "elements": [],
+                "captureSource": "privacy-blocked"
+            ]
+        )
+    }
+
+    // Create timed axApp ONCE and reuse for minimized check + AX collection
+    let axTrusted = AXIsProcessTrusted()
+    let axApp: AXUIElement? = axTrusted ? makeTimedAxApp(pid: validation.pid, timeout: 0.25) : nil
+    var resolvedAxWin: AXUIElement? = nil
+    if let appEl = axApp {
+        let winRes = resolveTargetAxWindow(
+            axApp: appEl,
+            pid: validation.pid,
+            targetWindowId: validation.windowId,
+            expectedBounds: validation.bounds.width > 0 ? validation.bounds : nil,
+            expectedTitle: validation.title.isEmpty ? nil : validation.title
+        )
+        if let w = winRes.window {
+            resolvedAxWin = w
+            if axWindowIsMinimized(w) {
+                return WindowSnapshotResult(
+                    ok: false,
+                    code: "WINDOW_MINIMIZED",
+                    error: "Target window \(validation.windowId) is minimized",
+                    data: nil
+                )
+            }
+        }
+    }
+
+    // Pre-flight Screen Recording check BEFORE entering SCShareableContent / semaphore
+    let hasScreenRecording = CGPreflightScreenCaptureAccess()
+    var capturedImage: CGImage? = nil
+    var capturedFrame: CGRect = validation.bounds
+    var captureSource = "ax-only-no-screen-recording"
+
+    if hasScreenRecording {
+        windowSnapshotLock.lock()
+        if windowSnapshotInFlight {
+            windowSnapshotLock.unlock()
+            return WindowSnapshotResult(
+                ok: false,
+                code: "WINDOW_CAPTURE_FAILED",
+                error: "Another window-snapshot capture is already in flight",
+                data: nil
+            )
+        }
+        windowSnapshotInFlight = true
+        windowSnapshotLock.unlock()
+        defer {
+            windowSnapshotLock.lock()
+            windowSnapshotInFlight = false
+            windowSnapshotLock.unlock()
+        }
+
+        if #available(macOS 14.0, *) {
+            let box = SendableCGImageBox()
+            let sem = DispatchSemaphore(value: 0)
+            let clampedTimeout = min(5.0, max(0.2, timeoutSec))
+            let targetWid = validation.windowId
+            let clampedMaxEdge = max(320, maxEdge)
+
+            let task = Task.detached(priority: .userInitiated) {
+                defer { sem.signal() }
+                do {
+                    if Task.isCancelled { return }
+                    let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                    if Task.isCancelled { return }
+                    guard let scWindow = content.windows.first(where: { $0.windowID == targetWid }) else {
+                        box.setFailure(code: "WINDOW_NOT_FOUND", error: "SCWindow \(targetWid) not found")
+                        return
+                    }
+                    let frame = scWindow.frame
+                    guard frame.width > 0 && frame.height > 0 else {
+                        box.setFailure(code: "WINDOW_CAPTURE_FAILED", error: "SCWindow \(targetWid) has zero bounds")
+                        return
+                    }
+                    let filter = SCContentFilter(desktopIndependentWindow: scWindow)
+                    let cfg = SCStreamConfiguration()
+                    cfg.ignoreShadowsSingleWindow = true
+                    cfg.showsCursor = false
+                    cfg.pixelFormat = kCVPixelFormatType_32BGRA
+
+                    let scale = min(2.0, backingScaleFactor(for: frame))
+                    var outW = max(1, Int((frame.width * scale).rounded()))
+                    var outH = max(1, Int((frame.height * scale).rounded()))
+                    let longEdge = max(outW, outH)
+                    if longEdge > clampedMaxEdge {
+                        let ratio = Double(clampedMaxEdge) / Double(longEdge)
+                        outW = max(1, Int((Double(outW) * ratio).rounded()))
+                        outH = max(1, Int((Double(outH) * ratio).rounded()))
+                    }
+                    cfg.width = outW
+                    cfg.height = outH
+
+                    if Task.isCancelled { return }
+                    let img = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+                    if Task.isCancelled { return }
+                    box.setSuccess(image: img, frame: frame)
+                } catch {
+                    box.setFailure(code: "WINDOW_CAPTURE_FAILED", error: "ScreenCaptureKit window capture failed: \(error.localizedDescription)")
+                }
+            }
+
+            let waitResult = sem.wait(timeout: .now() + clampedTimeout)
+            if waitResult == .timedOut {
+                task.cancel()
+                return WindowSnapshotResult(
+                    ok: false,
+                    code: "WINDOW_CAPTURE_FAILED",
+                    error: "Timed out capturing window \(validation.windowId) after \(clampedTimeout)s",
+                    data: nil
+                )
+            }
+            let outcome = box.snapshot()
+            guard let img = outcome.image else {
+                return WindowSnapshotResult(
+                    ok: false,
+                    code: outcome.code ?? "WINDOW_CAPTURE_FAILED",
+                    error: outcome.error ?? "Failed to capture window \(validation.windowId)",
+                    data: nil
+                )
+            }
+            capturedImage = img
+            capturedFrame = outcome.frame
+            captureSource = "ScreenCaptureKit-Window"
+        } else {
+            return WindowSnapshotResult(
+                ok: false,
+                code: "WINDOW_CAPTURE_FAILED",
+                error: "Single-window ScreenCaptureKit capture requires macOS 14.0+",
+                data: nil
+            )
+        }
+    }
+
+    let logicalW = max(1, Int(capturedFrame.width.rounded()))
+    let logicalH = max(1, Int(capturedFrame.height.rounded()))
+    let originX = Int(capturedFrame.origin.x.rounded())
+    let originY = Int(capturedFrame.origin.y.rounded())
+    let scaleFactor = backingScaleFactor(for: capturedFrame)
+
+    var elements: [AxNodeInfo] = []
+    if includeAxElements, let appEl = axApp, let winEl = resolvedAxWin {
+        let localRect = CGRect(x: 0, y: 0, width: logicalW, height: logicalH)
+        let records = collectAxInteractiveRecords(
+            pid: validation.pid,
+            displayOrigin: capturedFrame.origin,
+            screenRect: localRect,
+            viewportRect: localRect,
+            somEnabled: somEnabled,
+            limit: 60,
+            timeBudgetSec: 0.45,
+            axAppOverride: appEl,
+            rootOverride: winEl,
+            windowId: String(validation.windowId),
+            includeMenuBar: includeMenuBar
+        )
+        elements = records.map { $0.info }
+    }
+
+    var frameDataUrl: String? = nil
+    var thumbnailDataUrl: String? = nil
+    var frameHash: String? = nil
+    if let img = capturedImage {
+        frameHash = computeStableFrameHash(from: img, skipTopFraction: 0.0)
+        var finalImg = img
+        if somEnabled && !elements.isEmpty {
+            let outW = max(1, img.width)
+            let outH = max(1, img.height)
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            if let ctx = CGContext(
+                data: nil,
+                width: outW,
+                height: outH,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) {
+                ctx.draw(img, in: CGRect(x: 0, y: 0, width: outW, height: outH))
+                let scaleX = CGFloat(outW) / CGFloat(max(1, logicalW))
+                let scaleY = CGFloat(outH) / CGFloat(max(1, logicalH))
+                drawSomBadges(
+                    ctx: ctx,
+                    outW: outW,
+                    outH: outH,
+                    originX: 0,
+                    originY: 0,
+                    scaleX: scaleX,
+                    scaleY: scaleY,
+                    elements: elements
+                )
+                if let badged = ctx.makeImage() {
+                    finalImg = badged
+                }
+            }
+        }
+        frameDataUrl = encodeAdaptiveFrameDataURL(
+            from: finalImg,
+            initialQuality: quality,
+            maxBase64Chars: max(24_000, maxBase64Chars)
+        )
+        if includeThumbnail {
+            thumbnailDataUrl = encodeThumbnailDataURL(from: img)
+        }
+    }
+
+    var encodedElements: [[String: Any]] = []
+    if let data = try? JSONEncoder().encode(elements),
+       let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+        encodedElements = arr
+    }
+
+    var updatedTarget = safeTargetDict
+    updatedTarget["x"] = originX
+    updatedTarget["y"] = originY
+    updatedTarget["width"] = logicalW
+    updatedTarget["height"] = logicalH
+
+    var payload: [String: Any] = [
+        "windowId": String(validation.windowId),
+        "captureScope": "window",
+        "width": logicalW,
+        "height": logicalH,
+        "scaleFactor": scaleFactor,
+        "displayId": Int(displayId(for: capturedFrame)),
+        "displayOriginX": originX,
+        "displayOriginY": originY,
+        "cursorX": 0,
+        "cursorY": 0,
+        "privacyBlocked": false,
+        "screenRecordingGranted": hasScreenRecording,
+        "targetWindow": updatedTarget,
+        "elements": encodedElements,
+        "cursorComposited": false,
+        "captureSource": captureSource,
+        "fps": 0,
+        "framesCaptured": capturedImage == nil ? 0 : 1,
+        "framesSkippedChangeGate": 0
+    ]
+    if let f = frameDataUrl { payload["frameDataUrl"] = f }
+    if let t = thumbnailDataUrl { payload["thumbnailDataUrl"] = t }
+    if let h = frameHash { payload["frameHash"] = h }
+
+    return WindowSnapshotResult(ok: true, code: nil, error: nil, data: payload)
+}
+
+struct PostToPidOutcome {
+    let ok: Bool
+    let code: String?
+    let requiresForeground: Bool
+    let privacyBlocked: Bool
+    let error: String?
+}
+
+func modifierFlags(for modifiers: [String]) -> CGEventFlags {
+    var flags: CGEventFlags = []
+    for raw in modifiers {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "cmd", "command", "super", "meta":
+            flags.insert(.maskCommand)
+        case "ctrl", "control":
+            flags.insert(.maskControl)
+        case "alt", "opt", "option":
+            flags.insert(.maskAlternate)
+        case "shift":
+            flags.insert(.maskShift)
+        default:
+            break
+        }
+    }
+    return flags
+}
+
+func postKeyToPid(
+    pid providedPid: pid_t?,
+    windowId providedWindowId: CGWindowID?,
+    key: String,
+    modifiers: [String] = [],
+    guardrails: DaemonGuardrails = .empty
+) -> PostToPidOutcome {
+    guard AXIsProcessTrusted() else {
+        return PostToPidOutcome(ok: false, code: "PERMISSION_DENIED", requiresForeground: false, privacyBlocked: false, error: "Accessibility permission is required for post-key-to-pid")
+    }
+    if IsSecureEventInputEnabled() {
+        return PostToPidOutcome(ok: false, code: "PRIVACY_BLOCKED", requiresForeground: false, privacyBlocked: true, error: "Blocked by Privacy Shield: Secure Event Input is active")
+    }
+    let validation = validateTargetWindow(
+        pid: providedPid,
+        windowId: providedWindowId,
+        requireUniqueForWrite: true,
+        guardrails: guardrails
+    )
+    if !validation.ok {
+        return PostToPidOutcome(ok: false, code: validation.code ?? "WINDOW_NOT_FOUND", requiresForeground: false, privacyBlocked: false, error: validation.error)
+    }
+    if let reason = checkTargetPrivacyShield(
+        validation: validation,
+        guardrails: guardrails,
+        checkGlobalSecureInput: true,
+        checkTargetSecureFocus: true
+    ) {
+        return PostToPidOutcome(ok: false, code: "PRIVACY_BLOCKED", requiresForeground: false, privacyBlocked: true, error: reason)
+    }
+
+    let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, let keyCode = virtualKeyCode(for: trimmed) else {
+        return PostToPidOutcome(ok: false, code: "REQUIRES_FOREGROUND", requiresForeground: true, privacyBlocked: false, error: "Unsupported key for post-key-to-pid: '\(key)'")
+    }
+
+    let flags = modifierFlags(for: modifiers)
+    let src = makeIsolatedInputSource()
+    guard let down = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: true),
+          let up = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: false) else {
+        return PostToPidOutcome(ok: false, code: "REQUIRES_FOREGROUND", requiresForeground: true, privacyBlocked: false, error: "Failed to construct CGEvent for key '\(key)'")
+    }
+    down.flags = flags
+    up.flags = flags
+    down.postToPid(validation.pid)
+    usleep(4_000)
+    up.postToPid(validation.pid)
+    return PostToPidOutcome(ok: true, code: nil, requiresForeground: false, privacyBlocked: false, error: nil)
+}
+
+func postTextToPid(
+    pid providedPid: pid_t?,
+    windowId providedWindowId: CGWindowID?,
+    text: String,
+    guardrails: DaemonGuardrails = .empty
+) -> PostToPidOutcome {
+    guard AXIsProcessTrusted() else {
+        return PostToPidOutcome(ok: false, code: "PERMISSION_DENIED", requiresForeground: false, privacyBlocked: false, error: "Accessibility permission is required for post-text-to-pid")
+    }
+    if IsSecureEventInputEnabled() {
+        return PostToPidOutcome(ok: false, code: "PRIVACY_BLOCKED", requiresForeground: false, privacyBlocked: true, error: "Blocked by Privacy Shield: Secure Event Input is active")
+    }
+    let validation = validateTargetWindow(
+        pid: providedPid,
+        windowId: providedWindowId,
+        requireUniqueForWrite: true,
+        guardrails: guardrails
+    )
+    if !validation.ok {
+        return PostToPidOutcome(ok: false, code: validation.code ?? "WINDOW_NOT_FOUND", requiresForeground: false, privacyBlocked: false, error: validation.error)
+    }
+    if let reason = checkTargetPrivacyShield(
+        validation: validation,
+        guardrails: guardrails,
+        checkGlobalSecureInput: true,
+        checkTargetSecureFocus: true
+    ) {
+        return PostToPidOutcome(ok: false, code: "PRIVACY_BLOCKED", requiresForeground: false, privacyBlocked: true, error: reason)
+    }
+
+    guard !text.isEmpty else {
+        return PostToPidOutcome(ok: true, code: nil, requiresForeground: false, privacyBlocked: false, error: nil)
+    }
+
+    let src = makeIsolatedInputSource()
+    let targetPid = validation.pid
+    var chunk: [UniChar] = []
+    chunk.reserveCapacity(20)
+
+    func flushChunk() {
+        guard !chunk.isEmpty else { return }
+        var units = chunk
+        if let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true) {
+            down.flags = []
+            down.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
+            down.postToPid(targetPid)
+        }
+        usleep(2_000)
+        if let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false) {
+            up.flags = []
+            up.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
+            up.postToPid(targetPid)
+        }
+        usleep(2_000)
+        chunk.removeAll(keepingCapacity: true)
+    }
+
+    func sendSpecialKey(_ vk: CGKeyCode) {
+        if let down = CGEvent(keyboardEventSource: src, virtualKey: vk, keyDown: true) {
+            down.flags = []
+            down.postToPid(targetPid)
+        }
+        usleep(2_000)
+        if let up = CGEvent(keyboardEventSource: src, virtualKey: vk, keyDown: false) {
+            up.flags = []
+            up.postToPid(targetPid)
+        }
+        usleep(2_000)
+    }
+
+    // Strictly chunk at <= 20 UTF-16 code units without ever splitting a surrogate pair
+    for scalar in text.unicodeScalars {
+        if scalar.value == 10 || scalar.value == 13 { // \n or \r -> Return (36)
+            flushChunk()
+            sendSpecialKey(36)
+            continue
+        }
+        if scalar.value == 9 { // \t -> Tab (48)
+            flushChunk()
+            sendSpecialKey(48)
+            continue
+        }
+        let scalarUnits = Array(String(scalar).utf16)
+        if chunk.count + scalarUnits.count > 20 {
+            flushChunk()
+        }
+        chunk.append(contentsOf: scalarUnits)
+    }
+    flushChunk()
+    return PostToPidOutcome(ok: true, code: nil, requiresForeground: false, privacyBlocked: false, error: nil)
 }
 
 func axStringAttr(_ el: AXUIElement, _ attr: String) -> String? {
@@ -2864,20 +4097,274 @@ func resolveTargetAxElement(
     return (nil, false)
 }
 
+func findAxElementInWindowTree(
+    pid: pid_t,
+    axApp: AXUIElement,
+    axWin: AXUIElement,
+    windowBounds: CGRect,
+    x: Double?,
+    y: Double?,
+    role: String?,
+    title: String?,
+    index: Int?,
+    forPress: Bool,
+    forInput: Bool,
+    windowId: String,
+    includeMenuBar: Bool = false
+) -> AXUIElement? {
+    let localRect = CGRect(
+        x: 0,
+        y: 0,
+        width: max(1, windowBounds.width),
+        height: max(1, windowBounds.height)
+    )
+    let records = collectAxInteractiveRecords(
+        pid: pid,
+        displayOrigin: windowBounds.origin,
+        screenRect: localRect,
+        viewportRect: localRect,
+        somEnabled: true,
+        limit: 60,
+        timeBudgetSec: 0.45,
+        axAppOverride: axApp,
+        rootOverride: axWin,
+        windowId: windowId,
+        includeMenuBar: includeMenuBar
+    )
+
+    let targetPt: CGPoint? = (x != nil && y != nil) ? CGPoint(x: x!, y: y!) : nil
+
+    if let pt = targetPt {
+        let hits = records.filter { rec in
+            guard rec.globalRect.insetBy(dx: -6, dy: -6).contains(pt) else { return false }
+            guard axTitlesCompatible(rec.info.label, expectedTitle: title),
+                  axRolesCompatible(rec.info.role, expectedRole: role) else {
+                return false
+            }
+            if forPress { return elementSupportsPress(rec.element) }
+            if forInput { return elementSupportsSettableValue(rec.element) }
+            return true
+        }
+        if let smallest = hits.min(by: {
+            ($0.globalRect.width * $0.globalRect.height) < ($1.globalRect.width * $1.globalRect.height)
+        }) {
+            return smallest.element
+        }
+    }
+
+    if let targetIdx = index {
+        if let rec = records.first(where: { $0.info.somId == targetIdx }) {
+            let labelOk = axTitlesCompatible(rec.info.label, expectedTitle: title)
+            let roleOk = axRolesCompatible(rec.info.role, expectedRole: role)
+            let distOk = targetPt.map { axDistance($0, to: rec.globalRect) <= 80.0 } ?? true
+            if labelOk && roleOk && distOk {
+                return rec.element
+            }
+        }
+        return nil
+    }
+
+    if (role != nil && !role!.isEmpty) || (title != nil && !title!.isEmpty) {
+        if let rec = records.first(where: { rec in
+            let roleOk = axRolesCompatible(rec.info.role, expectedRole: role)
+            let titleOk = axTitlesCompatible(rec.info.label, expectedTitle: title)
+            let distOk = targetPt.map { axDistance($0, to: rec.globalRect) <= 80.0 } ?? true
+            return roleOk && titleOk && distOk
+        }) {
+            return rec.element
+        }
+    }
+
+    return nil
+}
+
 func performAxPress(
     x: Double?,
     y: Double?,
     role: String?,
     title: String?,
     index: Int?,
-    guardrails: DaemonGuardrails = .empty
+    guardrails: DaemonGuardrails = .empty,
+    targetPid: pid_t? = nil,
+    targetWindowId: CGWindowID? = nil,
+    background: Bool = false,
+    includeMenuBar: Bool = false
 ) -> AxActionOutcome {
+    let isBackground = background || targetPid != nil || targetWindowId != nil
+    if isBackground {
+        let validation = validateTargetWindow(
+            pid: targetPid,
+            windowId: targetWindowId,
+            requireUniqueForWrite: true,
+            guardrails: guardrails
+        )
+        if !validation.ok {
+            return AxActionOutcome(
+                ok: false,
+                fallbackNeeded: false,
+                code: validation.code ?? "WINDOW_NOT_FOUND",
+                requiresForeground: false,
+                role: nil,
+                title: nil,
+                error: validation.error
+            )
+        }
+        if let shieldReason = checkTargetPrivacyShield(
+            validation: validation,
+            guardrails: guardrails,
+            checkGlobalSecureInput: false,
+            checkTargetSecureFocus: true
+        ) {
+            return AxActionOutcome(
+                ok: false,
+                fallbackNeeded: false,
+                code: "PRIVACY_BLOCKED",
+                requiresForeground: false,
+                role: nil,
+                title: nil,
+                error: shieldReason
+            )
+        }
+        if isElectronOrBrowserAppPid(validation.pid) {
+            return AxActionOutcome(
+                ok: false,
+                fallbackNeeded: false,
+                code: "REQUIRES_FOREGROUND",
+                requiresForeground: true,
+                role: role,
+                title: title,
+                error: "Electron/browser window without CDP requires foreground interaction"
+            )
+        }
+        if let rawRole = role?.replacingOccurrences(of: "AX", with: "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !rawRole.isEmpty,
+           nonAxPressRoles.contains(rawRole) {
+            return AxActionOutcome(
+                ok: false,
+                fallbackNeeded: false,
+                code: "REQUIRES_FOREGROUND",
+                requiresForeground: true,
+                role: rawRole,
+                title: title,
+                error: "Role '\(rawRole)' requires foreground click"
+            )
+        }
+        let axApp = makeTimedAxApp(pid: validation.pid, timeout: 0.25)
+        ensureAxAccessibilityEnabled(axApp: axApp, pid: validation.pid)
+        let winRes = resolveTargetAxWindow(
+            axApp: axApp,
+            pid: validation.pid,
+            targetWindowId: validation.windowId,
+            expectedBounds: validation.bounds.width > 0 ? validation.bounds : nil,
+            expectedTitle: validation.title.isEmpty ? nil : validation.title
+        )
+        guard let axWin = winRes.window else {
+            return AxActionOutcome(
+                ok: false,
+                fallbackNeeded: false,
+                code: winRes.code ?? "WINDOW_AMBIGUOUS",
+                requiresForeground: false,
+                role: nil,
+                title: nil,
+                error: winRes.error ?? "Unable to resolve target AXWindow"
+            )
+        }
+        let winBounds = axWindowBounds(of: axWin) ?? validation.bounds
+        guard let el = findAxElementInWindowTree(
+            pid: validation.pid,
+            axApp: axApp,
+            axWin: axWin,
+            windowBounds: winBounds,
+            x: x,
+            y: y,
+            role: role,
+            title: title,
+            index: index,
+            forPress: true,
+            forInput: false,
+            windowId: String(validation.windowId),
+            includeMenuBar: includeMenuBar
+        ), !isWatermarkOverlayElement(el) else {
+            return AxActionOutcome(
+                ok: false,
+                fallbackNeeded: false,
+                code: "REQUIRES_FOREGROUND",
+                requiresForeground: true,
+                role: nil,
+                title: nil,
+                error: "No pressable AX element found in target window"
+            )
+        }
+        let rawRole = axRoleName(el)
+        let subrole = axStringAttr(el, kAXSubroleAttribute)
+        if isSecureElement(el, role: rawRole, subrole: subrole, guardrails: guardrails, checkGlobalSecureInput: false) {
+            return AxActionOutcome(
+                ok: false,
+                fallbackNeeded: false,
+                code: "PRIVACY_BLOCKED",
+                requiresForeground: false,
+                role: "securetextfield",
+                title: nil,
+                error: "Blocked secure element"
+            )
+        }
+        let elRole = rawRole.replacingOccurrences(of: "AX", with: "").lowercased()
+        let elTitle = axShortLabel(el)
+        if nonAxPressRoles.contains(elRole) || axElementInsideWebArea(el) {
+            return AxActionOutcome(
+                ok: false,
+                fallbackNeeded: false,
+                code: "REQUIRES_FOREGROUND",
+                requiresForeground: true,
+                role: elRole,
+                title: elTitle,
+                error: "WebArea/input element requires foreground interaction"
+            )
+        }
+        if !axTitlesCompatible(elTitle, expectedTitle: title) || !axRolesCompatible(elRole, expectedRole: role) {
+            return AxActionOutcome(
+                ok: false,
+                fallbackNeeded: false,
+                code: "REQUIRES_FOREGROUND",
+                requiresForeground: true,
+                role: elRole,
+                title: elTitle,
+                error: "AX target semantic mismatch"
+            )
+        }
+        guard elementSupportsPress(el) else {
+            return AxActionOutcome(
+                ok: false,
+                fallbackNeeded: false,
+                code: "REQUIRES_FOREGROUND",
+                requiresForeground: true,
+                role: elRole,
+                title: elTitle,
+                error: "Target element does not support kAXPressAction"
+            )
+        }
+        let err = AXUIElementPerformAction(el, kAXPressAction as CFString)
+        if err == .success {
+            return AxActionOutcome(ok: true, fallbackNeeded: false, role: elRole, title: elTitle, error: nil, method: "ax-press")
+        }
+        return AxActionOutcome(
+            ok: false,
+            fallbackNeeded: false,
+            code: "REQUIRES_FOREGROUND",
+            requiresForeground: true,
+            role: elRole,
+            title: elTitle,
+            error: "Background AXPress failed (code \(err.rawValue))"
+        )
+    }
+
+    // Foreground mode (100% backward-compatible)
     if IsSecureEventInputEnabled() {
-        return AxActionOutcome(ok: false, fallbackNeeded: false, role: nil, title: nil, error: "Blocked by Privacy Shield")
+        return AxActionOutcome(ok: false, fallbackNeeded: false, code: "PRIVACY_BLOCKED", role: nil, title: nil, error: "Blocked by Privacy Shield")
     }
     if let fm = frontmostAppInfo(guardrails: guardrails) {
         if fm.privacyBlocked {
-            return AxActionOutcome(ok: false, fallbackNeeded: false, role: nil, title: nil, error: "Blocked by Privacy Shield")
+            return AxActionOutcome(ok: false, fallbackNeeded: false, code: "PRIVACY_BLOCKED", role: nil, title: nil, error: "Blocked by Privacy Shield")
         }
         if isElectronOrBrowserApp(fm) {
             return AxActionOutcome(ok: false, fallbackNeeded: true, role: role, title: title, error: "Electron/browser window uses fast CGEvent click")
@@ -2900,7 +4387,7 @@ func performAxPress(
         guardrails: guardrails
     )
     if resolved.privacyBlocked {
-        return AxActionOutcome(ok: false, fallbackNeeded: false, role: nil, title: nil, error: "Blocked by Privacy Shield")
+        return AxActionOutcome(ok: false, fallbackNeeded: false, code: "PRIVACY_BLOCKED", role: nil, title: nil, error: "Blocked by Privacy Shield")
     }
     guard let el = resolved.element, !isWatermarkOverlayElement(el) else {
         return AxActionOutcome(ok: false, fallbackNeeded: true, role: nil, title: nil, error: "No pressable AX element found at target")
@@ -2918,7 +4405,7 @@ func performAxPress(
     }
     let err = AXUIElementPerformAction(el, kAXPressAction as CFString)
     if err == .success {
-        return AxActionOutcome(ok: true, fallbackNeeded: false, role: elRole, title: elTitle, error: nil)
+        return AxActionOutcome(ok: true, fallbackNeeded: false, role: elRole, title: elTitle, error: nil, method: "ax-press")
     }
     return AxActionOutcome(ok: false, fallbackNeeded: true, role: elRole, title: elTitle, error: "AXPress failed (code \(err.rawValue))")
 }
@@ -2932,10 +4419,234 @@ func performAxSetValue(
     index: Int?,
     focus: Bool,
     submit: Bool,
-    guardrails: DaemonGuardrails = .empty
+    guardrails: DaemonGuardrails = .empty,
+    targetPid: pid_t? = nil,
+    targetWindowId: CGWindowID? = nil,
+    background: Bool = false
 ) -> AxActionOutcome {
+    let isBackground = background || targetPid != nil || targetWindowId != nil
+    let effectiveFocus = isBackground ? false : focus
+
+    if isBackground {
+        let validation = validateTargetWindow(
+            pid: targetPid,
+            windowId: targetWindowId,
+            requireUniqueForWrite: true,
+            guardrails: guardrails
+        )
+        if !validation.ok {
+            return AxActionOutcome(
+                ok: false,
+                fallbackNeeded: false,
+                code: validation.code ?? "WINDOW_NOT_FOUND",
+                requiresForeground: false,
+                role: nil,
+                title: nil,
+                error: validation.error
+            )
+        }
+        if let shieldReason = checkTargetPrivacyShield(
+            validation: validation,
+            guardrails: guardrails,
+            checkGlobalSecureInput: false,
+            checkTargetSecureFocus: true
+        ) {
+            return AxActionOutcome(
+                ok: false,
+                fallbackNeeded: false,
+                code: "PRIVACY_BLOCKED",
+                requiresForeground: false,
+                role: nil,
+                title: nil,
+                error: shieldReason
+            )
+        }
+        if isElectronOrBrowserAppPid(validation.pid) {
+            return AxActionOutcome(
+                ok: false,
+                fallbackNeeded: false,
+                code: "REQUIRES_FOREGROUND",
+                requiresForeground: true,
+                role: role,
+                title: title,
+                error: "Electron/browser window without CDP requires foreground interaction"
+            )
+        }
+        let axApp = makeTimedAxApp(pid: validation.pid, timeout: 0.25)
+        ensureAxAccessibilityEnabled(axApp: axApp, pid: validation.pid)
+        let winRes = resolveTargetAxWindow(
+            axApp: axApp,
+            pid: validation.pid,
+            targetWindowId: validation.windowId,
+            expectedBounds: validation.bounds.width > 0 ? validation.bounds : nil,
+            expectedTitle: validation.title.isEmpty ? nil : validation.title
+        )
+        guard let axWin = winRes.window else {
+            return AxActionOutcome(
+                ok: false,
+                fallbackNeeded: false,
+                code: winRes.code ?? "WINDOW_AMBIGUOUS",
+                requiresForeground: false,
+                role: nil,
+                title: nil,
+                error: winRes.error ?? "Unable to resolve target AXWindow"
+            )
+        }
+        let winBounds = axWindowBounds(of: axWin) ?? validation.bounds
+        guard let el = findAxElementInWindowTree(
+            pid: validation.pid,
+            axApp: axApp,
+            axWin: axWin,
+            windowBounds: winBounds,
+            x: x,
+            y: y,
+            role: role,
+            title: title,
+            index: index,
+            forPress: false,
+            forInput: true,
+            windowId: String(validation.windowId)
+        ) else {
+            return AxActionOutcome(
+                ok: false,
+                fallbackNeeded: false,
+                code: "REQUIRES_FOREGROUND",
+                requiresForeground: true,
+                role: nil,
+                title: nil,
+                error: "No AX input element found in target window"
+            )
+        }
+        let rawRole = axRoleName(el)
+        let subrole = axStringAttr(el, kAXSubroleAttribute)
+        if isSecureElement(el, role: rawRole, subrole: subrole, guardrails: guardrails, checkGlobalSecureInput: false) {
+            return AxActionOutcome(
+                ok: false,
+                fallbackNeeded: false,
+                code: "PRIVACY_BLOCKED",
+                requiresForeground: false,
+                role: "securetextfield",
+                title: nil,
+                error: "Blocked secure text field"
+            )
+        }
+        let elRole = rawRole.replacingOccurrences(of: "AX", with: "").lowercased()
+        let elTitle = axShortLabel(el)
+        if axElementInsideWebArea(el) || isElectronOrBrowserAppPid(validation.pid) {
+            return AxActionOutcome(
+                ok: false,
+                fallbackNeeded: false,
+                code: "REQUIRES_FOREGROUND",
+                requiresForeground: true,
+                role: elRole,
+                title: elTitle,
+                error: "Web/Electron input requires CDP or foreground interaction"
+            )
+        }
+        var isSettable = DarwinBoolean(false)
+        let settableStatus = AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &isSettable)
+        guard settableStatus == .success, isSettable.boolValue else {
+            return AxActionOutcome(
+                ok: false,
+                fallbackNeeded: false,
+                code: "REQUIRES_FOREGROUND",
+                requiresForeground: true,
+                role: elRole,
+                title: elTitle,
+                error: "AXValue is not settable on target control"
+            )
+        }
+
+        // ATOMIC submit pre-check BEFORE mutating kAXValueAttribute (zero partial writes!)
+        let supportsConfirm = submit && elementSupportsAction(el, kAXConfirmAction as String)
+        if submit && !supportsConfirm {
+            let canPostEnter = AXIsProcessTrusted()
+                && !IsSecureEventInputEnabled()
+                && isWindowUniqueOrFocusedInApp(axApp: axApp, targetWindowId: validation.windowId, targetPid: validation.pid)
+            if !canPostEnter {
+                return AxActionOutcome(
+                    ok: false,
+                    fallbackNeeded: false,
+                    code: "REQUIRES_FOREGROUND",
+                    requiresForeground: true,
+                    role: elRole,
+                    title: elTitle,
+                    error: "Background submit requires kAXConfirmAction or non-secure unique/focused target window"
+                )
+            }
+        }
+
+        let beforeValue = axRawValueString(el)
+        let setErr = AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, text as CFTypeRef)
+        guard setErr == .success else {
+            return AxActionOutcome(
+                ok: false,
+                fallbackNeeded: false,
+                code: "REQUIRES_FOREGROUND",
+                requiresForeground: true,
+                role: elRole,
+                title: elTitle,
+                error: "Background AXSetValue failed (code \(setErr.rawValue))"
+            )
+        }
+
+        let afterValue = axRawValueString(el)
+        if afterValue == text || (afterValue != nil && afterValue != beforeValue) {
+            if submit {
+                if supportsConfirm && AXUIElementPerformAction(el, kAXConfirmAction as CFString) == .success {
+                    return AxActionOutcome(ok: true, fallbackNeeded: false, role: elRole, title: elTitle, error: nil, method: "ax-set-value+confirm")
+                }
+                let canPostEnter = AXIsProcessTrusted()
+                    && !IsSecureEventInputEnabled()
+                    && isWindowUniqueOrFocusedInApp(axApp: axApp, targetWindowId: validation.windowId, targetPid: validation.pid)
+                guard canPostEnter else {
+                    return AxActionOutcome(
+                        ok: false,
+                        fallbackNeeded: false,
+                        code: "REQUIRES_FOREGROUND",
+                        requiresForeground: true,
+                        role: elRole,
+                        title: elTitle,
+                        error: "Background submit fallback requires a non-secure unique or focused target window"
+                    )
+                }
+                let enterRes = postKeyToPid(
+                    pid: validation.pid,
+                    windowId: validation.windowId,
+                    key: "enter",
+                    modifiers: [],
+                    guardrails: guardrails
+                )
+                if !enterRes.ok {
+                    return AxActionOutcome(
+                        ok: false,
+                        fallbackNeeded: false,
+                        code: enterRes.code ?? "REQUIRES_FOREGROUND",
+                        requiresForeground: enterRes.requiresForeground,
+                        role: elRole,
+                        title: elTitle,
+                        error: enterRes.error ?? "Background submit failed"
+                    )
+                }
+                return AxActionOutcome(ok: true, fallbackNeeded: false, role: elRole, title: elTitle, error: nil, method: "ax-set-value+post-to-pid")
+            }
+            return AxActionOutcome(ok: true, fallbackNeeded: false, role: elRole, title: elTitle, error: nil, method: "ax-set-value")
+        }
+
+        return AxActionOutcome(
+            ok: false,
+            fallbackNeeded: false,
+            code: "REQUIRES_FOREGROUND",
+            requiresForeground: true,
+            role: elRole,
+            title: elTitle,
+            error: "Background AXValue verification unchanged"
+        )
+    }
+
+    // Foreground mode (100% backward-compatible)
     if let blockedReason = checkInputPrivacyShield(guardrails: guardrails, checkFocusedSecure: true) {
-        return AxActionOutcome(ok: false, fallbackNeeded: false, role: nil, title: nil, error: blockedReason)
+        return AxActionOutcome(ok: false, fallbackNeeded: false, code: "PRIVACY_BLOCKED", role: nil, title: nil, error: blockedReason)
     }
     let resolved = resolveTargetAxElement(
         x: x,
@@ -2948,7 +4659,7 @@ func performAxSetValue(
         guardrails: guardrails
     )
     if resolved.privacyBlocked {
-        return AxActionOutcome(ok: false, fallbackNeeded: false, role: nil, title: nil, error: "Blocked by Privacy Shield")
+        return AxActionOutcome(ok: false, fallbackNeeded: false, code: "PRIVACY_BLOCKED", role: nil, title: nil, error: "Blocked by Privacy Shield")
     }
     guard let el = resolved.element else {
         return AxActionOutcome(ok: false, fallbackNeeded: true, role: nil, title: nil, error: "No AX input element found")
@@ -2956,7 +4667,7 @@ func performAxSetValue(
 
     let rawRole = axRoleName(el)
     if rawRole == "AXSecureTextField" {
-        return AxActionOutcome(ok: false, fallbackNeeded: false, role: "securetextfield", title: nil, error: "Blocked secure text field")
+        return AxActionOutcome(ok: false, fallbackNeeded: false, code: "PRIVACY_BLOCKED", role: "securetextfield", title: nil, error: "Blocked secure text field")
     }
     let elRole = rawRole.replacingOccurrences(of: "AX", with: "").lowercased()
     let elTitle = axShortLabel(el)
@@ -2977,7 +4688,7 @@ func performAxSetValue(
         return AxActionOutcome(ok: false, fallbackNeeded: true, role: elRole, title: elTitle, error: "AXValue is not settable on target control")
     }
 
-    if focus {
+    if effectiveFocus {
         _ = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     }
 
@@ -2994,7 +4705,7 @@ func performAxSetValue(
         if submit {
             postChord("enter")
         }
-        return AxActionOutcome(ok: true, fallbackNeeded: false, role: elRole, title: elTitle, error: nil)
+        return AxActionOutcome(ok: true, fallbackNeeded: false, role: elRole, title: elTitle, error: nil, method: "ax-set-value")
     }
 
     return AxActionOutcome(ok: false, fallbackNeeded: true, role: elRole, title: elTitle, error: "AXValue verification unchanged; fallback needed")
@@ -3018,7 +4729,13 @@ func axRawValueString(_ el: AXUIElement) -> String? {
     return nil
 }
 
-func isSecureElement(_ el: AXUIElement, role: String, subrole: String?) -> Bool {
+func isSecureElement(
+    _ el: AXUIElement,
+    role: String,
+    subrole: String?,
+    guardrails: DaemonGuardrails = .empty,
+    checkGlobalSecureInput: Bool = true
+) -> Bool {
     if role == "AXSecureTextField" || subrole == "AXSecureTextField" {
         return true
     }
@@ -3026,7 +4743,8 @@ func isSecureElement(_ el: AXUIElement, role: String, subrole: String?) -> Bool 
         return true
     }
     var pid: pid_t = 0
-    if AXUIElementGetPid(el, &pid) == .success, isPrivacyBlockedPid(pid) {
+    if AXUIElementGetPid(el, &pid) == .success,
+       isPrivacyBlockedPid(pid, guardrails: guardrails, checkGlobalSecureInput: checkGlobalSecureInput) {
         return true
     }
     return false
@@ -3152,7 +4870,7 @@ func queryFocusedState(
     let focusedEl = rawEl as! AXUIElement
     let role = axRoleName(focusedEl)
     let subrole = axStringAttr(focusedEl, kAXSubroleAttribute)
-    if isSecureElement(focusedEl, role: role, subrole: subrole) {
+    if isSecureElement(focusedEl, role: role, subrole: subrole, guardrails: guardrails) {
         let elem = FocusedElementState(
             role: role,
             subrole: subrole,
@@ -3535,25 +5253,44 @@ func runDaemon(fps: Int) {
             let role = req["role"] as? String
             let title = (req["title"] as? String) ?? (req["label"] as? String)
             let index = (req["index"] as? NSNumber)?.intValue
+            let targetPid = ((req["targetPid"] as? NSNumber) ?? (req["pid"] as? NSNumber)).map { pid_t($0.int32Value) }
+            let targetWindowId: CGWindowID? = {
+                if let n = req["targetWindowId"] as? NSNumber { return n.uint32Value }
+                if let s = req["targetWindowId"] as? String, let v = UInt32(s) { return v }
+                if let n = req["windowId"] as? NSNumber { return n.uint32Value }
+                if let s = req["windowId"] as? String, let v = UInt32(s) { return v }
+                return nil
+            }()
+            let background = (req["background"] as? Bool) ?? false
+            let includeMenuBar = (req["includeMenuBar"] as? Bool) ?? false
             let outcome = performAxPress(
                 x: x,
                 y: y,
                 role: role,
                 title: title,
                 index: index,
-                guardrails: activeGuardrails
+                guardrails: activeGuardrails,
+                targetPid: targetPid,
+                targetWindowId: targetWindowId,
+                background: background,
+                includeMenuBar: includeMenuBar
             )
             responseObj["ok"] = outcome.ok
             responseObj["fallbackNeeded"] = outcome.fallbackNeeded
+            if outcome.requiresForeground {
+                responseObj["requiresForeground"] = true
+            }
             if outcome.ok {
                 responseObj["data"] = [
-                    "method": "ax-press",
+                    "method": outcome.method ?? "ax-press",
                     "role": outcome.role ?? "",
                     "title": outcome.title ?? ""
                 ]
             } else {
-                if !outcome.fallbackNeeded {
-                    responseObj["code"] = "PRIVACY_BLOCKED"
+                if let code = outcome.code, !code.isEmpty {
+                    responseObj["code"] = code
+                } else if outcome.requiresForeground {
+                    responseObj["code"] = "REQUIRES_FOREGROUND"
                 }
                 responseObj["error"] = outcome.error ?? "ax-press failed"
             }
@@ -3566,6 +5303,15 @@ func runDaemon(fps: Int) {
             let index = (req["index"] as? NSNumber)?.intValue
             let focus = (req["focus"] as? Bool) ?? true
             let submit = (req["submit"] as? Bool) ?? false
+            let targetPid = ((req["targetPid"] as? NSNumber) ?? (req["pid"] as? NSNumber)).map { pid_t($0.int32Value) }
+            let targetWindowId: CGWindowID? = {
+                if let n = req["targetWindowId"] as? NSNumber { return n.uint32Value }
+                if let s = req["targetWindowId"] as? String, let v = UInt32(s) { return v }
+                if let n = req["windowId"] as? NSNumber { return n.uint32Value }
+                if let s = req["windowId"] as? String, let v = UInt32(s) { return v }
+                return nil
+            }()
+            let background = (req["background"] as? Bool) ?? false
             let outcome = performAxSetValue(
                 text: text,
                 x: x,
@@ -3575,19 +5321,27 @@ func runDaemon(fps: Int) {
                 index: index,
                 focus: focus,
                 submit: submit,
-                guardrails: activeGuardrails
+                guardrails: activeGuardrails,
+                targetPid: targetPid,
+                targetWindowId: targetWindowId,
+                background: background
             )
             responseObj["ok"] = outcome.ok
             responseObj["fallbackNeeded"] = outcome.fallbackNeeded
+            if outcome.requiresForeground {
+                responseObj["requiresForeground"] = true
+            }
             if outcome.ok {
                 responseObj["data"] = [
-                    "method": "ax-set-value",
+                    "method": outcome.method ?? "ax-set-value",
                     "role": outcome.role ?? "",
                     "title": outcome.title ?? ""
                 ]
             } else {
-                if !outcome.fallbackNeeded {
-                    responseObj["code"] = "PRIVACY_BLOCKED"
+                if let code = outcome.code, !code.isEmpty {
+                    responseObj["code"] = code
+                } else if outcome.requiresForeground {
+                    responseObj["code"] = "REQUIRES_FOREGROUND"
                 }
                 responseObj["error"] = outcome.error ?? "ax-set-value failed"
             }
@@ -3606,6 +5360,120 @@ func runDaemon(fps: Int) {
                     responseObj["ok"] = false
                     responseObj["error"] = res.error ?? "Failed to open URL"
                 }
+            }
+        case "list-windows":
+            let appFilter = req["app"] as? String
+            let includeMinimized = (req["includeMinimized"] as? Bool) ?? true
+            let includePrivacyBlocked = (req["includePrivacyBlocked"] as? Bool) ?? true
+            let windows = listWindows(
+                appFilter: appFilter,
+                includeMinimized: includeMinimized,
+                includePrivacyBlocked: includePrivacyBlocked,
+                guardrails: activeGuardrails
+            )
+            if let encoded = try? JSONEncoder().encode(windows),
+               let arr = try? JSONSerialization.jsonObject(with: encoded) {
+                responseObj["data"] = ["windows": arr]
+            } else {
+                responseObj["data"] = ["windows": []]
+            }
+        case "window-snapshot":
+            let targetPid = ((req["targetPid"] as? NSNumber) ?? (req["pid"] as? NSNumber)).map { pid_t($0.int32Value) }
+            let targetWindowId: CGWindowID? = {
+                if let n = req["targetWindowId"] as? NSNumber { return n.uint32Value }
+                if let s = req["targetWindowId"] as? String, let v = UInt32(s) { return v }
+                if let n = req["windowId"] as? NSNumber { return n.uint32Value }
+                if let s = req["windowId"] as? String, let v = UInt32(s) { return v }
+                return nil
+            }()
+            let maxEdge = (req["maxEdge"] as? NSNumber)?.intValue ?? 1280
+            let quality = (req["quality"] as? NSNumber)?.doubleValue ?? 0.6
+            let somEnabled = (req["somEnabled"] as? Bool) ?? true
+            let includeThumbnail = (req["includeThumbnail"] as? Bool) ?? false
+            let skipAxElements = (req["skipAxElements"] as? Bool) ?? false
+            let includeMenuBar = (req["includeMenuBar"] as? Bool) ?? false
+            let maxBase64Chars = (req["maxBase64Chars"] as? NSNumber)?.intValue ?? 1_200_000
+            let timeoutSec = (req["timeoutSec"] as? NSNumber)?.doubleValue ?? 1.5
+            let res = buildWindowSnapshot(
+                windowId: targetWindowId,
+                pid: targetPid,
+                maxEdge: maxEdge,
+                quality: quality,
+                somEnabled: somEnabled,
+                includeThumbnail: includeThumbnail,
+                includeAxElements: !skipAxElements,
+                includeMenuBar: includeMenuBar,
+                maxBase64Chars: maxBase64Chars,
+                timeoutSec: timeoutSec,
+                guardrails: activeGuardrails
+            )
+            responseObj["ok"] = res.ok
+            if let code = res.code {
+                responseObj["code"] = code
+            }
+            if let err = res.error {
+                responseObj["error"] = err
+            }
+            if let d = res.data {
+                responseObj["data"] = d
+            }
+        case "post-key-to-pid":
+            let targetPid = ((req["targetPid"] as? NSNumber) ?? (req["pid"] as? NSNumber)).map { pid_t($0.int32Value) }
+            let targetWindowId: CGWindowID? = {
+                if let n = req["targetWindowId"] as? NSNumber { return n.uint32Value }
+                if let s = req["targetWindowId"] as? String, let v = UInt32(s) { return v }
+                if let n = req["windowId"] as? NSNumber { return n.uint32Value }
+                if let s = req["windowId"] as? String, let v = UInt32(s) { return v }
+                return nil
+            }()
+            let key = (req["key"] as? String) ?? ""
+            let modifiers: [String] = (req["modifiers"] as? [String])
+                ?? (req["modifiers"] as? [Any])?.compactMap { $0 as? String }
+                ?? []
+            let res = postKeyToPid(
+                pid: targetPid,
+                windowId: targetWindowId,
+                key: key,
+                modifiers: modifiers,
+                guardrails: activeGuardrails
+            )
+            responseObj["ok"] = res.ok
+            if res.ok {
+                responseObj["method"] = "post_to_pid"
+                responseObj["background"] = true
+            } else {
+                responseObj["fallbackNeeded"] = false
+                if res.requiresForeground { responseObj["requiresForeground"] = true }
+                if res.privacyBlocked { responseObj["privacyBlocked"] = true }
+                if let code = res.code { responseObj["code"] = code }
+                responseObj["error"] = res.error ?? "post-key-to-pid failed"
+            }
+        case "post-text-to-pid":
+            let targetPid = ((req["targetPid"] as? NSNumber) ?? (req["pid"] as? NSNumber)).map { pid_t($0.int32Value) }
+            let targetWindowId: CGWindowID? = {
+                if let n = req["targetWindowId"] as? NSNumber { return n.uint32Value }
+                if let s = req["targetWindowId"] as? String, let v = UInt32(s) { return v }
+                if let n = req["windowId"] as? NSNumber { return n.uint32Value }
+                if let s = req["windowId"] as? String, let v = UInt32(s) { return v }
+                return nil
+            }()
+            let text = (req["text"] as? String) ?? ""
+            let res = postTextToPid(
+                pid: targetPid,
+                windowId: targetWindowId,
+                text: text,
+                guardrails: activeGuardrails
+            )
+            responseObj["ok"] = res.ok
+            if res.ok {
+                responseObj["method"] = "post_to_pid"
+                responseObj["background"] = true
+            } else {
+                responseObj["fallbackNeeded"] = false
+                if res.requiresForeground { responseObj["requiresForeground"] = true }
+                if res.privacyBlocked { responseObj["privacyBlocked"] = true }
+                if let code = res.code { responseObj["code"] = code }
+                responseObj["error"] = res.error ?? "post-text-to-pid failed"
             }
         default:
             responseObj["ok"] = false

@@ -352,6 +352,48 @@ function updateCachedStatus(key: string, status: BridgeStatusInfo): BridgeStatus
 }
 
 /**
+ * Records that a resolved native macOS bridge binary is actively running/ready
+ * without overwriting an in-flight compilation or an already-probed ready status.
+ */
+export function recordBridgeReady(
+  bridgePath: string,
+  options?: {
+    source?: BridgeStatusInfo["source"];
+    bridgeVersion?: string | null;
+    capabilities?: string[];
+  }
+): BridgeStatusInfo {
+  if (cachedStatus?.compiling) {
+    return cloneStatus(cachedStatus);
+  }
+  if (cachedStatus?.state === "ready" && cachedStatus.bridgePath === bridgePath) {
+    return cloneStatus(cachedStatus);
+  }
+  const expectedHash = cachedStatus?.expectedHash ?? "";
+  const actualHash = cachedStatus?.bridgePath === bridgePath ? cachedStatus.actualHash : null;
+  const hashMatched = cachedStatus?.bridgePath === bridgePath ? cachedStatus.hashMatched : false;
+  const next: BridgeStatusInfo = {
+    state: "ready",
+    bridgePath,
+    expectedHash,
+    actualHash,
+    hashMatched,
+    bridgeVersion:
+      options?.bridgeVersion !== undefined
+        ? options.bridgeVersion
+        : (cachedStatus?.bridgeVersion ?? null),
+    capabilities:
+      options?.capabilities !== undefined
+        ? [...options.capabilities]
+        : (cachedStatus?.capabilities ?? []),
+    source: options?.source ?? (cachedStatus?.source && cachedStatus.source !== "none" ? cachedStatus.source : "bundle"),
+    compiling: false
+  };
+  cachedStatus = cloneStatus(next);
+  return cloneStatus(next);
+}
+
+/**
  * Returns the latest known bridge resolution/compilation status without blocking.
  */
 export function getBridgeStatus(): BridgeStatusInfo {
@@ -671,12 +713,17 @@ async function resolveAndMaybeCompile(
       expectedHash,
       actualHash: verifiedHash,
       hashMatched: true,
-      bridgeVersion: probe?.bridgeVersion ?? "1.1.0",
+      bridgeVersion: probe?.bridgeVersion ?? "1.2.0",
       capabilities: probe?.capabilities ?? [
         "permissions",
         "set-guardrails",
         "privacy-shield-input",
-        "keydown-keyup"
+        "keydown-keyup",
+        "list-windows",
+        "window-snapshot",
+        "post-key-to-pid",
+        "post-text-to-pid",
+        "background-ax"
       ],
       source: "compiled",
       compiling: false

@@ -19,7 +19,7 @@
   <p>
     <strong><a href="#mcp-server-快速接入">MCP 快速接入</a></strong>
     &nbsp;·&nbsp;
-    <strong><a href="#mcp-工具清单">19 个工具</a></strong>
+    <strong><a href="#mcp-工具清单">20 个工具</a></strong>
     &nbsp;·&nbsp;
     <strong><a href="#量化评测基准与榜单-eval">实测基准</a></strong>
     &nbsp;·&nbsp;
@@ -177,8 +177,9 @@ OpenDive stdio MCP Server 支持协议版本协商（`2025-11-25`、`2025-06-18`
 | 工具名 | 功能 |
 | --- | --- |
 | `opendive_permissions` | 查看录屏/辅助功能/安全输入状态、bridge 编译状态与哈希、当前安全策略 |
-| `opendive_observe` | 采集当前前台窗口、可见 AX 控件与隐私护栏状态（默认 `includeImage: false`） |
-| `opendive_som_inspect` | 返回带坐标的 Set-of-Mark (`#N`) 控件清单，支持过滤、数量上限与可选压缩截图 |
+| `opendive_list_windows` | 枚举桌面可见窗口，返回规范 `CGWindowID`（`windowId`）、`pid`、`app`、`bundleId`、`title` 与 `bounds`（受隐私保护或无痕窗口自动清空标题并移除坐标） |
+| `opendive_observe` | 采集当前前台窗口或指定后台窗口（`windowId`/`pid`/`background`/`includeMenuBar`）、可见 AX 控件与隐私护栏状态（默认 `includeImage: false`） |
+| `opendive_som_inspect` | 返回带坐标与窗口元数据（`windowId`/`pid`/`bundleId`/`bounds`）的 Set-of-Mark (`#N`) 控件清单，支持后台目标指定与可选压缩截图 |
 | `opendive_ask_screen` | 只读看屏问答，零鼠标移动与键盘操作 |
 | `opendive_list_macros` | 列出本地保存的参数化斜杠宏与可回放工作流 |
 | `opendive_history_query` | 查询本地 SQLite 任务历史与步骤明细（自动脱敏密钥特征） |
@@ -205,6 +206,33 @@ OpenDive stdio MCP Server 支持协议版本协商（`2025-11-25`、`2025-06-18`
 | `opendive_clear_annotations` | 清除屏幕上的水墨标注与标注卡（`--read-only` 禁用） |
 | `opendive_run_macro` | 按 ID 或名称回放本地宏，全程过安全门禁（`--read-only` 禁用） |
 | `opendive_stop` | 紧急急停并释放所有按下的键鼠状态（**始终放行**，包括 `--read-only` 模式） |
+
+### 后台无焦点窗口操控（Background Focus-Free Window Control）
+
+在独立会话模式（`--mode session`，默认）下，无需抢占前台焦点、移动物理鼠标或改动剪贴板，即可对被遮挡或后台窗口执行单窗截屏与语义操控。只要传入 `windowId` 或 `pid` 且未显式指定 `background: false`，即自动按 `background: true` 严格后台模式执行。
+
+1. **先枚举目标窗口**（`opendive_list_windows`）：
+   ```json
+   {
+     "name": "opendive_list_windows",
+     "arguments": { "app": "Notes", "includeMinimized": false }
+   }
+   ```
+2. **携带规范 `windowId`（十进制 `CGWindowID` 字符串）执行后台观察或操控**（支持 `opendive_observe`、`opendive_som_inspect`、`opendive_click`、`opendive_type`、`opendive_press_key`、`opendive_scroll`；适用工具支持可选 `pageId` 定位 CDP 网页）：
+   ```json
+   {
+     "name": "opendive_observe",
+     "arguments": { "windowId": "12345", "includeImage": true }
+   }
+   ```
+   ```json
+   {
+     "name": "opendive_click",
+     "arguments": { "windowId": "12345", "elementId": "el_btn_save" }
+   }
+   ```
+
+> **严格零抢焦点契约：** 后台模式绝不会静默回退到激活窗口、全局 HID 输入、`cliclick` 或剪贴板粘贴。若当前操作无法在后台安全完成（例如启动应用/打开 URL，或系统开启安全键盘输入时发送按键），会明确失败返回 `{ "ok": false, "code": "REQUIRES_FOREGROUND" }`。在 `--mode http` 代理模式下传入 `windowId`、`pid` 或 `background: true` 会明确返回 `{ "ok": false, "code": "HTTP_BACKGROUND_UNSUPPORTED" }`。
 
 ---
 

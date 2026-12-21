@@ -208,6 +208,27 @@ describe("OpenDive MCP Stdio E2E (Real Subprocess)", () => {
     expect(obsDefaultContent).toHaveLength(1);
     expect(obsDefaultContent[0].type).toBe("text");
     expect(obsDefaultContent[0].text).not.toContain("frameDataUrl");
+
+    // 9. Strict -32602 validation on new background targeting params
+    for (const [reqId, toolName, badParams] of [
+      [8, "opendive_list_windows", { bogus: 1 }],
+      [9, "opendive_observe", { windowId: 12345 }],
+      [10, "opendive_observe", { includeMenuBar: "yes" }],
+      [11, "opendive_som_inspect", { pid: "not-a-number" }],
+      [12, "opendive_click", { background: "true" }],
+      [13, "opendive_type", { text: "hi", pageId: 99 }],
+      [14, "opendive_press_key", { key: "a", extraField: true }],
+      [15, "opendive_scroll", { deltaY: -100, windowId: false }]
+    ] as const) {
+      client.sendNdjson({
+        jsonrpc: "2.0",
+        id: reqId,
+        method: "tools/call",
+        params: { name: toolName, arguments: badParams }
+      });
+      const errResp = await client.waitForId(reqId);
+      expect(errResp.msg.error?.code, `${toolName} ${JSON.stringify(badParams)}`).toBe(-32602);
+    }
   }, 20_000);
 
   it("enforces --read-only hiding write tools and rejecting mutating calls + browser_tabs(switch)", async () => {
@@ -219,6 +240,8 @@ describe("OpenDive MCP Stdio E2E (Real Subprocess)", () => {
     client.sendNdjson({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     const listResp = await client.waitForId(1);
     const names = (listResp.msg.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
+    expect(names).toHaveLength(9);
+    expect(names).toContain("opendive_list_windows");
     expect(names).toContain("opendive_observe");
     expect(names).toContain("opendive_permissions");
     expect(names).toContain("opendive_browser_tabs");
@@ -227,6 +250,18 @@ describe("OpenDive MCP Stdio E2E (Real Subprocess)", () => {
     expect(names).not.toContain("opendive_type");
     expect(names).not.toContain("opendive_open_app");
     expect(names).not.toContain("opendive_execute_dsl");
+
+    // opendive_list_windows is allowed in --read-only
+    client.sendNdjson({
+      jsonrpc: "2.0",
+      id: 101,
+      method: "tools/call",
+      params: { name: "opendive_list_windows", arguments: {} }
+    });
+    const roWinResp = await client.waitForId(101);
+    const roWinRes = roWinResp.msg.result as { isError?: boolean; content: Array<{ text: string }> };
+    expect(roWinRes.isError).toBeUndefined();
+    expect(JSON.parse(roWinRes.content[0].text).ok).toBe(true);
 
     // Direct call to write tool -> READ_ONLY_MODE
     client.sendNdjson({
@@ -290,12 +325,18 @@ describe("OpenDive MCP Stdio E2E (Real Subprocess)", () => {
     });
     const mcp = new OpenDiveMcpServer(session);
 
-    // Enqueue 3 observe calls concurrently + cancel the 2nd while queued
+    // Enqueue observe + list_windows + observe + som_inspect concurrently + cancel q2 while queued
     const p1 = mcp.handleRequest({
       jsonrpc: "2.0",
       id: "q1",
       method: "tools/call",
       params: { name: "opendive_observe", arguments: { includeImage: true } }
+    });
+    const pWin = mcp.handleRequest({
+      jsonrpc: "2.0",
+      id: "qWin",
+      method: "tools/call",
+      params: { name: "opendive_list_windows", arguments: {} }
     });
     const p2 = mcp.handleRequest({
       jsonrpc: "2.0",
@@ -321,9 +362,10 @@ describe("OpenDive MCP Stdio E2E (Real Subprocess)", () => {
       params: { requestId: "q2", reason: "User cancelled" }
     });
 
-    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+    const [r1, rWin, r2, r3] = await Promise.all([p1, pWin, p2, p3]);
     expect(maxConcurrent).toBe(1);
     expect(callOrder).toEqual(["start", "end", "start", "end"]); // q2 never ran!
+    expect((rWin?.result as { isError?: boolean }).isError).toBeUndefined();
 
     // r2 was aborted cleanly
     const r2Res = r2?.result as { isError?: boolean; content: Array<{ text: string }> };
@@ -371,4 +413,116 @@ describe("OpenDive MCP Stdio E2E (Real Subprocess)", () => {
     expect(messages).toHaveLength(1);
     expect(reader.getLastFraming()).toBe("ndjson");
   });
+
+  it("supports real cross-window SandboxDesktopAdapter background E2E (list -> observe -> click -> stale -> requires_foreground)", async () => {
+    const dataDir = makeSafeTempDirSync("opendive-mcp-bg-e2e-");
+    cleanups.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+
+    const client = spawnMcpServer([], dataDir);
+
+    const callTool = async (id: number, name: string, args: Record<string, unknown>) => {
+      client.sendNdjson({
+        jsonrpc: "2.0",
+        id,
+        method: "tools/call",
+        params: { name, arguments: args }
+      });
+      const resp = await client.waitForId(id);
+      const result = resp.msg.result as { isError?: boolean; content: Array<{ type: string; text: string }> };
+      return {
+        isError: Boolean(result?.isError),
+        data: JSON.parse(result.content[0].text) as Record<string, unknown>
+      };
+    };
+
+    // 1. Foreground baseline: win_sheet is active, cursor at (640, 380)
+    const fgBefore = await callTool(1, "opendive_observe", {});
+    expect(fgBefore.isError).toBe(false);
+    expect((fgBefore.data.frontmostWindow as { id: string }).id).toBe("win_sheet");
+    expect(fgBefore.data.cursor).toEqual({ x: 640, y: 380 });
+
+    // 2. list_windows finds background win_notes while redacting win_vault
+    const winList = await callTool(2, "opendive_list_windows", {});
+    expect(winList.isError).toBe(false);
+    const windows = winList.data.windows as Array<{
+      id: string;
+      pid?: number;
+      focused?: boolean;
+      privacyBlocked?: boolean;
+      title?: string;
+    }>;
+    const notesWin = windows.find((w) => w.id === "win_notes");
+    expect(notesWin).toBeDefined();
+    expect(notesWin?.focused).toBe(false);
+    // session.listWindows filters out privacy-blocked windows by default
+    expect(windows.find((w) => w.id === "win_vault")).toBeUndefined();
+
+    // Direct background observe on privacy-blocked win_vault fails closed
+    const vaultObs = await callTool(21, "opendive_observe", { windowId: "win_vault" });
+    expect(vaultObs.data.privacyBlocked).toBeTruthy();
+    expect(vaultObs.data.elements).toEqual([]);
+
+    // 3. Background observe(windowId="win_notes") returns scoped elements only
+    const bgObs = await callTool(3, "opendive_observe", { windowId: "win_notes" });
+    expect(bgObs.isError).toBe(false);
+    expect(bgObs.data.captureScope).toBe("window");
+    expect((bgObs.data.targetWindow as { id: string }).id).toBe("win_notes");
+    const bgElements = bgObs.data.elements as Array<{ id: string; windowId?: string }>;
+    expect(bgElements.length).toBeGreaterThan(0);
+    expect(bgElements.every((el) => el.windowId === "win_notes")).toBe(true);
+
+    // 4. Background click on notes_editor succeeds without moving cursor or switching active window
+    const bgClick = await callTool(4, "opendive_click", {
+      windowId: "win_notes",
+      elementId: "notes_editor"
+    });
+    expect(bgClick.isError).toBe(false);
+    expect(bgClick.data.ok).toBe(true);
+    expect(bgClick.data.method).toBe("ax-press");
+
+    // 4b. Background click on sensitive "Send Summary Email" still fails closed with CONFIRMATION_REQUIRED
+    const bgSensitive = await callTool(41, "opendive_click", {
+      windowId: "win_notes",
+      elementId: "notes_send_btn"
+    });
+    expect(bgSensitive.isError).toBe(true);
+    expect(bgSensitive.data.code).toBe("CONFIRMATION_REQUIRED");
+
+    const fgAfter = await callTool(5, "opendive_observe", {});
+    expect(fgAfter.isError).toBe(false);
+    expect((fgAfter.data.frontmostWindow as { id: string }).id).toBe("win_sheet");
+    expect(fgAfter.data.cursor).toEqual({ x: 640, y: 380 });
+
+    // 5. Cross-window element mismatch -> STALE_OR_MISMATCHED_ELEMENT
+    const mismatch = await callTool(6, "opendive_click", {
+      windowId: "win_notes",
+      elementId: "sheet_dedupe_btn"
+    });
+    expect(mismatch.isError).toBe(true);
+    expect(mismatch.data.ok).toBe(false);
+    expect(mismatch.data.code).toBe("STALE_OR_MISMATCHED_ELEMENT");
+
+    // 6. Background scroll / browser click without CDP -> REQUIRES_FOREGROUND
+    const bgScroll = await callTool(7, "opendive_scroll", {
+      windowId: "win_notes",
+      deltaY: -120
+    });
+    expect(bgScroll.isError).toBe(true);
+    expect(bgScroll.data.code).toBe("REQUIRES_FOREGROUND");
+    expect(bgScroll.data.requiresForeground).toBe(true);
+
+    await callTool(8, "opendive_observe", { windowId: "win_browser" });
+    const bgBrowserClick = await callTool(9, "opendive_click", {
+      windowId: "win_browser",
+      elementId: "browser_reviews_tab"
+    });
+    expect(bgBrowserClick.isError).toBe(true);
+    expect(bgBrowserClick.data.code).toBe("REQUIRES_FOREGROUND");
+    expect(bgBrowserClick.data.requiresForeground).toBe(true);
+
+    // Final invariant: foreground window and cursor are still completely untouched
+    const fgFinal = await callTool(10, "opendive_observe", {});
+    expect((fgFinal.data.frontmostWindow as { id: string }).id).toBe("win_sheet");
+    expect(fgFinal.data.cursor).toEqual({ x: 640, y: 380 });
+  }, 20_000);
 });

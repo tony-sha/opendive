@@ -498,4 +498,25 @@ rl.on("line", (line) => {
     expect(releaseSlice).toContain("releaseAllInputs()");
     expect(releaseSlice).not.toContain("checkInputPrivacyShield");
   });
+
+  it("protects system auth/lockscreen bundle IDs in fallback mode", async () => {
+    const adapter = new MacOSDesktopAdapter(undefined, {
+      disableBridge: true,
+      frontmostProbe: async () => ({
+        id: "1",
+        app: "SecurityAgent",
+        bundleId: "com.apple.SecurityAgent",
+        title: "Authentication Required",
+        x: 0,
+        y: 0,
+        width: 400,
+        height: 220,
+        focused: true
+      }),
+      execFile: async () => ({ stdout: "" })
+    });
+
+    await expect(adapter.click(100, 100, "left", 1)).rejects.toThrow(/Privacy Shield/i);
+    await expect(adapter.openApp("com.apple.loginwindow")).rejects.toThrow(/Privacy Shield/i);
+  });
 });

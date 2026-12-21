@@ -4,11 +4,17 @@
 // Fast 1.5s probe timeout with graceful `{ available: false, fallbackRecommended: true }` fallback.
 
 import { WebSocket } from "ws";
+import {
+  BACKGROUND_CONTROL_ERROR_CODES,
+  type BackgroundControlErrorCode
+} from "../core/background-errors.js";
+import { PRIVATE_WINDOW_TITLE_PATTERNS } from "../core/safety.js";
 import { validateHttpUrl } from "./browser-bridge.js";
 
 export const DEFAULT_CDP_PORT = 9222;
 export const DEFAULT_CDP_PROBE_TIMEOUT_MS = 1500;
 export const DEFAULT_CDP_COMMAND_TIMEOUT_MS = 5000;
+export const DEFAULT_CDP_MAX_BASE64_CHARS = 1_500_000;
 
 export interface CdpWebSocketLike {
   readyState: number;
@@ -84,15 +90,161 @@ export interface CdpExtractElementsResult {
   error?: string;
 }
 
+export interface CdpBatchCommand {
+  method: string;
+  params?: Record<string, unknown>;
+}
+
 export interface CdpActionResult {
   ok: boolean;
   available: boolean;
   pageId: string;
   selector?: string;
   url?: string;
+  code?: BackgroundControlErrorCode | string;
   detail?: Record<string, unknown>;
   fallbackRecommended: boolean;
   error?: string;
+}
+
+export interface CdpCaptureScreenshotOptions extends CdpBridgeOptions {
+  format?: "jpeg" | "png";
+  quality?: number;
+  maxBase64Chars?: number;
+  maxImageEdge?: number;
+}
+
+export interface CdpCaptureScreenshotResult {
+  ok: boolean;
+  available: boolean;
+  pageId: string;
+  format?: "jpeg" | "png";
+  base64?: string;
+  dataUrl?: string;
+  width?: number;
+  height?: number;
+  scale?: number;
+  code?: BackgroundControlErrorCode | string;
+  fallbackRecommended: boolean;
+  error?: string;
+}
+
+export interface CdpScrollParams {
+  deltaX?: number;
+  deltaY: number;
+  x?: number;
+  y?: number;
+}
+
+export interface CdpPressKeyParams {
+  key: string;
+  modifiers?: string[] | number;
+}
+
+const PRIVILEGED_CDP_URL_SCHEMES = [
+  "chrome:",
+  "chrome-extension:",
+  "devtools:",
+  "edge:",
+  "about:",
+  "file:",
+  "view-source:",
+  "javascript:",
+  "data:"
+];
+
+export function isPrivilegedCdpUrl(rawUrl: string): boolean {
+  const cleaned = String(rawUrl ?? "").trim().toLowerCase();
+  if (!cleaned) return false;
+  return PRIVILEGED_CDP_URL_SCHEMES.some((scheme) => cleaned.startsWith(scheme));
+}
+
+export function isPrivateCdpTitle(title: string): boolean {
+  const cleaned = String(title ?? "").trim();
+  if (!cleaned) return false;
+  return PRIVATE_WINDOW_TITLE_PATTERNS.some((re) => re.test(cleaned));
+}
+
+/**
+ * Strictly resolves a CDP page target.
+ * In background mode without explicit `pageId`, never silently falls back to `pages[0]`:
+ * requires a unique match against the target window title/URL, otherwise fails closed with CDP_TARGET_AMBIGUOUS.
+ */
+export function resolveCdpPageIdStrict(
+  pages: CdpPageInfo[],
+  criteria?: {
+    pageId?: string;
+    title?: string;
+    url?: string;
+    background?: boolean;
+  }
+): { ok: true; page: CdpPageInfo } | { ok: false; code: BackgroundControlErrorCode; error: string } {
+  const cleanId = criteria?.pageId?.trim();
+  if (cleanId) {
+    const exact = pages.find((p) => p.id === cleanId);
+    if (!exact) {
+      return {
+        ok: false,
+        code: BACKGROUND_CONTROL_ERROR_CODES.CDP_TARGET_AMBIGUOUS,
+        error: `CDP page "${cleanId}" not found`
+      };
+    }
+    return { ok: true, page: exact };
+  }
+
+  if (pages.length === 0) {
+    return {
+      ok: false,
+      code: BACKGROUND_CONTROL_ERROR_CODES.CDP_TARGET_AMBIGUOUS,
+      error: "No CDP pages available"
+    };
+  }
+
+  const targetUrl = criteria?.url?.trim().toLowerCase() ?? "";
+  const targetTitle = criteria?.title?.trim().toLowerCase() ?? "";
+
+  if (targetUrl || targetTitle) {
+    const matches = pages.filter((p) => {
+      if (isPrivilegedCdpUrl(p.url) || isPrivateCdpTitle(p.title)) return false;
+      const pUrl = p.url.trim().toLowerCase();
+      const pTitle = p.title.trim().toLowerCase();
+      if (targetUrl && pUrl === targetUrl) return true;
+      if (targetTitle && pTitle === targetTitle) return true;
+      if (targetTitle && pTitle && (targetTitle.includes(pTitle) || pTitle.includes(targetTitle))) {
+        return true;
+      }
+      return false;
+    });
+    if (matches.length === 1) {
+      return { ok: true, page: matches[0]! };
+    }
+    return {
+      ok: false,
+      code: BACKGROUND_CONTROL_ERROR_CODES.CDP_TARGET_AMBIGUOUS,
+      error:
+        matches.length === 0
+          ? "No CDP page uniquely matched the target window"
+          : `Multiple CDP pages (${matches.length}) matched the target window; pass explicit pageId`
+    };
+  }
+
+  if (criteria?.background) {
+    return {
+      ok: false,
+      code: BACKGROUND_CONTROL_ERROR_CODES.CDP_TARGET_AMBIGUOUS,
+      error: "Background CDP action requires explicit pageId or unique target window match"
+    };
+  }
+
+  if (pages.length === 1) {
+    return { ok: true, page: pages[0]! };
+  }
+
+  return {
+    ok: false,
+    code: BACKGROUND_CONTROL_ERROR_CODES.CDP_TARGET_AMBIGUOUS,
+    error: `Multiple CDP pages (${pages.length}) are open; pass explicit pageId`
+  };
 }
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
@@ -336,12 +488,13 @@ function detachListener(ws: CdpWebSocketLike, event: string, fn: (...args: unkno
   }
 }
 
-async function sendCdpCommand(
+async function withCdpSession<T>(
   wsUrl: string,
-  method: string,
-  params: Record<string, unknown>,
-  options: CdpBridgeOptions
-): Promise<Record<string, unknown>> {
+  options: CdpBridgeOptions,
+  fn: (
+    send: (method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>
+  ) => Promise<T>
+): Promise<T> {
   if (!isLoopbackWsUrl(wsUrl)) {
     throw new Error(`Refusing non-loopback CDP WebSocket URL: ${wsUrl}`);
   }
@@ -351,107 +504,343 @@ async function sendCdpCommand(
     options.webSocketFactory ?? ((url: string) => new WebSocket(url) as unknown as CdpWebSocketLike);
   const ws = wsFactory(wsUrl);
 
-  return await new Promise<Record<string, unknown>>((resolve, reject) => {
-    let settled = false;
-    const requestId = 1;
+  let nextId = 1;
+  let closed = false;
+  let openResolved = false;
+  const pending = new Map<
+    number,
+    {
+      method: string;
+      timer: ReturnType<typeof setTimeout>;
+      resolve: (result: Record<string, unknown>) => void;
+      reject: (err: Error) => void;
+    }
+  >();
 
-    const cleanup = () => {
-      clearTimeout(timer);
-      detachListener(ws, "open", onOpen);
-      detachListener(ws, "message", onMessage);
-      detachListener(ws, "error", onError);
-      detachListener(ws, "close", onClose);
-      try {
-        if (ws.readyState === 0 || ws.readyState === 1) {
-          ws.close();
-        }
-      } catch {
-        // Ignore close errors
+  let resolveOpen!: () => void;
+  let rejectOpen!: (err: Error) => void;
+  const openPromise = new Promise<void>((resolve, reject) => {
+    resolveOpen = resolve;
+    rejectOpen = reject;
+  });
+
+  const rejectAll = (err: Error) => {
+    if (!openResolved) {
+      openResolved = true;
+      rejectOpen(err);
+    }
+    for (const [id, entry] of pending.entries()) {
+      clearTimeout(entry.timer);
+      pending.delete(id);
+      entry.reject(err);
+    }
+  };
+
+  const onOpen = () => {
+    if (!openResolved) {
+      openResolved = true;
+      resolveOpen();
+    }
+  };
+
+  const onMessage = (raw: unknown) => {
+    let text: string;
+    if (typeof raw === "string") {
+      text = raw;
+    } else if (Buffer.isBuffer(raw)) {
+      text = raw.toString("utf8");
+    } else if (Array.isArray(raw)) {
+      text = Buffer.concat(raw.map((b) => (Buffer.isBuffer(b) ? b : Buffer.from(String(b))))).toString("utf8");
+    } else if (raw && typeof raw === "object" && "data" in raw) {
+      text = String((raw as { data: unknown }).data);
+    } else {
+      text = String(raw);
+    }
+
+    try {
+      const msg = JSON.parse(text) as {
+        id?: number;
+        result?: Record<string, unknown>;
+        error?: { code?: number; message?: string };
+      };
+      if (typeof msg.id !== "number") return;
+      const entry = pending.get(msg.id);
+      if (!entry) return;
+      pending.delete(msg.id);
+      clearTimeout(entry.timer);
+      if (msg.error) {
+        entry.reject(new Error(msg.error.message || `CDP error ${msg.error.code ?? -32000}`));
+      } else {
+        entry.resolve(msg.result ?? {});
       }
-    };
+    } catch {
+      // Ignore non-JSON or unrelated frames
+    }
+  };
 
-    const fail = (err: Error) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(err);
-    };
+  const onError = (err: unknown) => {
+    rejectAll(err instanceof Error ? err : new Error(String(err ?? "CDP WebSocket error")));
+  };
 
-    const succeed = (result: Record<string, unknown>) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(result);
-    };
+  const onClose = () => {
+    closed = true;
+    rejectAll(new Error("CDP WebSocket closed before command completed"));
+  };
 
-    const timer = setTimeout(() => {
-      fail(new Error(`CDP command "${method}" timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-    timer.unref?.();
+  ws.on("message", onMessage);
+  ws.on("error", onError);
+  ws.on("close", onClose);
 
-    const dispatch = () => {
+  if (ws.readyState === 1) {
+    openResolved = true;
+    resolveOpen();
+  } else {
+    ws.on("open", onOpen);
+  }
+
+  const openTimer = setTimeout(() => {
+    if (!openResolved) {
+      openResolved = true;
+      rejectOpen(new Error(`CDP WebSocket open timed out after ${timeoutMs}ms`));
+    }
+  }, timeoutMs);
+  openTimer.unref?.();
+
+  const send = async (
+    method: string,
+    params: Record<string, unknown> = {}
+  ): Promise<Record<string, unknown>> => {
+    await openPromise;
+    clearTimeout(openTimer);
+    if (closed) {
+      throw new Error(`CDP WebSocket closed before "${method}" could be sent`);
+    }
+    const requestId = nextId++;
+    return await new Promise<Record<string, unknown>>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(requestId);
+        reject(new Error(`CDP command "${method}" timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      timer.unref?.();
+      pending.set(requestId, { method, timer, resolve, reject });
       try {
         ws.send(JSON.stringify({ id: requestId, method, params }));
       } catch (err) {
-        fail(err instanceof Error ? err : new Error(String(err)));
+        clearTimeout(timer);
+        pending.delete(requestId);
+        reject(err instanceof Error ? err : new Error(String(err)));
       }
-    };
+    });
+  };
 
-    const onOpen = () => {
-      dispatch();
-    };
-
-    const onMessage = (raw: unknown) => {
-      if (settled) return;
-      let text: string;
-      if (typeof raw === "string") {
-        text = raw;
-      } else if (Buffer.isBuffer(raw)) {
-        text = raw.toString("utf8");
-      } else if (Array.isArray(raw)) {
-        text = Buffer.concat(raw.map((b) => (Buffer.isBuffer(b) ? b : Buffer.from(String(b))))).toString("utf8");
-      } else if (raw && typeof raw === "object" && "data" in raw) {
-        text = String((raw as { data: unknown }).data);
-      } else {
-        text = String(raw);
-      }
-
-      try {
-        const msg = JSON.parse(text) as {
-          id?: number;
-          result?: Record<string, unknown>;
-          error?: { code?: number; message?: string };
-        };
-        if (msg.id !== requestId) return;
-        if (msg.error) {
-          fail(new Error(msg.error.message || `CDP error ${msg.error.code ?? -32000}`));
-        } else {
-          succeed(msg.result ?? {});
-        }
-      } catch {
-        // Ignore non-JSON or unrelated frames
-      }
-    };
-
-    const onError = (err: unknown) => {
-      fail(err instanceof Error ? err : new Error(String(err ?? "CDP WebSocket error")));
-    };
-
-    const onClose = () => {
-      fail(new Error(`CDP WebSocket closed before "${method}" completed`));
-    };
-
-    ws.on("message", onMessage);
-    ws.on("error", onError);
-    ws.on("close", onClose);
-
-    if (ws.readyState === 1) {
-      dispatch();
-    } else {
-      ws.on("open", onOpen);
+  try {
+    return await fn(send);
+  } finally {
+    clearTimeout(openTimer);
+    closed = true;
+    detachListener(ws, "open", onOpen);
+    detachListener(ws, "message", onMessage);
+    detachListener(ws, "error", onError);
+    detachListener(ws, "close", onClose);
+    for (const [id, entry] of pending.entries()) {
+      clearTimeout(entry.timer);
+      pending.delete(id);
+      entry.reject(new Error(`CDP session closed before "${entry.method}" completed`));
     }
+    try {
+      if (ws.readyState === 0 || ws.readyState === 1) {
+        ws.close();
+      }
+    } catch {
+      // Ignore close errors
+    }
+  }
+}
+
+/**
+ * Executes multiple CDP commands sequentially on a single WebSocket connection
+ * and cleanly closes the socket afterward (prevents disconnect stuck keys and 4K races).
+ */
+export async function sendCdpCommandsBatch(
+  wsUrl: string,
+  commands: CdpBatchCommand[],
+  options: CdpBridgeOptions = {}
+): Promise<Array<Record<string, unknown>>> {
+  if (!Array.isArray(commands) || commands.length === 0) {
+    return [];
+  }
+  return await withCdpSession(wsUrl, options, async (send) => {
+    const results: Array<Record<string, unknown>> = [];
+    for (const cmd of commands) {
+      results.push(await send(cmd.method, cmd.params ?? {}));
+    }
+    return results;
   });
 }
+
+async function sendCdpCommand(
+  wsUrl: string,
+  method: string,
+  params: Record<string, unknown>,
+  options: CdpBridgeOptions
+): Promise<Record<string, unknown>> {
+  const [result] = await sendCdpCommandsBatch(wsUrl, [{ method, params }], options);
+  return result ?? {};
+}
+
+async function detectIncognitoTargetContext(
+  pageId: string,
+  options: CdpBridgeOptions
+): Promise<{ incognito: boolean; checked: boolean; reason?: string }> {
+  const port = resolveCdpPort(options);
+  let host: string;
+  try {
+    host = resolveCdpHost(options);
+  } catch {
+    return { incognito: false, checked: false };
+  }
+  const timeoutMs = options.probeTimeoutMs ?? DEFAULT_CDP_PROBE_TIMEOUT_MS;
+  const fetchImpl = options.fetchImpl ?? fetch;
+
+  const versionRes = await fetchJsonWithTimeout<Record<string, unknown>>(
+    `http://${host}:${port}/json/version`,
+    timeoutMs,
+    fetchImpl
+  );
+  const browserWsUrl =
+    versionRes.ok && typeof versionRes.data?.webSocketDebuggerUrl === "string"
+      ? versionRes.data.webSocketDebuggerUrl
+      : "";
+  if (!browserWsUrl || !isLoopbackWsUrl(browserWsUrl)) {
+    return { incognito: false, checked: false };
+  }
+
+  try {
+    return await withCdpSession(browserWsUrl, options, async (send) => {
+      const targetsRes = await send("Target.getTargets", {});
+      const targetInfos = Array.isArray(targetsRes.targetInfos)
+        ? (targetsRes.targetInfos as Array<Record<string, unknown>>)
+        : [];
+      const targetInfo = targetInfos.find((t) => t && t.targetId === pageId);
+      if (!targetInfo) {
+        return { incognito: false, checked: true };
+      }
+      if (targetInfo.incognito === true) {
+        return {
+          incognito: true,
+          checked: true,
+          reason: "Private / Incognito browser context blocked by Privacy Shield"
+        };
+      }
+      const ctxId =
+        typeof targetInfo.browserContextId === "string" ? targetInfo.browserContextId.trim() : "";
+      if (!ctxId) {
+        return { incognito: false, checked: true };
+      }
+      try {
+        const ctxRes = await send("Target.getBrowserContexts", {});
+        const nonDefaultIds = Array.isArray(ctxRes.browserContextIds)
+          ? new Set(
+              ctxRes.browserContextIds
+                .filter((x): x is string => typeof x === "string")
+                .map((x) => x.trim())
+            )
+          : new Set<string>();
+        if (nonDefaultIds.has(ctxId)) {
+          return {
+            incognito: true,
+            checked: true,
+            reason: `Incognito/non-default browserContextId (${ctxId}) blocked by Privacy Shield`
+          };
+        }
+      } catch {
+        // Fallback if Target.getBrowserContexts is unsupported by mock or browser:
+        // detect only explicit incognito-labeled context ids or non-default divergence
+        if (/incognito|private/i.test(ctxId)) {
+          return {
+            incognito: true,
+            checked: true,
+            reason: `Incognito browserContextId (${ctxId}) blocked by Privacy Shield`
+          };
+        }
+      }
+      return { incognito: false, checked: true };
+    });
+  } catch {
+    return { incognito: false, checked: false };
+  }
+}
+
+async function validateCdpPageAccess(
+  target: { page: CdpPageInfo; wsUrl: string },
+  options: CdpBridgeOptions
+): Promise<{ ok: true } | { ok: false; code: string; error: string }> {
+  if (isPrivilegedCdpUrl(target.page.url)) {
+    return {
+      ok: false,
+      code: "PRIVACY_BLOCKED",
+      error: `Privileged browser URL blocked by Privacy Shield: ${target.page.url}`
+    };
+  }
+  if (isPrivateCdpTitle(target.page.title)) {
+    return {
+      ok: false,
+      code: "PRIVACY_BLOCKED",
+      error: `Private / Incognito browser page blocked by Privacy Shield: "${target.page.title}"`
+    };
+  }
+  const incognitoCheck = await detectIncognitoTargetContext(target.page.id, options);
+  if (incognitoCheck.incognito) {
+    return {
+      ok: false,
+      code: "PRIVACY_BLOCKED",
+      error: incognitoCheck.reason ?? "Private / Incognito browser context blocked by Privacy Shield"
+    };
+  }
+  return { ok: true };
+}
+
+const CDP_INPAGE_SECURITY_HELPERS_JS = `
+  const PRIVILEGED_SCHEMES = ["chrome:", "chrome-extension:", "devtools:", "edge:", "about:", "file:", "view-source:", "javascript:", "data:"];
+  const PRIVATE_TITLE_RES = [
+    /\\(incognito\\)/i,
+    /\\(inkognito\\)/i,
+    /\\(private\\)/i,
+    /\\binprivate\\b/i,
+    /private\\s+browsing/i,
+    /无痕模式/,
+    /隐私窗口/,
+    /隐私浏览/,
+    /私密浏览/,
+    /访客模式/,
+    /\\bguest\\b/i,
+    /(?:^|\\s)[-(]\\s*private\\s*$/i
+  ];
+  const SENSITIVE_AUTOCOMPLETE_RE = /\\b(?:current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp)\\b/i;
+
+  function isPrivilegedLocation() {
+    const href = String((typeof location !== "undefined" && location.href) || "").trim().toLowerCase();
+    return PRIVILEGED_SCHEMES.some((s) => href.startsWith(s));
+  }
+  function isPrivateTitle() {
+    const t = String((typeof document !== "undefined" && document.title) || "").trim();
+    return PRIVATE_TITLE_RES.some((re) => re.test(t));
+  }
+  function isSensitiveInput(el) {
+    if (!el) return false;
+    const attrType = typeof el.getAttribute === "function" ? String(el.getAttribute("type") || "").trim().toLowerCase() : "";
+    const propType = typeof el.type === "string" ? el.type.trim().toLowerCase() : "";
+    if (attrType === "password" || propType === "password") return true;
+    const ac = typeof el.getAttribute === "function" ? String(el.getAttribute("autocomplete") || "").trim().toLowerCase() : "";
+    if (ac && SENSITIVE_AUTOCOMPLETE_RE.test(ac)) return true;
+    try {
+      const style = typeof window !== "undefined" && typeof window.getComputedStyle === "function" ? window.getComputedStyle(el) : null;
+      const wts = style && typeof style.webkitTextSecurity === "string" ? style.webkitTextSecurity.trim().toLowerCase() : "";
+      if (wts && wts !== "none") return true;
+    } catch (_) {}
+    return false;
+  }
+`;
 
 async function resolvePageTarget(
   pageId: string,
@@ -564,7 +953,14 @@ const READONLY_EXTRACT_ELEMENTS_JS = `(() => {
     if (!rect || rect.width <= 0 || rect.height <= 0) continue;
     const tag = el.tagName.toLowerCase();
     const inputType = typeof el.type === "string" ? el.type.toLowerCase() : "";
-    const isPassword = tag === "input" && inputType === "password";
+    const attrType = typeof el.getAttribute === "function" ? String(el.getAttribute("type") || "").trim().toLowerCase() : "";
+    const ac = typeof el.getAttribute === "function" ? String(el.getAttribute("autocomplete") || "").trim().toLowerCase() : "";
+    const wts = style && typeof style.webkitTextSecurity === "string" ? style.webkitTextSecurity.trim().toLowerCase() : "";
+    const isPassword =
+      inputType === "password" ||
+      attrType === "password" ||
+      /\b(?:current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp)\b/i.test(ac) ||
+      (wts !== "" && wts !== "none");
     const text = (el.innerText || el.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 120);
     const ariaLabel = (el.getAttribute("aria-label") || "").trim();
     const placeholder = (el.getAttribute("placeholder") || "").trim();
@@ -614,6 +1010,18 @@ export async function extractPageInteractiveElements(
       elements: [],
       fallbackRecommended: !target.available,
       error: target.error
+    };
+  }
+
+  const access = await validateCdpPageAccess(target, options);
+  if (!access.ok) {
+    return {
+      ok: false,
+      available: true,
+      pageId: target.page.id,
+      elements: [],
+      fallbackRecommended: false,
+      error: access.error
     };
   }
 
@@ -686,9 +1094,26 @@ export async function cdpClickSelector(
     };
   }
 
+  const access = await validateCdpPageAccess(target, options);
+  if (!access.ok) {
+    return {
+      ok: false,
+      available: true,
+      pageId: target.page.id,
+      selector: cleanSelector,
+      code: access.code,
+      fallbackRecommended: false,
+      error: access.error
+    };
+  }
+
   const expression = `((sel) => {
+    ${CDP_INPAGE_SECURITY_HELPERS_JS}
+    if (isPrivilegedLocation()) return { found: false, blocked: true, code: "PRIVACY_BLOCKED", error: "Privileged browser page blocked by Privacy Shield" };
+    if (isPrivateTitle()) return { found: false, blocked: true, code: "PRIVACY_BLOCKED", error: "Private / Incognito browser page blocked by Privacy Shield" };
     const el = document.querySelector(sel);
     if (!el) return { found: false, error: "Element not found for selector" };
+    if (isSensitiveInput(el)) return { found: false, blocked: true, code: "PRIVACY_BLOCKED", error: "Sensitive password/OTP/payment input field blocked by Privacy Shield" };
     if (typeof el.scrollIntoView === "function") {
       el.scrollIntoView({ block: "center", inline: "center" });
     }
@@ -717,12 +1142,26 @@ export async function cdpClickSelector(
     );
     const result = parseRuntimeEvaluateResult<{
       found?: boolean;
+      blocked?: boolean;
+      code?: string;
       clicked?: boolean;
       error?: string;
       tag?: string;
       text?: string;
       rect?: Record<string, number> | null;
     }>(evalRes);
+
+    if (result?.blocked) {
+      return {
+        ok: false,
+        available: true,
+        pageId: target.page.id,
+        selector: cleanSelector,
+        code: result.code ?? "PRIVACY_BLOCKED",
+        fallbackRecommended: false,
+        error: result.error ?? "Blocked by Privacy Shield"
+      };
+    }
 
     if (!result?.found) {
       return {
@@ -801,12 +1240,29 @@ export async function cdpTypeSelector(
     };
   }
 
+  const access = await validateCdpPageAccess(target, options);
+  if (!access.ok) {
+    return {
+      ok: false,
+      available: true,
+      pageId: target.page.id,
+      selector: cleanSelector,
+      code: access.code,
+      fallbackRecommended: false,
+      error: access.error
+    };
+  }
+
   const shouldClear = options.clear !== false;
   const pressEnter = options.pressEnter === true;
 
   const expression = `((sel, val, clearFirst, submitEnter) => {
+    ${CDP_INPAGE_SECURITY_HELPERS_JS}
+    if (isPrivilegedLocation()) return { found: false, blocked: true, code: "PRIVACY_BLOCKED", error: "Privileged browser page blocked by Privacy Shield" };
+    if (isPrivateTitle()) return { found: false, blocked: true, code: "PRIVACY_BLOCKED", error: "Private / Incognito browser page blocked by Privacy Shield" };
     const el = document.querySelector(sel);
     if (!el) return { found: false, error: "Element not found for selector" };
+    if (isSensitiveInput(el)) return { found: false, blocked: true, code: "PRIVACY_BLOCKED", error: "Sensitive password/OTP/payment input field blocked by Privacy Shield" };
     if (typeof el.focus === "function") el.focus();
     const nextValue = clearFirst ? val : (typeof el.value === "string" ? el.value + val : val);
     if (el.isContentEditable) {
@@ -845,10 +1301,24 @@ export async function cdpTypeSelector(
     );
     const result = parseRuntimeEvaluateResult<{
       found?: boolean;
+      blocked?: boolean;
+      code?: string;
       typedLength?: number;
       tag?: string;
       error?: string;
     }>(evalRes);
+
+    if (result?.blocked) {
+      return {
+        ok: false,
+        available: true,
+        pageId: target.page.id,
+        selector: cleanSelector,
+        code: result.code ?? "PRIVACY_BLOCKED",
+        fallbackRecommended: false,
+        error: result.error ?? "Blocked by Privacy Shield"
+      };
+    }
 
     if (!result?.found) {
       return {
@@ -916,6 +1386,19 @@ export async function cdpNavigate(
     };
   }
 
+  const access = await validateCdpPageAccess(target, options);
+  if (!access.ok) {
+    return {
+      ok: false,
+      available: true,
+      pageId: target.page.id,
+      url: urlCheck.url,
+      code: access.code,
+      fallbackRecommended: false,
+      error: access.error
+    };
+  }
+
   try {
     const navRes = await sendCdpCommand(
       target.wsUrl,
@@ -937,6 +1420,414 @@ export async function cdpNavigate(
       available: true,
       pageId: target.page.id,
       url: urlCheck.url,
+      fallbackRecommended: true,
+      error: err instanceof Error ? err.message : String(err)
+    };
+  }
+}
+
+/**
+ * Captures a screenshot of the specified CDP page on a single WebSocket connection:
+ * calls `Page.getLayoutMetrics` first to compute `clip.scale`, then calls
+ * `Page.captureScreenshot({ fromSurface: true, format: "jpeg", ... })`, strictly
+ * enforcing `maxBase64Chars`.
+ */
+export async function cdpCaptureScreenshot(
+  pageId: string,
+  options: CdpCaptureScreenshotOptions = {}
+): Promise<CdpCaptureScreenshotResult> {
+  const target = await resolvePageTarget(pageId, options);
+  if (!target.ok) {
+    return {
+      ok: false,
+      available: target.available,
+      pageId,
+      fallbackRecommended: !target.available,
+      error: target.error
+    };
+  }
+
+  const access = await validateCdpPageAccess(target, options);
+  if (!access.ok) {
+    return {
+      ok: false,
+      available: true,
+      pageId: target.page.id,
+      code: access.code,
+      fallbackRecommended: false,
+      error: access.error
+    };
+  }
+
+  const format = options.format ?? "jpeg";
+  const maxBase64Chars =
+    typeof options.maxBase64Chars === "number" && Number.isFinite(options.maxBase64Chars) && options.maxBase64Chars > 0
+      ? Math.floor(options.maxBase64Chars)
+      : DEFAULT_CDP_MAX_BASE64_CHARS;
+  const maxImageEdge =
+    typeof options.maxImageEdge === "number" && Number.isFinite(options.maxImageEdge) && options.maxImageEdge > 0
+      ? Math.floor(options.maxImageEdge)
+      : 1440;
+  let quality =
+    typeof options.quality === "number" && Number.isFinite(options.quality)
+      ? options.quality <= 1
+        ? Math.round(options.quality * 100)
+        : Math.round(options.quality)
+      : 68;
+  quality = Math.max(10, Math.min(100, quality));
+
+  try {
+    return await withCdpSession(target.wsUrl, options, async (send) => {
+      const metrics = await send("Page.getLayoutMetrics", {});
+      const vp =
+        (metrics.cssVisualViewport as Record<string, unknown> | undefined) ??
+        (metrics.visualViewport as Record<string, unknown> | undefined) ??
+        (metrics.cssLayoutViewport as Record<string, unknown> | undefined) ??
+        (metrics.layoutViewport as Record<string, unknown> | undefined) ??
+        {};
+      const rawW = Number(vp.clientWidth);
+      const rawH = Number(vp.clientHeight);
+      const width = Number.isFinite(rawW) && rawW > 0 ? rawW : 1280;
+      const height = Number.isFinite(rawH) && rawH > 0 ? rawH : 720;
+      const pageX = Number.isFinite(Number(vp.pageX)) ? Number(vp.pageX) : 0;
+      const pageY = Number.isFinite(Number(vp.pageY)) ? Number(vp.pageY) : 0;
+      const maxDim = Math.max(width, height, 1);
+      let scale = Math.min(1, maxImageEdge / maxDim);
+
+      let data = "";
+      let attempt = 0;
+      while (attempt < 4) {
+        attempt += 1;
+        const captureRes = await send("Page.captureScreenshot", {
+          format,
+          ...(format === "jpeg" ? { quality } : {}),
+          fromSurface: true,
+          clip: {
+            x: pageX,
+            y: pageY,
+            width,
+            height,
+            scale: Number(scale.toFixed(4))
+          }
+        });
+        data = typeof captureRes.data === "string" ? captureRes.data : "";
+        if (!data) {
+          return {
+            ok: false,
+            available: true,
+            pageId: target.page.id,
+            fallbackRecommended: true,
+            error: "CDP Page.captureScreenshot returned empty image data"
+          };
+        }
+        if (data.length <= maxBase64Chars) {
+          break;
+        }
+        if (format !== "jpeg") {
+          return {
+            ok: false,
+            available: true,
+            pageId: target.page.id,
+            fallbackRecommended: false,
+            error: `CDP screenshot exceeds maxBase64Chars (${data.length} > ${maxBase64Chars})`
+          };
+        }
+        quality = Math.max(20, Math.round(quality * 0.72));
+        scale = Math.max(0.25, scale * 0.8);
+      }
+
+      if (data.length > maxBase64Chars) {
+        return {
+          ok: false,
+          available: true,
+          pageId: target.page.id,
+          fallbackRecommended: false,
+          error: `CDP screenshot exceeds maxBase64Chars (${data.length} > ${maxBase64Chars})`
+        };
+      }
+
+      const mime = format === "png" ? "image/png" : "image/jpeg";
+      return {
+        ok: true,
+        available: true,
+        pageId: target.page.id,
+        format,
+        base64: data,
+        dataUrl: `data:${mime};base64,${data}`,
+        width: Math.round(width * scale),
+        height: Math.round(height * scale),
+        scale: Number(scale.toFixed(4)),
+        fallbackRecommended: false
+      };
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      available: true,
+      pageId: target.page.id,
+      fallbackRecommended: true,
+      error: err instanceof Error ? err.message : String(err)
+    };
+  }
+}
+
+/**
+ * Dispatches a focus-free mouse wheel scroll inside the specified CDP page.
+ * Strictly negates OpenDive's `deltaY` sign: OpenDive `deltaY < 0` (scroll down)
+ * maps to CDP `mouseWheel` `deltaY > 0` (scroll down).
+ */
+export async function cdpScroll(
+  pageId: string,
+  params: CdpScrollParams,
+  options: CdpBridgeOptions = {}
+): Promise<CdpActionResult> {
+  const target = await resolvePageTarget(pageId, options);
+  if (!target.ok) {
+    return {
+      ok: false,
+      available: target.available,
+      pageId,
+      fallbackRecommended: !target.available,
+      error: target.error
+    };
+  }
+
+  const access = await validateCdpPageAccess(target, options);
+  if (!access.ok) {
+    return {
+      ok: false,
+      available: true,
+      pageId: target.page.id,
+      code: access.code,
+      fallbackRecommended: false,
+      error: access.error
+    };
+  }
+
+  // Strict sign negation: OpenDive deltaY < 0 (down) -> CDP mouseWheel deltaY > 0 (down)
+  const cdpDeltaY = params.deltaY === 0 ? 0 : -params.deltaY;
+  const rawDx = params.deltaX ?? 0;
+  const cdpDeltaX = rawDx === 0 ? 0 : -rawDx;
+
+  try {
+    return await withCdpSession(target.wsUrl, options, async (send) => {
+      let x = params.x;
+      let y = params.y;
+      if (typeof x !== "number" || !Number.isFinite(x) || typeof y !== "number" || !Number.isFinite(y)) {
+        const metrics = await send("Page.getLayoutMetrics", {});
+        const vp =
+          (metrics.cssVisualViewport as Record<string, unknown> | undefined) ??
+          (metrics.visualViewport as Record<string, unknown> | undefined) ??
+          (metrics.cssLayoutViewport as Record<string, unknown> | undefined) ??
+          (metrics.layoutViewport as Record<string, unknown> | undefined) ??
+          {};
+        const vw = Number(vp.clientWidth);
+        const vh = Number(vp.clientHeight);
+        x = typeof x === "number" && Number.isFinite(x) ? x : Math.round((Number.isFinite(vw) && vw > 0 ? vw : 1280) / 2);
+        y = typeof y === "number" && Number.isFinite(y) ? y : Math.round((Number.isFinite(vh) && vh > 0 ? vh : 720) / 2);
+      }
+
+      await send("Input.dispatchMouseEvent", {
+        type: "mouseWheel",
+        x: Math.round(x),
+        y: Math.round(y),
+        deltaX: cdpDeltaX,
+        deltaY: cdpDeltaY
+      });
+
+      return {
+        ok: true,
+        available: true,
+        pageId: target.page.id,
+        detail: {
+          x: Math.round(x),
+          y: Math.round(y),
+          deltaX: cdpDeltaX,
+          deltaY: cdpDeltaY
+        },
+        fallbackRecommended: false
+      };
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      available: true,
+      pageId: target.page.id,
+      fallbackRecommended: true,
+      error: err instanceof Error ? err.message : String(err)
+    };
+  }
+}
+
+/**
+ * Maps modifier names or numeric mask to CDP bitmask:
+ * 1 = Alt, 2 = Ctrl, 4 = Meta, 8 = Shift.
+ */
+export function resolveCdpModifierMask(modifiers?: string[] | number): number {
+  if (typeof modifiers === "number" && Number.isFinite(modifiers)) {
+    return modifiers & 0x0f;
+  }
+  if (!Array.isArray(modifiers)) return 0;
+  let mask = 0;
+  for (const mod of modifiers) {
+    const clean = String(mod ?? "").trim().toLowerCase();
+    if (clean === "alt" || clean === "option" || clean === "opt" || clean === "⌥") {
+      mask |= 1;
+    } else if (clean === "ctrl" || clean === "control" || clean === "⌃") {
+      mask |= 2;
+    } else if (
+      clean === "meta" ||
+      clean === "cmd" ||
+      clean === "command" ||
+      clean === "super" ||
+      clean === "⌘"
+    ) {
+      mask |= 4;
+    } else if (clean === "shift" || clean === "⇧") {
+      mask |= 8;
+    }
+  }
+  return mask;
+}
+
+const CDP_NAMED_KEYS: Record<string, { key: string; code: string; vk: number; text?: string }> = {
+  enter: { key: "Enter", code: "Enter", vk: 13, text: "\r" },
+  return: { key: "Enter", code: "Enter", vk: 13, text: "\r" },
+  tab: { key: "Tab", code: "Tab", vk: 9, text: "\t" },
+  escape: { key: "Escape", code: "Escape", vk: 27 },
+  esc: { key: "Escape", code: "Escape", vk: 27 },
+  backspace: { key: "Backspace", code: "Backspace", vk: 8 },
+  delete: { key: "Delete", code: "Delete", vk: 46 },
+  space: { key: " ", code: "Space", vk: 32, text: " " },
+  arrowup: { key: "ArrowUp", code: "ArrowUp", vk: 38 },
+  up: { key: "ArrowUp", code: "ArrowUp", vk: 38 },
+  arrowdown: { key: "ArrowDown", code: "ArrowDown", vk: 40 },
+  down: { key: "ArrowDown", code: "ArrowDown", vk: 40 },
+  arrowleft: { key: "ArrowLeft", code: "ArrowLeft", vk: 37 },
+  left: { key: "ArrowLeft", code: "ArrowLeft", vk: 37 },
+  arrowright: { key: "ArrowRight", code: "ArrowRight", vk: 39 },
+  right: { key: "ArrowRight", code: "ArrowRight", vk: 39 },
+  home: { key: "Home", code: "Home", vk: 36 },
+  end: { key: "End", code: "End", vk: 35 },
+  pageup: { key: "PageUp", code: "PageUp", vk: 33 },
+  pagedown: { key: "PageDown", code: "PageDown", vk: 34 }
+};
+
+/**
+ * Presses a key (with optional modifiers) inside the specified CDP page by sending
+ * `rawKeyDown` and `keyUp` over a single WebSocket connection to avoid stuck keys.
+ */
+export async function cdpPressKey(
+  pageId: string,
+  params: CdpPressKeyParams,
+  options: CdpBridgeOptions = {}
+): Promise<CdpActionResult> {
+  const rawKey = String(params.key ?? "").trim();
+  if (!rawKey) {
+    return {
+      ok: false,
+      available: true,
+      pageId,
+      fallbackRecommended: false,
+      error: "key is required"
+    };
+  }
+
+  const target = await resolvePageTarget(pageId, options);
+  if (!target.ok) {
+    return {
+      ok: false,
+      available: target.available,
+      pageId,
+      fallbackRecommended: !target.available,
+      error: target.error
+    };
+  }
+
+  const access = await validateCdpPageAccess(target, options);
+  if (!access.ok) {
+    return {
+      ok: false,
+      available: true,
+      pageId: target.page.id,
+      code: access.code,
+      fallbackRecommended: false,
+      error: access.error
+    };
+  }
+
+  const modifiers = resolveCdpModifierMask(params.modifiers);
+  const lower = rawKey.toLowerCase();
+  const named = CDP_NAMED_KEYS[lower];
+  let key = named?.key ?? rawKey;
+  let code = named?.code ?? rawKey;
+  let vk = named?.vk ?? 0;
+  let text = named?.text;
+
+  if (!named && rawKey.length === 1) {
+    const ch = rawKey;
+    const upper = ch.toUpperCase();
+    if (/^[a-z]$/i.test(ch)) {
+      key = (modifiers & 8) !== 0 ? upper : ch.toLowerCase();
+      code = `Key${upper}`;
+      vk = upper.charCodeAt(0);
+    } else if (/^[0-9]$/.test(ch)) {
+      key = ch;
+      code = `Digit${ch}`;
+      vk = ch.charCodeAt(0);
+    } else {
+      key = ch;
+      vk = ch.charCodeAt(0);
+    }
+    if ((modifiers & (1 | 2 | 4)) === 0) {
+      text = key;
+    }
+  } else if ((modifiers & (1 | 2 | 4)) !== 0) {
+    text = undefined;
+  }
+
+  const basePayload: Record<string, unknown> = {
+    key,
+    code,
+    modifiers,
+    windowsVirtualKeyCode: vk,
+    nativeVirtualKeyCode: vk
+  };
+
+  try {
+    await sendCdpCommandsBatch(
+      target.wsUrl,
+      [
+        {
+          method: "Input.dispatchKeyEvent",
+          params: {
+            type: "rawKeyDown",
+            ...basePayload,
+            ...(text !== undefined ? { text, unmodifiedText: text } : {})
+          }
+        },
+        {
+          method: "Input.dispatchKeyEvent",
+          params: {
+            type: "keyUp",
+            ...basePayload
+          }
+        }
+      ],
+      options
+    );
+    return {
+      ok: true,
+      available: true,
+      pageId: target.page.id,
+      detail: { key, code, modifiers, windowsVirtualKeyCode: vk },
+      fallbackRecommended: false
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      available: true,
+      pageId: target.page.id,
       fallbackRecommended: true,
       error: err instanceof Error ? err.message : String(err)
     };

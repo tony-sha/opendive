@@ -17,8 +17,11 @@ import {
   cdpNavigate,
   cdpTypeSelector,
   extractPageInteractiveElements,
+  isPrivateCdpTitle,
+  isPrivilegedCdpUrl,
   listCdpPages,
-  probeCdpStatus
+  probeCdpStatus,
+  resolveCdpPageIdStrict
 } from "../adapters/cdp-bridge.js";
 import { LinuxDesktopAdapter } from "../adapters/linux.js";
 import { MacOSDesktopAdapter } from "../adapters/macos.js";
@@ -178,7 +181,7 @@ export function createWorkflowExecutors(params: {
   return {
     browserCdp: async (step) => {
       const settings = session.getSettings();
-      const guardrails = session.getAppGuardrails();
+      const guardrails = session.getEffectiveAppGuardrails();
       const frontmostWindow = session.getLastSnapshot()?.frontmostWindow ?? null;
       const guardEval = evaluateBrowserBridgeGuardrail({
         browser: step.browser,
@@ -197,23 +200,44 @@ export function createWorkflowExecutors(params: {
 
       const action = step.action ?? "read";
       const portOpt = step.port ? { port: step.port } : undefined;
-      const resolveActiveCdpPageId = async (): Promise<string | null> => {
+      const stepExt = step as { pageId?: string; background?: boolean };
+      const resolveActiveCdpPageId = async (): Promise<
+        { ok: true; pageId: string } | { ok: false; code?: string; error: string }
+      > => {
         const cdpProbe = await probeCdpStatus(portOpt).catch(() => null);
-        if (!cdpProbe?.available) return null;
+        if (!cdpProbe?.available) {
+          return { ok: false, error: "CDP debugging port unavailable" };
+        }
         const pagesRes = await listCdpPages(portOpt).catch(() => null);
-        if (!pagesRes?.available || pagesRes.pages.length === 0) return null;
-        const page = pagesRes.pages.find((p) => p.type === "page") ?? pagesRes.pages[0];
-        return page?.id ?? null;
+        if (!pagesRes?.available || pagesRes.pages.length === 0) {
+          return { ok: false, error: "No CDP pages available" };
+        }
+        const pageTargets = pagesRes.pages.filter(
+          (p) => p.type === "page" && !isPrivilegedCdpUrl(p.url) && !isPrivateCdpTitle(p.title)
+        );
+        const resolved = resolveCdpPageIdStrict(pageTargets, {
+          pageId: stepExt.pageId,
+          title: step.target ?? frontmostWindow?.title,
+          url: step.url,
+          background: Boolean(stepExt.background)
+        });
+        if (!resolved.ok) {
+          return { ok: false, code: resolved.code, error: resolved.error };
+        }
+        return { ok: true, pageId: resolved.page.id };
       };
 
       switch (action) {
         case "list": {
           const pagesRes = await listCdpPages(portOpt).catch(() => null);
           if (pagesRes?.available) {
+            const safePages = pagesRes.pages.filter(
+              (p) => !isPrivilegedCdpUrl(p.url) && !isPrivateCdpTitle(p.title)
+            );
             return {
               ok: true,
-              output: pagesRes.pages.map((p) => `${p.title} (${p.url})`).join("\n") || "No CDP pages",
-              data: pagesRes.pages
+              output: safePages.map((p) => `${p.title} (${p.url})`).join("\n") || "No CDP pages",
+              data: safePages
             };
           }
           const tabsRes = await listBrowserTabs(step.browser);
@@ -230,10 +254,13 @@ export function createWorkflowExecutors(params: {
           if (!check.ok) {
             return { ok: false, error: check.error };
           }
-          const pageId = await resolveActiveCdpPageId();
-          if (pageId) {
-            const nav = await cdpNavigate(pageId, check.url, portOpt);
+          const resolvedPage = await resolveActiveCdpPageId();
+          if (resolvedPage.ok) {
+            const nav = await cdpNavigate(resolvedPage.pageId, check.url, portOpt);
             return { ok: nav.ok, output: nav.url ?? check.url, data: nav, error: nav.error };
+          }
+          if (resolvedPage.code === "CDP_TARGET_AMBIGUOUS") {
+            return { ok: false, error: resolvedPage.error };
           }
           const res = await openBrowserUrl(check.url, step.browser);
           return {
@@ -266,24 +293,24 @@ export function createWorkflowExecutors(params: {
         case "click": {
           const selector = step.selector?.trim() || step.target?.trim() || "";
           if (!selector) return { ok: false, error: "browser_cdp click requires 'selector'" };
-          const pageId = await resolveActiveCdpPageId();
-          if (!pageId) return { ok: false, error: "No active CDP page available for click" };
-          const res = await cdpClickSelector(pageId, selector, portOpt);
+          const resolvedPage = await resolveActiveCdpPageId();
+          if (!resolvedPage.ok) return { ok: false, error: resolvedPage.error };
+          const res = await cdpClickSelector(resolvedPage.pageId, selector, portOpt);
           return { ok: res.ok, output: res.selector ?? selector, data: res, error: res.error };
         }
         case "type": {
           const selector = step.selector?.trim() || step.target?.trim() || "";
           if (!selector) return { ok: false, error: "browser_cdp type requires 'selector'" };
-          const pageId = await resolveActiveCdpPageId();
-          if (!pageId) return { ok: false, error: "No active CDP page available for type" };
-          const res = await cdpTypeSelector(pageId, selector, step.text ?? "", portOpt);
+          const resolvedPage = await resolveActiveCdpPageId();
+          if (!resolvedPage.ok) return { ok: false, error: resolvedPage.error };
+          const res = await cdpTypeSelector(resolvedPage.pageId, selector, step.text ?? "", portOpt);
           return { ok: res.ok, output: step.text ?? res.selector ?? "", data: res, error: res.error };
         }
         case "read":
         default: {
-          const pageId = await resolveActiveCdpPageId();
-          if (pageId) {
-            const extracted = await extractPageInteractiveElements(pageId, portOpt);
+          const resolvedPage = await resolveActiveCdpPageId();
+          if (resolvedPage.ok) {
+            const extracted = await extractPageInteractiveElements(resolvedPage.pageId, portOpt);
             const summary =
               extracted.elements
                 .slice(0, 12)
@@ -298,6 +325,9 @@ export function createWorkflowExecutors(params: {
               data: extracted,
               ...(extracted.error ? { error: extracted.error } : {})
             };
+          }
+          if (resolvedPage.code === "CDP_TARGET_AMBIGUOUS") {
+            return { ok: false, error: resolvedPage.error };
           }
           const tabRes = await getActiveBrowserTab(step.browser);
           const tab = tabRes.tab;
