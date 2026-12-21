@@ -1140,8 +1140,12 @@ export class HybridExecutor {
       Boolean(options?.background) ||
       Boolean((options?.windowId || options?.pid !== undefined) && options?.background !== false);
     const allowGlobalFallback = isBackground ? false : options?.allowGlobalFallback !== false;
-    const targetWindowId = options?.windowId ?? effectiveTargetWindow?.id;
-    const targetPid = options?.pid ?? effectiveTargetWindow?.pid;
+    const targetWindowId = isBackground
+      ? (options?.windowId ?? effectiveTargetWindow?.id)
+      : options?.windowId;
+    const targetPid = isBackground
+      ? (options?.pid ?? effectiveTargetWindow?.pid)
+      : options?.pid;
 
     const scopedElements =
       isBackground && targetWindowId
@@ -1281,8 +1285,12 @@ export class HybridExecutor {
       Boolean(options?.background) ||
       Boolean((options?.windowId || options?.pid !== undefined) && options?.background !== false);
     const allowGlobalFallback = isBackground ? false : options?.allowGlobalFallback !== false;
-    const targetWindowId = options?.windowId ?? effectiveTargetWindow?.id;
-    const targetPid = options?.pid ?? effectiveTargetWindow?.pid;
+    const targetWindowId = isBackground
+      ? (options?.windowId ?? effectiveTargetWindow?.id)
+      : options?.windowId;
+    const targetPid = isBackground
+      ? (options?.pid ?? effectiveTargetWindow?.pid)
+      : options?.pid;
 
     const scopedElements =
       isBackground && targetWindowId

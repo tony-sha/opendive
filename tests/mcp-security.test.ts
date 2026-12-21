@@ -696,7 +696,7 @@ describe("OpenDive MCP Security Hardening", () => {
     });
     const mcp = new OpenDiveMcpServer(session);
 
-    // 1. Falls back to adapter.listWindows when session.listWindows is absent, enforcing privacy shield
+    // 1. Calls session.listWindows -> adapter.listWindows, filtering privacy-blocked windows by default
     const fallbackRes = parseToolJson<{
       ok: boolean;
       count: number;
@@ -711,13 +711,11 @@ describe("OpenDive MCP Security Hardening", () => {
     );
     expect(listWindowsAdapterFn).toHaveBeenCalledTimes(1);
     expect(fallbackRes.ok).toBe(true);
-    expect(fallbackRes.count).toBe(2);
+    expect(fallbackRes.count).toBe(1);
     expect(fallbackRes.windows[0].title).toBe("Meeting Notes");
-    expect(fallbackRes.windows[1].privacyBlocked).toBe(true);
-    expect(fallbackRes.windows[1].title).toBe("");
-    expect("bounds" in fallbackRes.windows[1]).toBe(false);
+    expect(fallbackRes.windows.some((w) => w.id === "202")).toBe(false);
 
-    // 2. Prefers session.listWindows when present
+    // 2. Forwards app & includeMinimized to session.listWindows and redacts any privacyBlocked entry
     const sessionListWindows = vi.fn(async () => [
       {
         id: "301",
@@ -730,11 +728,23 @@ describe("OpenDive MCP Security Hardening", () => {
         width: 640,
         height: 480,
         focused: false
+      },
+      {
+        id: "302",
+        pid: 702,
+        app: "1Password",
+        bundleId: "com.1password.1password",
+        title: "Secret Master Vault",
+        x: 20,
+        y: 30,
+        width: 700,
+        height: 500,
+        focused: false,
+        privacyBlocked: true
       }
     ]);
-    (session as DesktopSession & { listWindows?: typeof sessionListWindows }).listWindows =
-      sessionListWindows;
-    const sessionRes = parseToolJson<{ ok: boolean; windows: Array<{ id: string; title: string }> }>(
+    session.listWindows = sessionListWindows;
+    const sessionRes = parseToolJson<{ ok: boolean; windows: Array<Record<string, unknown>> }>(
       await mcp.handleRequest({
         jsonrpc: "2.0",
         id: 11,
@@ -745,6 +755,9 @@ describe("OpenDive MCP Security Hardening", () => {
     expect(sessionListWindows).toHaveBeenCalledWith({ app: "Notes", includeMinimized: true });
     expect(listWindowsAdapterFn).toHaveBeenCalledTimes(1); // Not called again
     expect(sessionRes.windows[0].id).toBe("301");
+    expect(sessionRes.windows[1].privacyBlocked).toBe(true);
+    expect(sessionRes.windows[1].title).toBe("");
+    expect("bounds" in sessionRes.windows[1]).toBe(false);
 
     // 3. Background parameter semantics forwarded to observe & executeAtomicAction
     const observeSpy = vi.spyOn(session, "observe").mockResolvedValue(
@@ -809,7 +822,7 @@ describe("OpenDive MCP Security Hardening", () => {
     });
     expect(execSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({ kind: "click", windowId: "301", background: true, pageId: "p1" }),
-      expect.objectContaining({ windowId: "301", background: true, pageId: "p1" })
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
     );
 
     await mcp.handleRequest({
@@ -820,7 +833,7 @@ describe("OpenDive MCP Security Hardening", () => {
     });
     expect(execSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({ kind: "type", text: "abc", pid: 701, background: false, pageId: "p2" }),
-      expect.objectContaining({ pid: 701, background: false, pageId: "p2" })
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
     );
 
     await mcp.handleRequest({
@@ -831,7 +844,7 @@ describe("OpenDive MCP Security Hardening", () => {
     });
     expect(execSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({ kind: "press_key", key: "enter", windowId: "301", background: true, pageId: "p3" }),
-      expect.objectContaining({ windowId: "301", background: true, pageId: "p3" })
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
     );
 
     await mcp.handleRequest({
@@ -842,7 +855,7 @@ describe("OpenDive MCP Security Hardening", () => {
     });
     expect(execSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({ kind: "scroll", deltaY: -120, pid: 701, background: true, pageId: "p4" }),
-      expect.objectContaining({ pid: 701, background: true, pageId: "p4" })
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
     );
   });
 

@@ -19,11 +19,14 @@ import type {
   ListWindowsOptions
 } from "../adapters/types.js";
 import { BACKGROUND_CONTROL_ERROR_CODES } from "../core/background-errors.js";
-import { evaluateAppGuardrailDetail } from "../core/app-guardrails.js";
 import { HistoryDatabase } from "../core/history-db.js";
 import { evaluateBrowserBridgeGuardrail } from "../core/hybrid-executor.js";
-import { checkPrivacyShield, type McpSecurityProfile } from "../core/safety.js";
-import { DesktopSession, type HeadlessConfirmationMode } from "../core/session.js";
+import type { McpSecurityProfile } from "../core/safety.js";
+import {
+  DesktopSession,
+  type AtomicActionTargetOptions,
+  type HeadlessConfirmationMode
+} from "../core/session.js";
 import { assignSomIds, formatSomElementsPrompt, getElementCenter } from "../core/som.js";
 import { OpenDiveMemoryStore } from "../core/store.js";
 import type {
@@ -552,11 +555,6 @@ interface BackgroundTargetArgs {
   includeMenuBar?: boolean;
   hasBackgroundRequest: boolean;
 }
-
-// Temporary compat type while parallel WS-B adds listWindows and extended executeAtomicAction signatures.
-type BackgroundSessionCompat = DesktopSession & {
-  listWindows?: (options?: ListWindowsOptions) => Promise<WindowInfo[]>;
-};
 
 function extractBackgroundTargetArgs(args: Record<string, unknown>): BackgroundTargetArgs {
   const windowId =
@@ -1386,42 +1384,6 @@ export class OpenDiveMcpServer {
     };
   }
 
-  private applyFallbackWindowPrivacyAndFilter(
-    windows: readonly WindowInfo[],
-    options: ListWindowsOptions
-  ): WindowInfo[] {
-    const appNeedle = options.app?.trim().toLowerCase() ?? "";
-    const privacyShield = this.session.getSettings().privacyShield;
-    const guardrails = this.session.getEffectiveAppGuardrails();
-    const out: WindowInfo[] = [];
-
-    for (const win of windows) {
-      if (!options.includeMinimized && win.minimized === true) continue;
-      if (appNeedle) {
-        const hay = `${win.app ?? ""} ${win.bundleId ?? ""}`.toLowerCase();
-        if (!hay.includes(appNeedle)) continue;
-      }
-      const shield = checkPrivacyShield(win, privacyShield);
-      const guard = evaluateAppGuardrailDetail(
-        {
-          appName: win.app,
-          bundleId: win.bundleId,
-          windowTitle: win.title
-        },
-        guardrails
-      );
-      if (win.privacyBlocked || win.isPrivateOrIncognito || shield.blocked || guard.decision === "block") {
-        out.push({
-          ...win,
-          privacyBlocked: true
-        });
-      } else {
-        out.push({ ...win });
-      }
-    }
-    return out;
-  }
-
   private async handleListWindows(
     args: Record<string, unknown>,
     signal: AbortSignal
@@ -1435,19 +1397,7 @@ export class OpenDiveMcpServer {
       ...(typeof args.includeMinimized === "boolean" ? { includeMinimized: args.includeMinimized } : {})
     };
 
-    const compatSession = this.session as BackgroundSessionCompat;
-    const adapter = this.session.getAdapter();
-    let windows: WindowInfo[];
-
-    if (typeof compatSession.listWindows === "function") {
-      windows = await compatSession.listWindows(listOpts);
-    } else if (typeof adapter.listWindows === "function") {
-      const rawWindows = await adapter.listWindows(listOpts);
-      windows = this.applyFallbackWindowPrivacyAndFilter(rawWindows, listOpts);
-    } else {
-      const snap = this.session.getLastSnapshot() ?? (await this.session.observe({ signal }));
-      windows = this.applyFallbackWindowPrivacyAndFilter(snap.windows ?? [], listOpts);
-    }
+    const windows = await this.session.listWindows(listOpts);
 
     if (signal.aborted) {
       return { ok: false, code: "ABORTED", error: "Request cancelled" };
@@ -1528,22 +1478,12 @@ export class OpenDiveMcpServer {
     return safePayload;
   }
 
-  private buildBackgroundActionOptions(
-    target: BackgroundTargetArgs,
-    signal: AbortSignal
-  ): {
-    actionExtra: Record<string, unknown>;
-    optionsExtra: { signal: AbortSignal } & Record<string, unknown>;
-  } {
-    const bgFields: Record<string, unknown> = {
+  private buildBackgroundActionTarget(target: BackgroundTargetArgs): AtomicActionTargetOptions {
+    return {
       ...(target.windowId !== undefined ? { windowId: target.windowId } : {}),
       ...(target.pid !== undefined ? { pid: target.pid } : {}),
       ...(target.background !== undefined ? { background: target.background } : {}),
       ...(target.pageId !== undefined ? { pageId: target.pageId } : {})
-    };
-    return {
-      actionExtra: bgFields,
-      optionsExtra: { signal, ...bgFields }
     };
   }
 
@@ -1552,8 +1492,7 @@ export class OpenDiveMcpServer {
     if (this.mode === "http" && target.hasBackgroundRequest) {
       return this.buildHttpBackgroundUnsupported("opendive_click");
     }
-    const { actionExtra, optionsExtra } = this.buildBackgroundActionOptions(target, signal);
-    // Cast preserves compatibility on Wave-0 branch until parallel WS-B extends AtomicActionInput.
+    const bgTarget = this.buildBackgroundActionTarget(target);
     return await this.session.executeAtomicAction(
       {
         kind: "click",
@@ -1564,9 +1503,9 @@ export class OpenDiveMcpServer {
           ? { button: args.button }
           : {}),
         ...(typeof args.clicks === "number" ? { clicks: args.clicks } : {}),
-        ...actionExtra
-      } as unknown as Parameters<DesktopSession["executeAtomicAction"]>[0],
-      optionsExtra as unknown as Parameters<DesktopSession["executeAtomicAction"]>[1]
+        ...bgTarget
+      },
+      { signal }
     );
   }
 
@@ -1575,7 +1514,7 @@ export class OpenDiveMcpServer {
     if (this.mode === "http" && target.hasBackgroundRequest) {
       return this.buildHttpBackgroundUnsupported("opendive_type");
     }
-    const { actionExtra, optionsExtra } = this.buildBackgroundActionOptions(target, signal);
+    const bgTarget = this.buildBackgroundActionTarget(target);
     return await this.session.executeAtomicAction(
       {
         kind: "type",
@@ -1584,9 +1523,9 @@ export class OpenDiveMcpServer {
         ...(typeof args.x === "number" ? { x: args.x } : {}),
         ...(typeof args.y === "number" ? { y: args.y } : {}),
         ...(typeof args.submit === "boolean" ? { submit: args.submit } : {}),
-        ...actionExtra
-      } as unknown as Parameters<DesktopSession["executeAtomicAction"]>[0],
-      optionsExtra as unknown as Parameters<DesktopSession["executeAtomicAction"]>[1]
+        ...bgTarget
+      },
+      { signal }
     );
   }
 
@@ -1595,15 +1534,15 @@ export class OpenDiveMcpServer {
     if (this.mode === "http" && target.hasBackgroundRequest) {
       return this.buildHttpBackgroundUnsupported("opendive_press_key");
     }
-    const { actionExtra, optionsExtra } = this.buildBackgroundActionOptions(target, signal);
+    const bgTarget = this.buildBackgroundActionTarget(target);
     return await this.session.executeAtomicAction(
       {
         kind: "press_key",
         key: String(args.key),
         ...(Array.isArray(args.modifiers) ? { modifiers: args.modifiers.map(String) } : {}),
-        ...actionExtra
-      } as unknown as Parameters<DesktopSession["executeAtomicAction"]>[0],
-      optionsExtra as unknown as Parameters<DesktopSession["executeAtomicAction"]>[1]
+        ...bgTarget
+      },
+      { signal }
     );
   }
 
@@ -1612,7 +1551,7 @@ export class OpenDiveMcpServer {
     if (this.mode === "http" && target.hasBackgroundRequest) {
       return this.buildHttpBackgroundUnsupported("opendive_scroll");
     }
-    const { actionExtra, optionsExtra } = this.buildBackgroundActionOptions(target, signal);
+    const bgTarget = this.buildBackgroundActionTarget(target);
     return await this.session.executeAtomicAction(
       {
         kind: "scroll",
@@ -1620,9 +1559,9 @@ export class OpenDiveMcpServer {
         ...(typeof args.deltaX === "number" ? { deltaX: args.deltaX } : {}),
         ...(typeof args.x === "number" ? { x: args.x } : {}),
         ...(typeof args.y === "number" ? { y: args.y } : {}),
-        ...actionExtra
-      } as unknown as Parameters<DesktopSession["executeAtomicAction"]>[0],
-      optionsExtra as unknown as Parameters<DesktopSession["executeAtomicAction"]>[1]
+        ...bgTarget
+      },
+      { signal }
     );
   }
 
