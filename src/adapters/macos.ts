@@ -40,9 +40,16 @@ import type {
   AxPressTarget,
   AxSetValueOptions,
   BridgeStatusInfo,
+  BridgeWindowItem,
   CaptureSnapshotOptions,
   ClickDispatchOptions,
   DesktopAdapter,
+  ListWindowsOptions,
+  PostKeyToPidOptions,
+  PostTextToPidOptions,
+  PostToPidResult,
+  PressKeyDispatchOptions,
+  ScrollDispatchOptions,
   TypeDispatchOptions
 } from "./types.js";
 
@@ -104,11 +111,63 @@ export interface MacOSAdapterOptions {
   resolverOptions?: Partial<EnsureMacBridgeOptions>;
 }
 
+const UINT32_MAX = 4_294_967_295;
+
+export function parseCanonicalCGWindowId(raw?: string | number | null): number | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw === "number") {
+    if (!Number.isInteger(raw) || raw <= 0 || raw > UINT32_MAX) return null;
+    return raw;
+  }
+  const trimmed = raw.trim();
+  if (!/^[1-9]\d*$/.test(trimmed)) return null;
+  const num = Number(trimmed);
+  if (!Number.isSafeInteger(num) || num <= 0 || num > UINT32_MAX) return null;
+  return num;
+}
+
+export class BackgroundControlError extends Error {
+  readonly code: string;
+  readonly requiresForeground: boolean;
+  readonly privacyBlocked: boolean;
+
+  constructor(
+    code: string,
+    message: string,
+    options?: { requiresForeground?: boolean; privacyBlocked?: boolean }
+  ) {
+    super(message);
+    this.name = "BackgroundControlError";
+    this.code = code;
+    this.requiresForeground = Boolean(options?.requiresForeground);
+    this.privacyBlocked = Boolean(options?.privacyBlocked);
+  }
+}
+
+function isBackgroundOptions(options?: {
+  background?: boolean;
+  windowId?: string;
+  pid?: number;
+}): boolean {
+  if (!options) return false;
+  if (options.background === true) return true;
+  if ((options.windowId !== undefined || options.pid !== undefined) && options.background !== false) {
+    return true;
+  }
+  return false;
+}
+
 const FALLBACK_PROTECTED_BUNDLE_IDS = new Set<string>([
   ...Array.from(PROTECTED_BUNDLE_IDS).map((id) => id.toLowerCase()),
   "com.apple.keychainaccess",
   "com.apple.passwords",
   "com.apple.systempreferences",
+  "com.apple.securityagent",
+  "com.apple.localauthentication.uiagent",
+  "com.apple.coreservicesuiagent",
+  "com.apple.usernotificationcenter",
+  "com.apple.loginwindow",
+  "com.apple.screensaver.engine",
   "com.lastpass.lastpass"
 ]);
 
@@ -254,6 +313,7 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
   private frameSeq = 0;
   private cursor: Point = { x: 720, y: 450 };
   private displayOrigin: Point = { x: 0, y: 0 };
+  private windowOrigins = new Map<string, Point>();
   private lastElements: AxElement[] = [];
   private lastFrontmost: WindowInfo | null = null;
   private bridgePath: string | null;
@@ -366,6 +426,9 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
         if (parsed && (parsed.app || parsed.bundleId)) {
           return {
             id: parsed.id ?? (parsed.bundleId || parsed.app || "frontmost"),
+            ...(typeof (parsed as { pid?: unknown }).pid === "number"
+              ? { pid: (parsed as { pid: number }).pid }
+              : {}),
             app: parsed.app || parsed.bundleId || "macOS",
             bundleId: parsed.bundleId || undefined,
             title: parsed.title ?? parsed.app ?? "",
@@ -404,6 +467,112 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
 
   hasNativeBridge(): boolean {
     return this.bridgePath !== null;
+  }
+
+  private setWindowOrigin(windowId: string, origin: Point): void {
+    if (this.windowOrigins.has(windowId)) {
+      this.windowOrigins.delete(windowId);
+    }
+    this.windowOrigins.set(windowId, origin);
+    if (this.windowOrigins.size > 32) {
+      const oldest = this.windowOrigins.keys().next().value;
+      if (oldest !== undefined) {
+        this.windowOrigins.delete(oldest);
+      }
+    }
+  }
+
+  private toWindowGlobalPoint(windowId: string | undefined, x: number, y: number): Point {
+    const origin = (windowId ? this.windowOrigins.get(windowId) : undefined) ?? { x: 0, y: 0 };
+    return {
+      x: Math.round(x + origin.x),
+      y: Math.round(y + origin.y)
+    };
+  }
+
+  async listWindows(options?: ListWindowsOptions): Promise<WindowInfo[]> {
+    if (!this.bridgePath) {
+      return [];
+    }
+    const params: Record<string, unknown> = {};
+    if (options?.app) params.app = options.app;
+    if (typeof options?.includeMinimized === "boolean") {
+      params.includeMinimized = options.includeMinimized;
+    }
+    if (typeof options?.includePrivacyBlocked === "boolean") {
+      params.includePrivacyBlocked = options.includePrivacyBlocked;
+    }
+
+    const resp = await this.rpcRaw("list-windows", params);
+    if (resp.ok === false) {
+      throw new BackgroundControlError(
+        typeof resp.code === "string" ? resp.code : "WINDOW_NOT_FOUND",
+        String(resp.error ?? "list-windows failed")
+      );
+    }
+    const data = (resp.data ?? {}) as { windows?: BridgeWindowItem[] };
+    const rawList = Array.isArray(data.windows) ? data.windows : [];
+    const includePrivacyBlocked = options?.includePrivacyBlocked !== false;
+    const includeMinimized = options?.includeMinimized !== false;
+    const appFilter = options?.app?.trim().toLowerCase() ?? "";
+
+    const out: WindowInfo[] = [];
+    for (const item of rawList) {
+      const parsedWid = parseCanonicalCGWindowId(item.cgWindowId ?? item.windowId);
+      const canonicalId = parsedWid !== null ? String(parsedWid) : String(item.windowId ?? "");
+      if (!canonicalId) continue;
+
+      const candidate: WindowInfo = {
+        id: canonicalId,
+        ...(parsedWid !== null ? { cgWindowId: parsedWid } : {}),
+        ...(typeof item.pid === "number" ? { pid: item.pid } : {}),
+        ...(typeof item.displayId === "number" ? { displayId: item.displayId } : {}),
+        app: item.app || item.bundleId || "macOS",
+        bundleId: item.bundleId || undefined,
+        title: item.privacyBlocked ? "" : (item.title ?? ""),
+        x: item.privacyBlocked ? 0 : (item.bounds?.x ?? 0),
+        y: item.privacyBlocked ? 0 : (item.bounds?.y ?? 0),
+        width: item.privacyBlocked ? 0 : (item.bounds?.width ?? 0),
+        height: item.privacyBlocked ? 0 : (item.bounds?.height ?? 0),
+        focused: Boolean(item.isFrontmost),
+        isOnScreen: Boolean(item.isOnScreen),
+        minimized: Boolean(item.minimized),
+        privacyBlocked: Boolean(item.privacyBlocked),
+        isPrivateOrIncognito: Boolean(item.isPrivateOrIncognito),
+        hasSecureInput: Boolean(item.hasSecureInput)
+      };
+
+      // Secondary Node-side privacy & guardrail filtering (fail-closed)
+      const bidLower = (candidate.bundleId ?? "").trim().toLowerCase();
+      const nodeBlocked =
+        Boolean(item.privacyBlocked) ||
+        (bidLower !== "" && FALLBACK_PROTECTED_BUNDLE_IDS.has(bidLower)) ||
+        checkPrivacyShield({ ...candidate, hasSecureInput: false }, true).blocked ||
+        this.matchesDaemonGuardrails(candidate) !== null;
+
+      if (candidate.minimized && !includeMinimized) continue;
+      if (nodeBlocked && !includePrivacyBlocked) continue;
+
+      const finalized: WindowInfo = nodeBlocked
+        ? {
+            ...candidate,
+            title: "",
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            privacyBlocked: true
+          }
+        : candidate;
+
+      if (appFilter) {
+        const hay = `${finalized.app} ${finalized.bundleId ?? ""} ${finalized.privacyBlocked ? "" : finalized.title}`.toLowerCase();
+        if (!hay.includes(appFilter)) continue;
+      }
+
+      out.push(finalized);
+    }
+    return out;
   }
 
   private toGlobalPoint(x: number, y: number): Point {
@@ -627,8 +796,8 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
           },
           2000
         )
-          .catch(() => {})
-          .finally(() => resolve(true));
+          .then((resp) => resolve(resp.ok === true))
+          .catch(() => resolve(false));
       };
 
       try {
@@ -812,6 +981,168 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
     options?: CaptureSnapshotOptions
   ): Promise<DesktopSnapshot> {
     this.frameSeq += 1;
+    const isBg = isBackgroundOptions(options);
+    if (isBg) {
+      let targetCgWid: number | null = null;
+      if (options?.windowId !== undefined) {
+        targetCgWid = parseCanonicalCGWindowId(options.windowId);
+        if (targetCgWid === null) {
+          throw new BackgroundControlError(
+            "WINDOW_NOT_FOUND",
+            `Invalid windowId "${options.windowId}": expected positive decimal CGWindowID`
+          );
+        }
+      }
+      if (options?.pid !== undefined && (!Number.isInteger(options.pid) || options.pid <= 1)) {
+        throw new BackgroundControlError(
+          "INVALID_TARGET_PID",
+          `Invalid target pid "${options.pid}"`
+        );
+      }
+      if (!this.bridgePath) {
+        throw new BackgroundControlError(
+          "REQUIRES_FOREGROUND",
+          "macOS native bridge required for background window snapshot",
+          { requiresForeground: true }
+        );
+      }
+      const params: Record<string, unknown> = {
+        maxEdge: options?.maxImageEdge ?? 1280,
+        quality: options?.jpegQuality ?? 0.6,
+        somEnabled: options?.somEnabled ?? true,
+        includeThumbnail: false,
+        skipAxElements: Boolean(options?.skipAxElements),
+        includeMenuBar: Boolean(options?.includeMenuBar)
+      };
+      if (targetCgWid !== null) {
+        params.windowId = String(targetCgWid);
+        params.targetWindowId = targetCgWid;
+      }
+      if (typeof options?.pid === "number") {
+        params.pid = options.pid;
+        params.targetPid = options.pid;
+      }
+      if (typeof options?.maxBase64Chars === "number" && options.maxBase64Chars > 0) {
+        params.maxBase64Chars = options.maxBase64Chars;
+      }
+
+      const resp = await this.rpcRaw("window-snapshot", params);
+      if (resp.ok === false) {
+        throw new BackgroundControlError(
+          typeof resp.code === "string" ? resp.code : "WINDOW_CAPTURE_FAILED",
+          String(resp.error ?? "Background window snapshot failed"),
+          {
+            requiresForeground: Boolean(resp.requiresForeground),
+            privacyBlocked: resp.code === "PRIVACY_BLOCKED"
+          }
+        );
+      }
+      const parsed = (resp.data ?? null) as (BridgeSnapshotJSON & {
+        windowId?: string;
+        captureScope?: "window" | "screen";
+        targetWindow?: BridgeSnapshotJSON["frontmost"] & { cgWindowId?: number; isPrivateOrIncognito?: boolean };
+      }) | null;
+      if (!parsed) {
+        throw new BackgroundControlError("WINDOW_CAPTURE_FAILED", "Empty window-snapshot response");
+      }
+
+      const rawTarget = parsed.targetWindow ?? parsed.frontmost;
+      const canonicalWid =
+        (parsed.windowId && parseCanonicalCGWindowId(parsed.windowId) !== null
+          ? String(parseCanonicalCGWindowId(parsed.windowId))
+          : null) ??
+        (rawTarget?.id && parseCanonicalCGWindowId(rawTarget.id) !== null
+          ? String(parseCanonicalCGWindowId(rawTarget.id))
+          : null) ??
+        (targetCgWid !== null ? String(targetCgWid) : undefined);
+
+      const targetWindow: WindowInfo | null = rawTarget
+        ? {
+            id: canonicalWid ?? rawTarget.id,
+            ...(canonicalWid ? { cgWindowId: Number(canonicalWid) } : {}),
+            ...(typeof rawTarget.pid === "number" ? { pid: rawTarget.pid } : {}),
+            app: rawTarget.app,
+            bundleId: rawTarget.bundleId || undefined,
+            title: rawTarget.privacyBlocked ? "" : rawTarget.title,
+            x: rawTarget.privacyBlocked ? 0 : (rawTarget.x ?? parsed.displayOriginX ?? 0),
+            y: rawTarget.privacyBlocked ? 0 : (rawTarget.y ?? parsed.displayOriginY ?? 0),
+            width: rawTarget.privacyBlocked ? 0 : (rawTarget.width ?? parsed.width),
+            height: rawTarget.privacyBlocked ? 0 : (rawTarget.height ?? parsed.height),
+            focused: false,
+            privacyBlocked: Boolean(rawTarget.privacyBlocked),
+            hasSecureInput: false,
+            isPrivateOrIncognito: Boolean(
+              (rawTarget as { isPrivateOrIncognito?: boolean }).isPrivateOrIncognito
+            )
+          }
+        : null;
+
+      if (canonicalWid && !parsed.privacyBlocked) {
+        this.setWindowOrigin(canonicalWid, {
+          x: parsed.displayOriginX ?? targetWindow?.x ?? 0,
+          y: parsed.displayOriginY ?? targetWindow?.y ?? 0
+        });
+      }
+
+      // Secondary Node-side privacy/guardrail check (exempt global secureEventInput flag per layered policy)
+      const nodePrivacy =
+        parsed.privacyBlocked || rawTarget?.privacyBlocked
+          ? {
+              reason: typeof resp.error === "string" ? resp.error : "Privacy Shield active",
+              app: targetWindow?.app ?? "Unknown",
+              bundleId: targetWindow?.bundleId
+            }
+          : this.evaluatePreCaptureBlock(
+              targetWindow ? { ...targetWindow, hasSecureInput: false } : null,
+              options
+            );
+
+      if (nodePrivacy) {
+        return {
+          timestamp: Date.now(),
+          dimensions: { width: 0, height: 0, scaleFactor: 1 },
+          cursor: { ...this.cursor },
+          frontmostWindow: null,
+          targetWindow: targetWindow
+            ? { ...targetWindow, title: "", x: 0, y: 0, width: 0, height: 0, privacyBlocked: true }
+            : null,
+          captureScope: "window",
+          windows: [],
+          elements: [],
+          frameDataUrl: undefined,
+          frameSeq: this.frameSeq,
+          cursorComposited: false,
+          privacyBlocked: nodePrivacy
+        };
+      }
+
+      const elements: AxElement[] = (Array.isArray(parsed.elements) ? parsed.elements : []).map((el) => ({
+        ...el,
+        ...(canonicalWid ? { windowId: canonicalWid } : {})
+      }));
+
+      return {
+        timestamp: Date.now(),
+        dimensions: {
+          width: parsed.width,
+          height: parsed.height,
+          scaleFactor: parsed.scaleFactor
+        },
+        ...(typeof parsed.displayId === "number" ? { displayId: parsed.displayId } : {}),
+        cursor: { ...this.cursor },
+        frontmostWindow: null,
+        targetWindow,
+        captureScope: "window",
+        windows: targetWindow ? [targetWindow] : [],
+        elements,
+        frameDataUrl: parsed.frameDataUrl,
+        ...(parsed.thumbnailDataUrl ? { thumbnailDataUrl: parsed.thumbnailDataUrl } : {}),
+        ...(parsed.frameHash ? { frameHash: parsed.frameHash } : {}),
+        frameSeq: this.frameSeq,
+        cursorComposited: false
+      };
+    }
+
     const somEnabled = options?.somEnabled ?? true;
     const requestedCrop = options?.cropRegion;
     const focusWindowCrop = requestedCrop ? (options?.focusWindowCrop ?? false) : (options?.focusWindowCrop ?? true);
@@ -1061,18 +1392,59 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
   }
 
   async axPress(target: AxPressTarget): Promise<AxActionResult> {
+    const isBg = isBackgroundOptions(target);
+    let parsedWid: number | null = null;
+    if (target.windowId !== undefined) {
+      parsedWid = parseCanonicalCGWindowId(target.windowId);
+      if (parsedWid === null) {
+        return {
+          ok: false,
+          fallbackNeeded: false,
+          code: "WINDOW_NOT_FOUND",
+          reason: `Invalid windowId "${target.windowId}": expected positive decimal CGWindowID`
+        };
+      }
+    }
+    if (target.pid !== undefined && (!Number.isInteger(target.pid) || target.pid <= 1)) {
+      return {
+        ok: false,
+        fallbackNeeded: false,
+        code: "INVALID_TARGET_PID",
+        reason: `Invalid target pid "${target.pid}"`
+      };
+    }
     if (!this.bridgePath) {
-      return { ok: false, fallbackNeeded: true, reason: "macOS native bridge unavailable" };
+      return isBg
+        ? {
+            ok: false,
+            fallbackNeeded: false,
+            code: "REQUIRES_FOREGROUND",
+            requiresForeground: true,
+            reason: "macOS native bridge required for background ax-press"
+          }
+        : { ok: false, fallbackNeeded: true, reason: "macOS native bridge unavailable" };
     }
     const params: Record<string, unknown> = {};
     if (typeof target.x === "number" && typeof target.y === "number") {
-      const g = this.toGlobalPoint(target.x, target.y);
+      const g = isBg
+        ? this.toWindowGlobalPoint(parsedWid !== null ? String(parsedWid) : undefined, target.x, target.y)
+        : this.toGlobalPoint(target.x, target.y);
       params.x = g.x;
       params.y = g.y;
     }
     if (target.role) params.role = target.role;
     if (target.title) params.title = target.title;
     if (typeof target.index === "number") params.index = target.index;
+    if (parsedWid !== null) {
+      params.windowId = String(parsedWid);
+      params.targetWindowId = parsedWid;
+    }
+    if (typeof target.pid === "number") {
+      params.pid = target.pid;
+      params.targetPid = target.pid;
+    }
+    if (isBg) params.background = true;
+    if (target.includeMenuBar) params.includeMenuBar = true;
 
     try {
       const resp = await this.rpcRaw("ax-press", params);
@@ -1086,37 +1458,84 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
           title: typeof data.title === "string" ? data.title : target.title
         };
       }
+      const code = typeof resp.code === "string" && resp.code.length > 0 ? resp.code : undefined;
       return {
         ok: false,
-        fallbackNeeded: resp.fallbackNeeded !== false,
+        fallbackNeeded: isBg ? false : resp.fallbackNeeded !== false,
+        ...(code ? { code } : {}),
+        ...(resp.requiresForeground === true || code === "REQUIRES_FOREGROUND"
+          ? { requiresForeground: true }
+          : {}),
+        ...(code === "PRIVACY_BLOCKED" ? { privacyBlocked: true } : {}),
         reason: String(resp.error ?? "ax-press failed")
       };
     } catch (err) {
       return {
         ok: false,
-        fallbackNeeded: true,
+        fallbackNeeded: !isBg,
+        ...(isBg ? { code: "REQUIRES_FOREGROUND", requiresForeground: true } : {}),
         reason: err instanceof Error ? err.message : String(err)
       };
     }
   }
 
   async axSetValue(text: string, options?: AxSetValueOptions): Promise<AxActionResult> {
+    const isBg = isBackgroundOptions(options);
+    let parsedWid: number | null = null;
+    if (options?.windowId !== undefined) {
+      parsedWid = parseCanonicalCGWindowId(options.windowId);
+      if (parsedWid === null) {
+        return {
+          ok: false,
+          fallbackNeeded: false,
+          code: "WINDOW_NOT_FOUND",
+          reason: `Invalid windowId "${options.windowId}": expected positive decimal CGWindowID`
+        };
+      }
+    }
+    if (options?.pid !== undefined && (!Number.isInteger(options.pid) || options.pid <= 1)) {
+      return {
+        ok: false,
+        fallbackNeeded: false,
+        code: "INVALID_TARGET_PID",
+        reason: `Invalid target pid "${options.pid}"`
+      };
+    }
     if (!this.bridgePath) {
-      return { ok: false, fallbackNeeded: true, reason: "macOS native bridge unavailable" };
+      return isBg
+        ? {
+            ok: false,
+            fallbackNeeded: false,
+            code: "REQUIRES_FOREGROUND",
+            requiresForeground: true,
+            reason: "macOS native bridge required for background ax-set-value"
+          }
+        : { ok: false, fallbackNeeded: true, reason: "macOS native bridge unavailable" };
     }
     const params: Record<string, unknown> = {
       text,
-      focus: options?.focus ?? true,
+      focus: isBg ? false : (options?.focus ?? true),
       submit: options?.submit ?? false
     };
     if (typeof options?.x === "number" && typeof options?.y === "number") {
-      const g = this.toGlobalPoint(options.x, options.y);
+      const g = isBg
+        ? this.toWindowGlobalPoint(parsedWid !== null ? String(parsedWid) : undefined, options.x, options.y)
+        : this.toGlobalPoint(options.x, options.y);
       params.x = g.x;
       params.y = g.y;
     }
     if (options?.role) params.role = options.role;
     if (options?.title) params.title = options.title;
     if (typeof options?.index === "number") params.index = options.index;
+    if (parsedWid !== null) {
+      params.windowId = String(parsedWid);
+      params.targetWindowId = parsedWid;
+    }
+    if (typeof options?.pid === "number") {
+      params.pid = options.pid;
+      params.targetPid = options.pid;
+    }
+    if (isBg) params.background = true;
 
     try {
       const resp = await this.rpcRaw("ax-set-value", params);
@@ -1130,18 +1549,134 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
           title: typeof data.title === "string" ? data.title : options?.title
         };
       }
+      const code = typeof resp.code === "string" && resp.code.length > 0 ? resp.code : undefined;
       return {
         ok: false,
-        fallbackNeeded: resp.fallbackNeeded !== false,
+        fallbackNeeded: isBg ? false : resp.fallbackNeeded !== false,
+        ...(code ? { code } : {}),
+        ...(resp.requiresForeground === true || code === "REQUIRES_FOREGROUND"
+          ? { requiresForeground: true }
+          : {}),
+        ...(code === "PRIVACY_BLOCKED" ? { privacyBlocked: true } : {}),
         reason: String(resp.error ?? "ax-set-value failed")
       };
     } catch (err) {
       return {
         ok: false,
-        fallbackNeeded: true,
+        fallbackNeeded: !isBg,
+        ...(isBg ? { code: "REQUIRES_FOREGROUND", requiresForeground: true } : {}),
         reason: err instanceof Error ? err.message : String(err)
       };
     }
+  }
+
+  async postKeyToPid(options: PostKeyToPidOptions): Promise<PostToPidResult> {
+    if (!Number.isInteger(options.pid) || options.pid <= 1) {
+      return {
+        ok: false,
+        code: "INVALID_TARGET_PID",
+        error: `Invalid target pid "${options.pid}"`
+      };
+    }
+    let parsedWid: number | null = null;
+    if (options.windowId !== undefined) {
+      parsedWid = parseCanonicalCGWindowId(options.windowId);
+      if (parsedWid === null) {
+        return {
+          ok: false,
+          code: "WINDOW_NOT_FOUND",
+          error: `Invalid windowId "${options.windowId}": expected positive decimal CGWindowID`
+        };
+      }
+    }
+    if (!this.bridgePath) {
+      return {
+        ok: false,
+        code: "REQUIRES_FOREGROUND",
+        requiresForeground: true,
+        error: "macOS native bridge required for post-key-to-pid"
+      };
+    }
+    const params: Record<string, unknown> = {
+      pid: options.pid,
+      targetPid: options.pid,
+      key: options.key,
+      modifiers: Array.isArray(options.modifiers) ? options.modifiers : []
+    };
+    if (parsedWid !== null) {
+      params.windowId = String(parsedWid);
+      params.targetWindowId = parsedWid;
+    }
+    const resp = await this.rpcRaw("post-key-to-pid", params);
+    if (resp.ok === true) {
+      return { ok: true, method: "post_to_pid" };
+    }
+    const code = typeof resp.code === "string" && resp.code.length > 0 ? resp.code : undefined;
+    return {
+      ok: false,
+      ...(code ? { code } : {}),
+      ...(resp.requiresForeground === true || code === "REQUIRES_FOREGROUND"
+        ? { requiresForeground: true }
+        : {}),
+      ...(resp.privacyBlocked === true || code === "PRIVACY_BLOCKED"
+        ? { privacyBlocked: true }
+        : {}),
+      error: String(resp.error ?? "post-key-to-pid failed")
+    };
+  }
+
+  async postTextToPid(options: PostTextToPidOptions): Promise<PostToPidResult> {
+    if (!Number.isInteger(options.pid) || options.pid <= 1) {
+      return {
+        ok: false,
+        code: "INVALID_TARGET_PID",
+        error: `Invalid target pid "${options.pid}"`
+      };
+    }
+    let parsedWid: number | null = null;
+    if (options.windowId !== undefined) {
+      parsedWid = parseCanonicalCGWindowId(options.windowId);
+      if (parsedWid === null) {
+        return {
+          ok: false,
+          code: "WINDOW_NOT_FOUND",
+          error: `Invalid windowId "${options.windowId}": expected positive decimal CGWindowID`
+        };
+      }
+    }
+    if (!this.bridgePath) {
+      return {
+        ok: false,
+        code: "REQUIRES_FOREGROUND",
+        requiresForeground: true,
+        error: "macOS native bridge required for post-text-to-pid"
+      };
+    }
+    const params: Record<string, unknown> = {
+      pid: options.pid,
+      targetPid: options.pid,
+      text: options.text
+    };
+    if (parsedWid !== null) {
+      params.windowId = String(parsedWid);
+      params.targetWindowId = parsedWid;
+    }
+    const resp = await this.rpcRaw("post-text-to-pid", params);
+    if (resp.ok === true) {
+      return { ok: true, method: "post_to_pid" };
+    }
+    const code = typeof resp.code === "string" && resp.code.length > 0 ? resp.code : undefined;
+    return {
+      ok: false,
+      ...(code ? { code } : {}),
+      ...(resp.requiresForeground === true || code === "REQUIRES_FOREGROUND"
+        ? { requiresForeground: true }
+        : {}),
+      ...(resp.privacyBlocked === true || code === "PRIVACY_BLOCKED"
+        ? { privacyBlocked: true }
+        : {}),
+      error: String(resp.error ?? "post-text-to-pid failed")
+    };
   }
 
   async openUrl(url: string): Promise<void> {
@@ -1164,6 +1699,46 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
     count: number,
     options?: ClickDispatchOptions
   ): Promise<void> {
+    const isBg = isBackgroundOptions(options);
+    if (isBg) {
+      if (button !== "left" || count !== 1) {
+        throw new BackgroundControlError(
+          "REQUIRES_FOREGROUND",
+          "Background click only supports single left AX press",
+          { requiresForeground: true }
+        );
+      }
+      if (!this.bridgePath) {
+        throw new BackgroundControlError(
+          "REQUIRES_FOREGROUND",
+          "macOS native bridge required for background click",
+          { requiresForeground: true }
+        );
+      }
+      const axRes = await this.axPress({
+        x,
+        y,
+        role: options?.element?.role,
+        title: options?.element?.label,
+        index: options?.somId ?? options?.element?.somId,
+        windowId: options?.windowId,
+        pid: options?.pid,
+        background: true,
+        allowGlobalFallback: false
+      });
+      if (axRes.ok) {
+        return;
+      }
+      throw new BackgroundControlError(
+        typeof axRes.code === "string" ? axRes.code : "REQUIRES_FOREGROUND",
+        axRes.reason ?? "Background click requires foreground interaction",
+        {
+          requiresForeground: Boolean(axRes.requiresForeground || !axRes.code),
+          privacyBlocked: Boolean(axRes.privacyBlocked || axRes.code === "PRIVACY_BLOCKED")
+        }
+      );
+    }
+
     this.cursor = { x: Math.round(x), y: Math.round(y) };
 
     if (this.bridgePath && !options?.skipAx && button === "left" && count === 1) {
@@ -1235,7 +1810,14 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
     await this.mouseUp(to.x, to.y, "left");
   }
 
-  async scroll(dy: number, dx: number): Promise<void> {
+  async scroll(dy: number, dx: number, options?: ScrollDispatchOptions): Promise<void> {
+    if (isBackgroundOptions(options)) {
+      throw new BackgroundControlError(
+        "REQUIRES_FOREGROUND",
+        "Background scroll on native window requires CDP or foreground focus",
+        { requiresForeground: true }
+      );
+    }
     if (this.bridgePath) {
       await this.rpc("scroll", { dy: Math.round(dy), dx: Math.round(dx) });
       return;
@@ -1249,6 +1831,48 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
   }
 
   async typeText(text: string, delayMs: number, options?: TypeDispatchOptions): Promise<void> {
+    if (isBackgroundOptions(options)) {
+      if (!this.bridgePath) {
+        throw new BackgroundControlError(
+          "REQUIRES_FOREGROUND",
+          "macOS native bridge required for background text input",
+          { requiresForeground: true }
+        );
+      }
+      if (options?.skipAx) {
+        throw new BackgroundControlError(
+          "REQUIRES_FOREGROUND",
+          "Background text input without AX must use postTextToPid or CDP",
+          { requiresForeground: true }
+        );
+      }
+      const hit = options?.element;
+      const axRes = await this.axSetValue(text, {
+        x: options?.x ?? (hit ? Math.round(hit.x + hit.width / 2) : undefined),
+        y: options?.y ?? (hit ? Math.round(hit.y + hit.height / 2) : undefined),
+        role: hit?.role,
+        title: hit?.label,
+        index: options?.somId ?? hit?.somId,
+        focus: false,
+        submit: options?.submit ?? false,
+        windowId: options?.windowId,
+        pid: options?.pid,
+        background: true,
+        allowGlobalFallback: false
+      });
+      if (axRes.ok) {
+        return;
+      }
+      throw new BackgroundControlError(
+        typeof axRes.code === "string" ? axRes.code : "REQUIRES_FOREGROUND",
+        axRes.reason ?? "Background text input requires foreground interaction",
+        {
+          requiresForeground: Boolean(axRes.requiresForeground || !axRes.code),
+          privacyBlocked: Boolean(axRes.privacyBlocked || axRes.code === "PRIVACY_BLOCKED")
+        }
+      );
+    }
+
     if (this.bridgePath && !options?.skipAx && !isElectronOrBrowserWindow(this.lastFrontmost)) {
       const hit =
         options?.element ??
@@ -1314,7 +1938,14 @@ export class MacOSDesktopAdapter implements DesktopAdapter {
     ]);
   }
 
-  async pressKey(chord: string): Promise<void> {
+  async pressKey(chord: string, options?: PressKeyDispatchOptions): Promise<void> {
+    if (isBackgroundOptions(options)) {
+      throw new BackgroundControlError(
+        "REQUIRES_FOREGROUND",
+        "Background key press must use postKeyToPid or CDP",
+        { requiresForeground: true }
+      );
+    }
     if (this.bridgePath) {
       await this.rpc("press", { chord });
       return;

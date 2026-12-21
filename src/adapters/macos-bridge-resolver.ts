@@ -671,12 +671,17 @@ async function resolveAndMaybeCompile(
       expectedHash,
       actualHash: verifiedHash,
       hashMatched: true,
-      bridgeVersion: probe?.bridgeVersion ?? "1.1.0",
+      bridgeVersion: probe?.bridgeVersion ?? "1.2.0",
       capabilities: probe?.capabilities ?? [
         "permissions",
         "set-guardrails",
         "privacy-shield-input",
-        "keydown-keyup"
+        "keydown-keyup",
+        "list-windows",
+        "window-snapshot",
+        "post-key-to-pid",
+        "post-text-to-pid",
+        "background-ax"
       ],
       source: "compiled",
       compiling: false
