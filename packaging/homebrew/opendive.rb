@@ -1,10 +1,10 @@
 cask "opendive" do
-  version "1.0.1"
-  sha256 "02ddc99f88ac725faa03bd1914d45e65e2dd0b5d9d08e6c9bbc510acc6363823"
+  version "1.0.2"
+  sha256 "34630d838560dfd552f83fdaca24160c7e79ed0696f3b5a9346011dd1817b32d"
 
   url "https://github.com/tony-sha/opendive/releases/download/v#{version}/OpenDive-v#{version}-arm64.dmg"
   name "OpenDive"
-  desc "Cross-platform real-time computer-use and Inkwash desktop agent"
+  desc "Native macOS computer-use MCP server and real-time desktop agent"
   homepage "https://github.com/tony-sha/opendive"
 
   livecheck do
@@ -16,6 +16,7 @@ cask "opendive" do
   depends_on macos: :sonoma
 
   app "OpenDive.app"
+  binary "#{appdir}/OpenDive.app/Contents/Helpers/opendive-mcp"
 
   zap trash: [
     "~/Library/Application Support/OpenDive",
@@ -31,7 +32,10 @@ cask "opendive" do
 
       xattr -cr /Applications/OpenDive.app
 
-    On first launch, grant Accessibility, Screen Recording, and Microphone permissions
-    in System Settings -> Privacy & Security so OpenDive can inspect and control your desktop.
+    This cask also exposes the `opendive-mcp` stdio MCP server binary in your PATH.
+    On first use, grant Screen Recording and Accessibility permissions in
+    System Settings -> Privacy & Security to OpenDive.app (and to your MCP host app
+    such as Claude Desktop, Cursor, or Terminal), then restart the host app so macOS
+    refreshes its permission cache.
   EOS
 end

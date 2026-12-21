@@ -1,19 +1,57 @@
 {
-  "name": "opendive",
+  "name": "opendive-mcp",
   "version": "1.0.2",
-  "description": "OpenDive — Cross-platform real-time computer-use & Inkwash desktop agent (clean-room replication of OpenAI Skydive)",
+  "description": "OpenDive — Native macOS computer-use MCP server & real-time desktop agent (ScreenCaptureKit + AXUIElement + CGEvent)",
   "license": "MIT",
-  "private": true,
+  "mcpName": "io.github.tony-sha/opendive",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tony-sha/opendive.git"
+  },
+  "homepage": "https://tony-sha.github.io/opendive/",
+  "bugs": {
+    "url": "https://github.com/tony-sha/opendive/issues"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "macos",
+    "computer-use",
+    "swift",
+    "accessibility",
+    "screencapturekit",
+    "claude-desktop",
+    "cursor",
+    "codex",
+    "desktop-automation"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "bin": {
+    "opendive-mcp": "./dist-server/mcp/cli.js",
     "opendive": "./dist-server/server/cli.js"
   },
+  "files": [
+    "dist-server",
+    "native/macos/OpenDiveBridge.swift",
+    "README.md",
+    "LICENSE",
+    "glama.json",
+    "server.json"
+  ],
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5178",
     "dev:server": "tsx src/server/cli.ts serve --port 8765",
     "start": "tsx src/server/cli.ts serve --port 8765 --static dist",
     "build:ui": "vite build",
-    "build:server": "tsc -p tsconfig.server.json",
+    "build:server": "tsc -p tsconfig.server.json && node -e \"const fs=require('node:fs');for(const p of ['dist-server/server/cli.js','dist-server/mcp/cli.js']){if(fs.existsSync(p))fs.chmodSync(p,0o755);}\"",
     "build": "npm run build:ui && npm run build:server",
     "test": "vitest run",
     "test:smoke": "tsx scripts/e2e-smoke.ts",
@@ -27,9 +65,6 @@
     "mac:start": "bash native/macos/start-mac.sh"
   },
   "dependencies": {
-    "lucide-react": "^0.511.0",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0",
     "ws": "^8.18.2"
   },
   "devDependencies": {
@@ -38,6 +73,9 @@
     "@types/react-dom": "^19.1.6",
     "@types/ws": "^8.18.1",
     "@vitejs/plugin-react": "^4.5.0",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
     "tsx": "^4.19.4",
     "typescript": "^5.8.3",
     "vite": "^6.3.5",
