@@ -25,7 +25,11 @@
     "claude-desktop",
     "cursor",
     "codex",
-    "desktop-automation"
+    "desktop-automation",
+    "pi",
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent"
   ],
   "publishConfig": {
     "access": "public",
@@ -40,12 +44,24 @@
   },
   "files": [
     "dist-server",
+    "extensions",
+    "skills",
     "native/macos/OpenDiveBridge.swift",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE",
     "glama.json",
     "server.json"
   ],
+  "pi": {
+    "extensions": [
+      "./extensions/opendive.ts"
+    ],
+    "skills": [
+      "./skills/opendive-macos"
+    ],
+    "image": "https://raw.githubusercontent.com/tony-sha/opendive/main/docs/assets/social-preview.png"
+  },
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5178",
     "dev:server": "tsx src/server/cli.ts serve --port 8765",
@@ -66,6 +82,14 @@
   },
   "dependencies": {
     "ws": "^8.18.2"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/node": "^22.15.30",

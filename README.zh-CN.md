@@ -19,6 +19,8 @@
   <p>
     <strong><a href="#mcp-server-快速接入">MCP 快速接入</a></strong>
     &nbsp;·&nbsp;
+    <strong><a href="#pi-agent">Pi Agent</a></strong>
+    &nbsp;·&nbsp;
     <strong><a href="#mcp-工具清单">20 个工具</a></strong>
     &nbsp;·&nbsp;
     <strong><a href="#量化评测基准与榜单-eval">实测基准</a></strong>
@@ -54,7 +56,7 @@
 
 ---
 
-**OpenDive (`opendive-mcp`)** 是一款开源的 **macOS 原生极速 Computer-Use MCP Server 与实时桌面 Agent**（MIT 协议）。它通过常驻 Swift 守护进程（`ScreenCaptureKit` + `AXUIElement` + `CGEvent`）为 Claude Desktop、Cursor、Claude Code、Codex 及任何 stdio MCP 客户端提供结构化屏幕观察与原子键鼠操控，并内建 **隐私护栏（Privacy Shield）**、**默认终端/脚本防注入拦截**、**`--read-only` 只读模式**、**Fail-Closed 确认熔断**与出站密钥正则脱敏。
+**OpenDive (`opendive-mcp`)** 是一款开源的 **macOS 原生极速 Computer-Use MCP Server 与实时桌面 Agent**（MIT 协议）。它通过常驻 Swift 守护进程（`ScreenCaptureKit` + `AXUIElement` + `CGEvent`）为 Claude Desktop、Cursor、Claude Code、Codex、**Pi Coding Agent** 及任何 stdio MCP 客户端提供结构化屏幕观察与原子键鼠操控，并内建 **隐私护栏（Privacy Shield）**、**默认终端/脚本防注入拦截**、**`--read-only` 只读模式**、**Fail-Closed 确认熔断**与出站密钥正则脱敏。
 
 同时，它也提供零依赖自包含的 macOS 菜单栏独立应用（`OpenDive.app`），内置 **Liquid Glass 悬浮 HUD**、可选全双工 **Live 实时陪伴**、**100% 本地 `0600` SQLite 个人桌面记忆**、**可编排多步工作流引擎**与支持 **Apple 瓷白浅色 / 深空黑曜石 / 跟随系统** 的 4-Tab 极简控制中心。
 
@@ -120,6 +122,29 @@ args = ["-y", "opendive-mcp"]
   }
 }
 ```
+
+<a id="pi-agent"></a>
+### Pi Coding Agent（`earendil-works/pi`）
+
+OpenDive 同时提供原生 **Pi Coding Agent** 扩展包（`v1.3.0+`）：进程内直连运行时（零额外 MCP 子进程）、首次调用惰性初始化 Swift 守护进程、跨 `/reload` 持久化只读状态（`opendive-state`），并提供精简的 **12 个原生工具** 与内置 **`opendive-macos`** Skill，大幅降低上下文开销。
+
+```bash
+# 从 npm 安装（加载 dist-server/pi/extension.js）
+pi install npm:opendive-mcp
+
+# 或直接从 GitHub 安装（通过 jiti 运行 src/pi/extension.ts）
+pi install git:github.com/tony-sha/opendive
+
+# 推荐首次体验：只读安全模式启动
+pi --opendive-readonly
+```
+
+- **12 个精简原生工具**：
+  - 始终激活（**6 个**）：`opendive_permissions`、`opendive_list_windows`、`opendive_observe`、`opendive_som_inspect`、`opendive_browser_tabs`（允许 `list`；只读下服务端拒绝 `switch`）、`opendive_stop`（急停与释放键鼠）。
+  - 纯写工具（**6 个**，只读模式下隐藏并拦截）：`opendive_click`、`opendive_type`、`opendive_press_key`、`opendive_scroll`、`opendive_open_app`、`opendive_open_url`。
+- **4 个斜杠命令**：`/opendive`（实时状态与策略）、`/opendive-readonly [on|off]`（热切换并持久化至当前会话分支，`/reload` 不丢失）、`/opendive-windows [app]`（脱敏窗口列表）、`/opendive-stop`（紧急急停与释放）。
+- **启动参数**：`--opendive-readonly`、`--opendive-allow-terminal`、`--opendive-platform <auto|macos|sandbox>`。
+- **内置 Skill**：`opendive-macos`（`skills/opendive-macos/SKILL.md`），引导 Pi 优先走后台无焦点 `opendive_list_windows` → `opendive_observe` → 语义 AX 操作动线，遵守 `REQUIRES_FOREGROUND` 与隐私护栏。
 
 ### 其他接入方式
 

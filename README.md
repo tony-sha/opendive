@@ -19,6 +19,8 @@
   <p>
     <strong><a href="#mcp-server-quick-start">MCP Quick Start</a></strong>
     &nbsp;·&nbsp;
+    <strong><a href="#pi-agent">Pi Agent</a></strong>
+    &nbsp;·&nbsp;
     <strong><a href="#mcp-tools">20 MCP Tools</a></strong>
     &nbsp;·&nbsp;
     <strong><a href="#benchmark-eval">Measured Benchmarks</a></strong>
@@ -54,7 +56,7 @@
 
 ---
 
-**OpenDive (`opendive-mcp`)** is an open-source **native macOS Computer-Use MCP Server & real-time desktop agent** (MIT license). It gives Claude Desktop, Cursor, Claude Code, Codex, and any stdio MCP client fast, structured desktop observation and control through a persistent Swift daemon (`ScreenCaptureKit` + `AXUIElement` + `CGEvent`) — backed by a strict **Privacy Shield**, **default terminal anti-injection blocking**, **`--read-only` mode**, **fail-closed confirmations**, and outbound secret redaction.
+**OpenDive (`opendive-mcp`)** is an open-source **native macOS Computer-Use MCP Server & real-time desktop agent** (MIT license). It gives Claude Desktop, Cursor, Claude Code, Codex, **Pi Coding Agent**, and any stdio MCP client fast, structured desktop observation and control through a persistent Swift daemon (`ScreenCaptureKit` + `AXUIElement` + `CGEvent`) — backed by a strict **Privacy Shield**, **default terminal anti-injection blocking**, **`--read-only` mode**, **fail-closed confirmations**, and outbound secret redaction.
 
 It also ships as a self-contained macOS menu bar app (`OpenDive.app`) featuring a **Liquid Glass HUD**, optional full-duplex **Live Companion**, **100% local `0600` SQLite Personal Desktop Memory**, a **Composable Multi-Step Workflow Engine**, and a **4-Tab Control Center** in **Apple Porcelain Light**, **Obsidian Dark**, or **Follow System**.
 
@@ -120,6 +122,29 @@ args = ["-y", "opendive-mcp"]
   }
 }
 ```
+
+<a id="pi-agent"></a>
+### Pi Coding Agent (`earendil-works/pi`)
+
+OpenDive also ships a native **Pi Coding Agent** package (`v1.3.0+`) that runs in-process without spawning an extra MCP subprocess, lazily initializes the Swift daemon on first call, persists read-only mode across `/reload` (`opendive-state`), and keeps prompt overhead low with a curated **12-tool** surface plus the bundled **`opendive-macos`** skill.
+
+```bash
+# Install from npm (loads dist-server/pi/extension.js)
+pi install npm:opendive-mcp
+
+# Or install directly from GitHub (loads src/pi/extension.ts via jiti)
+pi install git:github.com/tony-sha/opendive
+
+# Recommended first run: start in read-only inspection mode
+pi --opendive-readonly
+```
+
+- **12 curated native tools**:
+  - Always active (**6**): `opendive_permissions`, `opendive_list_windows`, `opendive_observe`, `opendive_som_inspect`, `opendive_browser_tabs` (`list` allowed; `switch` rejected server-side in read-only), `opendive_stop` (emergency stop & input release).
+  - Mutating (**6**, hidden & rejected in read-only mode): `opendive_click`, `opendive_type`, `opendive_press_key`, `opendive_scroll`, `opendive_open_app`, `opendive_open_url`.
+- **4 slash commands**: `/opendive` (status & policy), `/opendive-readonly [on|off]` (hot toggle persisted across `/reload`), `/opendive-windows [app]` (redacted window list), `/opendive-stop` (emergency stop & release).
+- **Flags**: `--opendive-readonly`, `--opendive-allow-terminal`, `--opendive-platform <auto|macos|sandbox>`.
+- **Bundled Skill**: `opendive-macos` (`skills/opendive-macos/SKILL.md`) guides Pi through background-first `opendive_list_windows` → `opendive_observe` → semantic AX actions while respecting `REQUIRES_FOREGROUND` and the Privacy Shield.
 
 ### Alternative MCP Setups
 

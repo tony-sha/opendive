@@ -10,7 +10,7 @@
   />
   <meta
     name="keywords"
-    content="opendive-mcp, macOS MCP server, computer-use MCP, Claude Desktop macOS, Cursor MCP, Codex MCP, OpenAI Skydive alternative, ScreenCaptureKit, AXUIElement, CGEvent, Swift Liquid Glass HUD"
+    content="opendive-mcp, macOS MCP server, computer-use MCP, Claude Desktop macOS, Cursor MCP, Codex MCP, Pi Coding Agent, pi-extension, pi-package, OpenAI Skydive alternative, ScreenCaptureKit, AXUIElement, CGEvent, Swift Liquid Glass HUD"
   />
   <link rel="canonical" href="https://tony-sha.github.io/opendive/" />
   <link rel="icon" type="image/png" href="media/icon.png" />
@@ -270,6 +270,36 @@
     .mcp-config-foot a {
       color: var(--accent);
       font-weight: 600;
+    }
+
+    .pi-quick-strip {
+      max-width: 780px;
+      margin: -8px auto 22px;
+      padding: 11px 16px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 14px;
+      font-size: 0.81rem;
+      color: var(--text-secondary);
+      text-align: left;
+    }
+
+    .pi-quick-strip strong {
+      color: var(--text);
+    }
+
+    .pi-quick-strip code {
+      font-size: 0.76rem;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 6px;
+      color: var(--text);
     }
 
     /* 3-Column Architecture Flow */
@@ -585,10 +615,10 @@
 
         <p
           class="hero-sub"
-          data-en="Drop one command — npx -y opendive-mcp — into Claude Desktop, Cursor, Claude Code, or Codex. Powered by a persistent Swift daemon (ScreenCaptureKit + AXUIElement + CGEvent) with 20 annotated tools, v1.2.0 window-scoped background control (zero focus, cursor, or clipboard theft), permanent Privacy Shield, default terminal anti-injection blocking, and a self-contained Liquid Glass desktop app."
-          data-zh="一行命令 npx -y opendive-mcp 即可接入 Claude Desktop、Cursor、Claude Code 与 Codex。底层直连常驻 Swift 守护进程（ScreenCaptureKit + AXUIElement + CGEvent），提供 20 个带注解工具、v1.2.0 后台无焦点窗口操控（零抢焦点/光标/剪贴板）、永久隐私护栏、默认终端防注入拦截，并附带自包含 Liquid Glass 桌面应用。"
+          data-en="Drop one command — npx -y opendive-mcp — into Claude Desktop, Cursor, Claude Code, or Codex, or install the native Pi Coding Agent extension (pi install npm:opendive-mcp). Powered by a persistent Swift daemon (ScreenCaptureKit + AXUIElement + CGEvent) with 20 annotated MCP tools, 12 curated Pi tools, v1.2.0 window-scoped background control (zero focus, cursor, or clipboard theft), permanent Privacy Shield, default terminal anti-injection blocking, and a self-contained Liquid Glass desktop app."
+          data-zh="一行命令 npx -y opendive-mcp 即可接入 Claude Desktop、Cursor、Claude Code 与 Codex，也可通过 pi install npm:opendive-mcp 原生接入 Pi Coding Agent。底层直连常驻 Swift 守护进程（ScreenCaptureKit + AXUIElement + CGEvent），提供 20 个 MCP 工具、12 个精简 Pi 工具、v1.2.0 后台无焦点窗口操控（零抢焦点/光标/剪贴板）、永久隐私护栏、默认终端防注入拦截，并附带自包含 Liquid Glass 桌面应用。"
         >
-          Drop one command — npx -y opendive-mcp — into Claude Desktop, Cursor, Claude Code, or Codex. Powered by a persistent Swift daemon (ScreenCaptureKit + AXUIElement + CGEvent) with 20 annotated tools, v1.2.0 window-scoped background control (zero focus, cursor, or clipboard theft), permanent Privacy Shield, default terminal anti-injection blocking, and a self-contained Liquid Glass desktop app.
+          Drop one command — npx -y opendive-mcp — into Claude Desktop, Cursor, Claude Code, or Codex, or install the native Pi Coding Agent extension (pi install npm:opendive-mcp). Powered by a persistent Swift daemon (ScreenCaptureKit + AXUIElement + CGEvent) with 20 annotated MCP tools, 12 curated Pi tools, v1.2.0 window-scoped background control (zero focus, cursor, or clipboard theft), permanent Privacy Shield, default terminal anti-injection blocking, and a self-contained Liquid Glass desktop app.
         </p>
 
         <!-- Interactive One-Click Client Config Switcher -->
@@ -599,6 +629,7 @@
               <button class="client-tab" type="button" role="tab" aria-selected="false" data-client="cursor">Cursor</button>
               <button class="client-tab" type="button" role="tab" aria-selected="false" data-client="claude-code">Claude Code</button>
               <button class="client-tab" type="button" role="tab" aria-selected="false" data-client="codex">Codex CLI</button>
+              <button class="client-tab" type="button" role="tab" aria-selected="false" data-client="pi">Pi Agent</button>
             </div>
             <button id="ro-toggle" class="ro-toggle" type="button" aria-pressed="false">
               <span aria-hidden="true">🛡️</span>
@@ -622,6 +653,16 @@
             </span>
             <a href="#install" data-en="Or install OpenDive.app v1.2.0 ↓" data-zh="或下载 OpenDive.app v1.2.0 ↓">Or install OpenDive.app v1.2.0 ↓</a>
           </div>
+        </div>
+
+        <div class="pi-quick-strip" role="note" aria-label="Pi Coding Agent Native Extension">
+          <span>
+            <strong data-en="Pi Coding Agent" data-zh="Pi Coding Agent">Pi Coding Agent</strong>
+            <span data-en=" (earendil-works/pi · v1.3.0+): in-process native extension with " data-zh="（earendil-works/pi · v1.3.0+）：进程内原生扩展，提供 "> (earendil-works/pi · v1.3.0+): in-process native extension with </span>
+            <strong data-en="12 curated tools" data-zh="12 个精简工具">12 curated tools</strong>
+            <span data-en=", 4 slash commands (" data-zh="、4 个斜杠命令（">, 4 slash commands (</span><code>/opendive</code>, <code>/opendive-readonly</code>, <code>/opendive-windows</code>, <code>/opendive-stop</code><span data-en=") &amp; " data-zh="）与 ">) &amp; </span><code>opendive-macos</code><span data-en=" skill." data-zh=" Skill。"> skill.</span>
+          </span>
+          <code>pi install npm:opendive-mcp</code>
         </div>
 
         <div class="cta-row">
@@ -698,6 +739,7 @@
               <span class="chip">Cursor</span>
               <span class="chip">Claude Code</span>
               <span class="chip">Codex CLI</span>
+              <span class="chip">Pi Agent</span>
               <span class="chip mono">npx -y opendive-mcp</span>
             </div>
           </div>
@@ -1410,6 +1452,14 @@
               : '["-y", "opendive-mcp"]';
             return `[mcp_servers.opendive]\ncommand = "npx"\nargs = ${args}`;
           }
+        },
+        "pi": {
+          path: "Terminal (Pi CLI · earendil-works/pi · 12 tools + opendive-macos skill)",
+          hintEn: "Install the native in-process Pi extension (v1.3.0+):",
+          hintZh: "安装进程内原生 Pi 扩展（v1.3.0+）：",
+          snippet: (ro) => ro
+            ? "# Install from npm or GitHub\npi install npm:opendive-mcp\npi install git:github.com/tony-sha/opendive\n\n# Start in read-only inspection mode (persists across /reload)\npi --opendive-readonly"
+            : "# Install from npm or GitHub\npi install npm:opendive-mcp\npi install git:github.com/tony-sha/opendive\n\n# Slash commands: /opendive  /opendive-readonly  /opendive-windows  /opendive-stop"
         }
       };
 
