@@ -9,15 +9,17 @@
     <a href="https://tony-sha.github.io/opendive/?lang=zh"><img src="https://img.shields.io/badge/%E5%AE%98%E7%BD%91-OpenDive%20Website-2563eb?style=flat-square" alt="官方网站" /></a>
     <a href="./README.md"><img src="https://img.shields.io/badge/lang-English-0ea5e9?style=flat-square" alt="English" /></a>
     <a href="./README.zh-CN.md"><img src="https://img.shields.io/badge/lang-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-38bdf8?style=flat-square" alt="简体中文" /></a>
-    <a href="https://www.npmjs.com/package/opendive-mcp"><img src="https://img.shields.io/badge/npm-opendive--mcp%401.2.0-cb3837?style=flat-square&logo=npm&logoColor=white" alt="npm 包 opendive-mcp@1.2.0" /></a>
+    <a href="https://www.npmjs.com/package/opendive-mcp"><img src="https://img.shields.io/badge/npm-opendive--mcp%401.3.0-cb3837?style=flat-square&logo=npm&logoColor=white" alt="npm 包 opendive-mcp@1.3.0" /></a>
     <a href="https://glama.ai/mcp/servers/tony-sha/opendive"><img src="https://glama.ai/mcp/servers/tony-sha/opendive/badges/score.svg" alt="OpenDive Glama 评分" /></a>
     <a href="./server.json"><img src="https://img.shields.io/badge/MCP%20Registry-io.github.tony--sha%2Fopendive-4f46e5?style=flat-square" alt="Official MCP Registry" /></a>
-    <a href="https://github.com/tony-sha/opendive/releases/tag/v1.2.0"><img src="https://img.shields.io/badge/release-v1.2.0-10b981?style=flat-square" alt="Release v1.2.0" /></a>
+    <a href="https://github.com/tony-sha/opendive/releases/tag/v1.3.0"><img src="https://img.shields.io/badge/release-v1.3.0-10b981?style=flat-square" alt="Release v1.3.0" /></a>
     <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-1e293b?style=flat-square" alt="macOS 14+ Apple Silicon" />
   </p>
 
   <p>
     <strong><a href="#mcp-server-快速接入">MCP 快速接入</a></strong>
+    &nbsp;·&nbsp;
+    <strong><a href="#pi-agent">Pi Agent</a></strong>
     &nbsp;·&nbsp;
     <strong><a href="#mcp-工具清单">20 个工具</a></strong>
     &nbsp;·&nbsp;
@@ -29,7 +31,7 @@
     &nbsp;·&nbsp;
     <strong><a href="https://glama.ai/mcp/servers/tony-sha/opendive">Glama Inspector</a></strong>
     &nbsp;·&nbsp;
-    <strong><a href="https://github.com/tony-sha/opendive/releases/download/v1.2.0/OpenDive-v1.2.0-arm64.dmg">下载 .dmg</a></strong>
+    <strong><a href="https://github.com/tony-sha/opendive/releases/download/v1.3.0/OpenDive-v1.3.0-arm64.dmg">下载 .dmg</a></strong>
     &nbsp;·&nbsp;
     <a href="https://tony-sha.github.io/opendive/?lang=zh">官方网站</a>
     &nbsp;·&nbsp;
@@ -40,7 +42,7 @@
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-tony-sha-opendive-31875cf2/badge.svg)](https://www.tensorblock.co/mcp/servers/github-tony-sha-opendive-31875cf2)
 
 <p align="center">
-  <img src="docs/assets/opendive-mcp-overview.svg" alt="OpenDive v1.2.0 — macOS 原生 Computer-Use MCP Server 架构图、实测耗时与 20 工具摘要" width="100%" />
+  <img src="docs/assets/opendive-mcp-overview.svg" alt="OpenDive v1.3.0 — macOS 原生 Computer-Use MCP Server 架构图、实测耗时与 20 工具摘要" width="100%" />
 </p>
 
 <p align="center">
@@ -56,7 +58,7 @@
 
 ---
 
-**OpenDive (`opendive-mcp`)** 是一款开源的 **macOS 原生极速 Computer-Use MCP Server 与实时桌面 Agent**（MIT 协议）。它通过常驻 Swift 守护进程（`ScreenCaptureKit` + `AXUIElement` + `CGEvent`）为 Claude Desktop、Cursor、Claude Code、Codex 及任何 stdio MCP 客户端提供结构化屏幕观察与原子键鼠操控，并内建 **隐私护栏（Privacy Shield）**、**默认终端/脚本防注入拦截**、**`--read-only` 只读模式**、**Fail-Closed 确认熔断**与出站密钥正则脱敏。
+**OpenDive (`opendive-mcp`)** 是一款开源的 **macOS 原生极速 Computer-Use MCP Server 与实时桌面 Agent**（MIT 协议）。它通过常驻 Swift 守护进程（`ScreenCaptureKit` + `AXUIElement` + `CGEvent`）为 Claude Desktop、Cursor、Claude Code、Codex、**Pi Coding Agent** 及任何 stdio MCP 客户端提供结构化屏幕观察与原子键鼠操控，并内建 **隐私护栏（Privacy Shield）**、**默认终端/脚本防注入拦截**、**`--read-only` 只读模式**、**Fail-Closed 确认熔断**与出站密钥正则脱敏。
 
 同时，它也提供零依赖自包含的 macOS 菜单栏独立应用（`OpenDive.app`），内置 **Liquid Glass 悬浮 HUD**、可选全双工 **Live 实时陪伴**、**100% 本地 `0600` SQLite 个人桌面记忆**、**可编排多步工作流引擎**与支持 **Apple 瓷白浅色 / 深空黑曜石 / 跟随系统** 的 4-Tab 极简控制中心。
 
@@ -64,7 +66,7 @@
 
 ## MCP Server 快速接入
 
-> **发版状态：** `opendive-mcp@1.2.0` 已正式发布至 [npm](https://www.npmjs.com/package/opendive-mcp)，Official MCP Registry 清单（`server.json`，`io.github.tony-sha/opendive`）通过 [`.github/workflows/publish-mcp-registry.yml`](./.github/workflows/publish-mcp-registry.yml) 自动发布。`v1.2.0` 新增窗口级后台无焦点操控（`opendive_list_windows`、独立单窗截图与 AX 操作，零抢焦点/光标/剪贴板）。也可通过下方源码方式或 `.dmg` / Homebrew Cask 直接使用。
+> **发版状态：** `opendive-mcp@1.3.0` 已正式发布至 [npm](https://www.npmjs.com/package/opendive-mcp)，Official MCP Registry 清单（`server.json`，`io.github.tony-sha/opendive`）通过 [`.github/workflows/publish-mcp-registry.yml`](./.github/workflows/publish-mcp-registry.yml) 自动发布。`v1.3.0` 新增原生 **Pi Coding Agent**（`earendil-works/pi`）扩展包（`pi install npm:opendive-mcp`，12 个进程内精简工具、4 个斜杠命令、跨 `/reload` 持久化只读模式、内置 `opendive-macos` Skill），并延续 `v1.2.0` 窗口级后台无焦点操控（`opendive_list_windows`、独立单窗截图与 AX 操作，零抢焦点/光标/剪贴板）。也可通过下方源码方式或 `.dmg` / Homebrew Cask 直接使用。
 
 ### 一键配置（`npx -y opendive-mcp`）
 
@@ -122,6 +124,29 @@ args = ["-y", "opendive-mcp"]
   }
 }
 ```
+
+<a id="pi-agent"></a>
+### Pi Coding Agent（`earendil-works/pi`）
+
+OpenDive 同时提供原生 **Pi Coding Agent** 扩展包（`v1.3.0+`）：进程内直连运行时（零额外 MCP 子进程）、首次调用惰性初始化 Swift 守护进程、跨 `/reload` 持久化只读状态（`opendive-state`），并提供精简的 **12 个原生工具** 与内置 **`opendive-macos`** Skill，大幅降低上下文开销。
+
+```bash
+# 从 npm 安装（加载 dist-server/pi/extension.js）
+pi install npm:opendive-mcp
+
+# 或直接从 GitHub 安装（通过 jiti 运行 src/pi/extension.ts）
+pi install git:github.com/tony-sha/opendive
+
+# 推荐首次体验：只读安全模式启动
+pi --opendive-readonly
+```
+
+- **12 个精简原生工具**：
+  - 始终激活（**6 个**）：`opendive_permissions`、`opendive_list_windows`、`opendive_observe`、`opendive_som_inspect`、`opendive_browser_tabs`（允许 `list`；只读下服务端拒绝 `switch`）、`opendive_stop`（急停与释放键鼠）。
+  - 纯写工具（**6 个**，只读模式下隐藏并拦截）：`opendive_click`、`opendive_type`、`opendive_press_key`、`opendive_scroll`、`opendive_open_app`、`opendive_open_url`。
+- **4 个斜杠命令**：`/opendive`（实时状态与策略）、`/opendive-readonly [on|off]`（热切换并持久化至当前会话分支，`/reload` 不丢失）、`/opendive-windows [app]`（脱敏窗口列表）、`/opendive-stop`（紧急急停与释放）。
+- **启动参数**：`--opendive-readonly`、`--opendive-allow-terminal`、`--opendive-platform <auto|macos|sandbox>`。
+- **内置 Skill**：`opendive-macos`（`skills/opendive-macos/SKILL.md`），引导 Pi 优先走后台无焦点 `opendive_list_windows` → `opendive_observe` → 语义 AX 操作动线，遵守 `REQUIRES_FOREGROUND` 与隐私护栏。
 
 ### 其他接入方式
 
@@ -331,7 +356,7 @@ npx -y opendive-mcp --read-only
 
 ### 方式一：直接下载 `.dmg`（推荐，无需 Xcode 和 Node.js）
 
-1. 前往 **[GitHub Releases](https://github.com/tony-sha/opendive/releases/latest)** 下载 **`OpenDive-v1.2.0-arm64.dmg`**（支持 Apple Silicon `arm64`，macOS 14+）。
+1. 前往 **[GitHub Releases](https://github.com/tony-sha/opendive/releases/latest)** 下载 **`OpenDive-v1.3.0-arm64.dmg`**（支持 Apple Silicon `arm64`，macOS 14+）。
 2. 可选对照 `SHA256SUMS.txt` 校验哈希，双击打开 `.dmg` 并将 **`OpenDive.app`** 拖入 **`Applications`（应用程序）**。
 3. **首次打开 Gatekeeper 放行说明**：
    > **提示：** 当前发布构建使用本地 / ad-hoc 签名，尚未经过 Apple `Developer ID Application` 公证（Notarization）。从浏览器下载后首次打开如遇 Gatekeeper 拦截，请在终端执行一次解除隔离属性：
@@ -366,7 +391,7 @@ npm test
 npm run test:smoke
 npm run eval
 
-# 编译安装全自包含 OpenDive.app 并生成 native/macos/build/OpenDive-v1.2.0-arm64.dmg
+# 编译安装全自包含 OpenDive.app 并生成 native/macos/build/OpenDive-v1.3.0-arm64.dmg
 OPENDIVE_INSTALL_APP=1 npm run mac:dmg
 ```
 

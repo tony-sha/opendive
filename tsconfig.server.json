@@ -12,6 +12,7 @@
     "src/providers/**/*",
     "src/adapters/**/*",
     "src/server/**/*",
-    "src/mcp/**/*"
+    "src/mcp/**/*",
+    "src/pi/**/*"
   ]
 }

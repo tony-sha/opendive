@@ -9,15 +9,17 @@
     <a href="https://tony-sha.github.io/opendive/"><img src="https://img.shields.io/badge/Website-opendive.pages-2563eb?style=flat-square" alt="Official Website" /></a>
     <a href="./README.md"><img src="https://img.shields.io/badge/lang-English-0ea5e9?style=flat-square" alt="English" /></a>
     <a href="./README.zh-CN.md"><img src="https://img.shields.io/badge/lang-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-38bdf8?style=flat-square" alt="简体中文" /></a>
-    <a href="https://www.npmjs.com/package/opendive-mcp"><img src="https://img.shields.io/badge/npm-opendive--mcp%401.2.0-cb3837?style=flat-square&logo=npm&logoColor=white" alt="npm package opendive-mcp@1.2.0" /></a>
+    <a href="https://www.npmjs.com/package/opendive-mcp"><img src="https://img.shields.io/badge/npm-opendive--mcp%401.3.0-cb3837?style=flat-square&logo=npm&logoColor=white" alt="npm package opendive-mcp@1.3.0" /></a>
     <a href="https://glama.ai/mcp/servers/tony-sha/opendive"><img src="https://glama.ai/mcp/servers/tony-sha/opendive/badges/score.svg" alt="OpenDive Glama Score" /></a>
     <a href="./server.json"><img src="https://img.shields.io/badge/MCP%20Registry-io.github.tony--sha%2Fopendive-4f46e5?style=flat-square" alt="Official MCP Registry" /></a>
-    <a href="https://github.com/tony-sha/opendive/releases/tag/v1.2.0"><img src="https://img.shields.io/badge/release-v1.2.0-10b981?style=flat-square" alt="Release v1.2.0" /></a>
+    <a href="https://github.com/tony-sha/opendive/releases/tag/v1.3.0"><img src="https://img.shields.io/badge/release-v1.3.0-10b981?style=flat-square" alt="Release v1.3.0" /></a>
     <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-1e293b?style=flat-square" alt="macOS 14+ Apple Silicon" />
   </p>
 
   <p>
     <strong><a href="#mcp-server-quick-start">MCP Quick Start</a></strong>
+    &nbsp;·&nbsp;
+    <strong><a href="#pi-agent">Pi Agent</a></strong>
     &nbsp;·&nbsp;
     <strong><a href="#mcp-tools">20 MCP Tools</a></strong>
     &nbsp;·&nbsp;
@@ -29,7 +31,7 @@
     &nbsp;·&nbsp;
     <strong><a href="https://glama.ai/mcp/servers/tony-sha/opendive">Glama Inspector</a></strong>
     &nbsp;·&nbsp;
-    <strong><a href="https://github.com/tony-sha/opendive/releases/download/v1.2.0/OpenDive-v1.2.0-arm64.dmg">Download .dmg</a></strong>
+    <strong><a href="https://github.com/tony-sha/opendive/releases/download/v1.3.0/OpenDive-v1.3.0-arm64.dmg">Download .dmg</a></strong>
     &nbsp;·&nbsp;
     <a href="https://tony-sha.github.io/opendive/">Official Website</a>
     &nbsp;·&nbsp;
@@ -40,7 +42,7 @@
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-tony-sha-opendive-31875cf2/badge.svg)](https://www.tensorblock.co/mcp/servers/github-tony-sha-opendive-31875cf2)
 
 <p align="center">
-  <img src="docs/assets/opendive-mcp-overview.svg" alt="OpenDive v1.2.0 — Native macOS Computer-Use MCP Server Architecture, Measured Latency & 20 Tools" width="100%" />
+  <img src="docs/assets/opendive-mcp-overview.svg" alt="OpenDive v1.3.0 — Native macOS Computer-Use MCP Server Architecture, Measured Latency & 20 Tools" width="100%" />
 </p>
 
 <p align="center">
@@ -56,7 +58,7 @@
 
 ---
 
-**OpenDive (`opendive-mcp`)** is an open-source **native macOS Computer-Use MCP Server & real-time desktop agent** (MIT license). It gives Claude Desktop, Cursor, Claude Code, Codex, and any stdio MCP client fast, structured desktop observation and control through a persistent Swift daemon (`ScreenCaptureKit` + `AXUIElement` + `CGEvent`) — backed by a strict **Privacy Shield**, **default terminal anti-injection blocking**, **`--read-only` mode**, **fail-closed confirmations**, and outbound secret redaction.
+**OpenDive (`opendive-mcp`)** is an open-source **native macOS Computer-Use MCP Server & real-time desktop agent** (MIT license). It gives Claude Desktop, Cursor, Claude Code, Codex, **Pi Coding Agent**, and any stdio MCP client fast, structured desktop observation and control through a persistent Swift daemon (`ScreenCaptureKit` + `AXUIElement` + `CGEvent`) — backed by a strict **Privacy Shield**, **default terminal anti-injection blocking**, **`--read-only` mode**, **fail-closed confirmations**, and outbound secret redaction.
 
 It also ships as a self-contained macOS menu bar app (`OpenDive.app`) featuring a **Liquid Glass HUD**, optional full-duplex **Live Companion**, **100% local `0600` SQLite Personal Desktop Memory**, a **Composable Multi-Step Workflow Engine**, and a **4-Tab Control Center** in **Apple Porcelain Light**, **Obsidian Dark**, or **Follow System**.
 
@@ -64,7 +66,7 @@ It also ships as a self-contained macOS menu bar app (`OpenDive.app`) featuring 
 
 ## MCP Server Quick Start
 
-> **Release status:** `opendive-mcp@1.2.0` is published on [npm](https://www.npmjs.com/package/opendive-mcp), and the Official MCP Registry manifest (`server.json`, `io.github.tony-sha/opendive`) is automated via [`.github/workflows/publish-mcp-registry.yml`](./.github/workflows/publish-mcp-registry.yml). New in `v1.2.0`: window-scoped background control (`opendive_list_windows`, per-window screenshots & AX actions with zero focus/cursor/clipboard theft). You can also run from source or install the desktop app via `.dmg` / Homebrew Cask (see [Alternative MCP Setups](#alternative-mcp-setups) below).
+> **Release status:** `opendive-mcp@1.3.0` is published on [npm](https://www.npmjs.com/package/opendive-mcp), and the Official MCP Registry manifest (`server.json`, `io.github.tony-sha/opendive`) is automated via [`.github/workflows/publish-mcp-registry.yml`](./.github/workflows/publish-mcp-registry.yml). New in `v1.3.0`: native **Pi Coding Agent** (`earendil-works/pi`) extension package (`pi install npm:opendive-mcp`, 12 curated in-process tools, 4 slash commands, `/reload`-persisted read-only mode, bundled `opendive-macos` Skill), building on `v1.2.0` window-scoped background control (`opendive_list_windows`, per-window screenshots & AX actions with zero focus/cursor/clipboard theft). You can also run from source or install the desktop app via `.dmg` / Homebrew Cask (see [Alternative MCP Setups](#alternative-mcp-setups) below).
 
 ### One-Line Config (`npx -y opendive-mcp`)
 
@@ -122,6 +124,29 @@ args = ["-y", "opendive-mcp"]
   }
 }
 ```
+
+<a id="pi-agent"></a>
+### Pi Coding Agent (`earendil-works/pi`)
+
+OpenDive also ships a native **Pi Coding Agent** package (`v1.3.0+`) that runs in-process without spawning an extra MCP subprocess, lazily initializes the Swift daemon on first call, persists read-only mode across `/reload` (`opendive-state`), and keeps prompt overhead low with a curated **12-tool** surface plus the bundled **`opendive-macos`** skill.
+
+```bash
+# Install from npm (loads dist-server/pi/extension.js)
+pi install npm:opendive-mcp
+
+# Or install directly from GitHub (loads src/pi/extension.ts via jiti)
+pi install git:github.com/tony-sha/opendive
+
+# Recommended first run: start in read-only inspection mode
+pi --opendive-readonly
+```
+
+- **12 curated native tools**:
+  - Always active (**6**): `opendive_permissions`, `opendive_list_windows`, `opendive_observe`, `opendive_som_inspect`, `opendive_browser_tabs` (`list` allowed; `switch` rejected server-side in read-only), `opendive_stop` (emergency stop & input release).
+  - Mutating (**6**, hidden & rejected in read-only mode): `opendive_click`, `opendive_type`, `opendive_press_key`, `opendive_scroll`, `opendive_open_app`, `opendive_open_url`.
+- **4 slash commands**: `/opendive` (status & policy), `/opendive-readonly [on|off]` (hot toggle persisted across `/reload`), `/opendive-windows [app]` (redacted window list), `/opendive-stop` (emergency stop & release).
+- **Flags**: `--opendive-readonly`, `--opendive-allow-terminal`, `--opendive-platform <auto|macos|sandbox>`.
+- **Bundled Skill**: `opendive-macos` (`skills/opendive-macos/SKILL.md`) guides Pi through background-first `opendive_list_windows` → `opendive_observe` → semantic AX actions while respecting `REQUIRES_FOREGROUND` and the Privacy Shield.
 
 ### Alternative MCP Setups
 
@@ -331,7 +356,7 @@ Category highlights: `browser` **2.1 ms avg** (`browser_reload_tab_en` 0.7 ms, `
 
 ### Option 1: Download `.dmg` (Recommended — No Xcode or Node.js Required)
 
-1. Download **`OpenDive-v1.2.0-arm64.dmg`** from **[GitHub Releases](https://github.com/tony-sha/opendive/releases/latest)** (Apple Silicon `arm64`, macOS 14+).
+1. Download **`OpenDive-v1.3.0-arm64.dmg`** from **[GitHub Releases](https://github.com/tony-sha/opendive/releases/latest)** (Apple Silicon `arm64`, macOS 14+).
 2. Verify checksum against `SHA256SUMS.txt` (optional), open the `.dmg`, and drag **`OpenDive.app`** into **`/Applications`**.
 3. **First-Launch Gatekeeper Notice**:
    > **Note:** Release builds are currently ad-hoc/locally signed and are **not** notarized with an Apple `Developer ID Application` certificate. If macOS Gatekeeper blocks the first launch of a browser-downloaded `.dmg`, clear the quarantine attribute once in Terminal:
@@ -366,7 +391,7 @@ npm test
 npm run test:smoke
 npm run eval
 
-# Build & install self-contained OpenDive.app + native/macos/build/OpenDive-v1.2.0-arm64.dmg
+# Build & install self-contained OpenDive.app + native/macos/build/OpenDive-v1.3.0-arm64.dmg
 OPENDIVE_INSTALL_APP=1 npm run mac:dmg
 ```
 

@@ -776,6 +776,34 @@ interface QueuedTask {
   reqId: string | number | null;
 }
 
+function getAbortReasonMessage(signal?: AbortSignal): string {
+  if (!signal) return "Request cancelled";
+  const reason = signal.reason;
+  if (reason instanceof Error && reason.message) return reason.message;
+  if (typeof reason === "string" && reason.trim()) return reason.trim();
+  return "Request cancelled";
+}
+
+function bridgeAbortSignal(
+  externalSignal: AbortSignal | undefined,
+  controller: AbortController
+): () => void {
+  if (!externalSignal) return () => {};
+  const onAbort = () => {
+    if (!controller.signal.aborted) {
+      controller.abort(externalSignal.reason ?? new Error("Request cancelled"));
+    }
+  };
+  if (externalSignal.aborted) {
+    onAbort();
+    return () => {};
+  }
+  externalSignal.addEventListener("abort", onAbort, { once: true });
+  return () => {
+    externalSignal.removeEventListener("abort", onAbort);
+  };
+}
+
 function createAbortedToolResponse(id: string | number | null, reason = "Request cancelled"): JsonRpcResponse {
   return {
     jsonrpc: "2.0",
@@ -812,7 +840,7 @@ export class OpenDiveMcpServer {
   private readonly serverUrl: string;
   private readonly mode: McpTransportMode;
   private readonly platform: McpPlatformMode;
-  private readonly readOnly: boolean;
+  private readOnly: boolean;
   private readonly allowApps: string[];
   private readonly denyApps: string[];
   private readonly allowTerminal: boolean;
@@ -850,6 +878,16 @@ export class OpenDiveMcpServer {
     this.httpTimeoutMs = options.httpTimeoutMs ?? 10_000;
   }
 
+  /** Dynamically toggles read-only safety mode without restarting queued requests. */
+  setReadOnly(value: boolean): void {
+    this.readOnly = Boolean(value);
+  }
+
+  /** Returns whether read-only safety mode is currently enabled. */
+  isReadOnly(): boolean {
+    return this.readOnly;
+  }
+
   /** Attaches a cleanup callback invoked by `close()` (used by startMcpStdioServer). */
   setCloseCallback(cb: () => Promise<void> | void): void {
     this.closeCallback = cb;
@@ -880,7 +918,10 @@ export class OpenDiveMcpServer {
     return MCP_TOOLS.filter((t) => READ_ONLY_VISIBLE_TOOLS.has(t.name));
   }
 
-  async handleRequest(req: JsonRpcRequest): Promise<JsonRpcResponse | null> {
+  async handleRequest(
+    req: JsonRpcRequest,
+    options?: { signal?: AbortSignal }
+  ): Promise<JsonRpcResponse | null> {
     if (!req || typeof req !== "object") {
       return {
         jsonrpc: "2.0",
@@ -975,14 +1016,21 @@ export class OpenDiveMcpServer {
       };
     }
 
+    // Respect pre-aborted caller signal before running or queueing tool calls
+    if (options?.signal?.aborted) {
+      return createAbortedToolResponse(reqId, getAbortReasonMessage(options.signal));
+    }
+
     // Bypass FIFO queue for opendive_permissions and opendive_stop
     if (BYPASS_QUEUE_TOOLS.has(name)) {
       const controller = new AbortController();
       const idKey = reqId !== null ? String(reqId) : null;
       if (idKey) this.activeControllers.set(idKey, controller);
+      const detachExternalAbort = bridgeAbortSignal(options?.signal, controller);
       try {
         return await this.executeToolCall(reqId, name, validatedArgs, controller.signal);
       } finally {
+        detachExternalAbort();
         if (idKey && this.activeControllers.get(idKey) === controller) {
           this.activeControllers.delete(idKey);
         }
@@ -994,23 +1042,58 @@ export class OpenDiveMcpServer {
     const idKey = reqId !== null ? String(reqId) : null;
     if (idKey) this.activeControllers.set(idKey, controller);
 
+    const externalSignal = options?.signal;
+    let detachExternalAbort = () => {};
+    let settled = false;
+
     return await new Promise<JsonRpcResponse | null>((resolve) => {
+      const settle = (resp: JsonRpcResponse | null) => {
+        if (settled) return;
+        settled = true;
+        detachExternalAbort();
+        if (idKey && this.activeControllers.get(idKey) === controller) {
+          this.activeControllers.delete(idKey);
+        }
+        resolve(resp);
+      };
+
       const task: QueuedTask = {
         idKey,
         controller,
         cancelled: false,
         reqId,
-        resolve,
+        resolve: settle,
         execute: async () => {
           try {
             return await this.executeToolCall(reqId, name, validatedArgs, controller.signal);
           } finally {
+            detachExternalAbort();
             if (idKey && this.activeControllers.get(idKey) === controller) {
               this.activeControllers.delete(idKey);
             }
           }
         }
       };
+
+      if (externalSignal) {
+        const onExternalAbort = () => {
+          const reason = getAbortReasonMessage(externalSignal);
+          if (!controller.signal.aborted) {
+            controller.abort(externalSignal.reason ?? new Error(reason));
+          }
+          const qIdx = this.queue.indexOf(task);
+          if (qIdx !== -1) {
+            this.queue.splice(qIdx, 1);
+            task.cancelled = true;
+            settle(task.reqId !== null ? createAbortedToolResponse(task.reqId, reason) : null);
+          }
+        };
+        externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+        detachExternalAbort = () => {
+          externalSignal.removeEventListener("abort", onExternalAbort);
+        };
+      }
+
       this.queue.push(task);
       void this.drainQueue();
     });
@@ -1052,7 +1135,11 @@ export class OpenDiveMcpServer {
           if (task.idKey && this.activeControllers.get(task.idKey) === task.controller) {
             this.activeControllers.delete(task.idKey);
           }
-          task.resolve(task.reqId !== null ? createAbortedToolResponse(task.reqId) : null);
+          task.resolve(
+            task.reqId !== null
+              ? createAbortedToolResponse(task.reqId, getAbortReasonMessage(task.controller.signal))
+              : null
+          );
           continue;
         }
         try {
@@ -1094,7 +1181,7 @@ export class OpenDiveMcpServer {
     signal: AbortSignal
   ): Promise<JsonRpcResponse> {
     if (signal.aborted) {
-      return createAbortedToolResponse(reqId);
+      return createAbortedToolResponse(reqId, getAbortReasonMessage(signal));
     }
 
     if (this.readOnly) {
@@ -2619,20 +2706,23 @@ export class OpenDiveMcpServer {
   }
 }
 
-export function startMcpStdioServer(options: OpenDiveMcpServerOptions = {}): OpenDiveMcpServer {
-  // Hijack console.log -> console.error ONLY for the lifetime of the stdio server
-  const originalConsoleLog = console.log;
-  console.log = (...logArgs: unknown[]) => {
-    console.error(...logArgs);
-  };
+export interface OpenDiveMcpRuntime {
+  mcp: OpenDiveMcpServer;
+  session: DesktopSession;
+  adapter: DesktopAdapter;
+  store: OpenDiveMemoryStore;
+  historyDb: HistoryDatabase;
+  /** Idempotently shuts down mcp -> adapter -> historyDb in strict order. */
+  dispose: () => Promise<void>;
+}
 
-  let restored = false;
-  const restoreConsole = () => {
-    if (restored) return;
-    restored = true;
-    console.log = originalConsoleLog;
-  };
-
+/**
+ * Creates an in-process OpenDive MCP runtime without hijacking console.log
+ * or binding process.stdin / process.stdout.
+ */
+export function createOpenDiveMcpRuntime(
+  options: OpenDiveMcpServerOptions = {}
+): OpenDiveMcpRuntime {
   const platformMode: McpPlatformMode = options.platform ?? "auto";
   const resolvedMode: McpTransportMode =
     options.mode ?? (options.serverUrl ? "http" : "session");
@@ -2643,28 +2733,23 @@ export function startMcpStdioServer(options: OpenDiveMcpServerOptions = {}): Ope
     resolveDefaultDataDir();
 
   let adapter: DesktopAdapter;
-  try {
-    if (platformMode === "sandbox") {
-      adapter = new SandboxDesktopAdapter();
-    } else if (platformMode === "macos") {
-      if (process.platform !== "darwin") {
-        throw new Error(
-          `Platform "macos" is only supported on macOS (current: ${process.platform}). Pass --platform sandbox for virtual testing.`
-        );
-      }
-      adapter = new MacOSDesktopAdapter(options.bridgePath, { dataDir });
-    } else {
-      // "auto": use native macOS adapter on darwin; NEVER silently degrade to sandbox on non-macOS
-      if (process.platform !== "darwin") {
-        throw new Error(
-          `OpenDive native MCP server requires macOS (current: ${process.platform}). To run without a macOS desktop (e.g. Linux CI), explicitly pass --platform sandbox.`
-        );
-      }
-      adapter = new MacOSDesktopAdapter(options.bridgePath, { dataDir });
+  if (platformMode === "sandbox") {
+    adapter = new SandboxDesktopAdapter();
+  } else if (platformMode === "macos") {
+    if (process.platform !== "darwin") {
+      throw new Error(
+        `Platform "macos" is only supported on macOS (current: ${process.platform}). Pass --platform sandbox for virtual testing.`
+      );
     }
-  } catch (err) {
-    restoreConsole();
-    throw err;
+    adapter = new MacOSDesktopAdapter(options.bridgePath, { dataDir });
+  } else {
+    // "auto": use native macOS adapter on darwin; NEVER silently degrade to sandbox on non-macOS
+    if (process.platform !== "darwin") {
+      throw new Error(
+        `OpenDive native MCP server requires macOS (current: ${process.platform}). To run without a macOS desktop (e.g. Linux CI), explicitly pass --platform sandbox.`
+      );
+    }
+    adapter = new MacOSDesktopAdapter(options.bridgePath, { dataDir });
   }
 
   // Trigger non-blocking async bridge warm-up (never blocks initialize / tools/list / ping)
@@ -2706,6 +2791,59 @@ export function startMcpStdioServer(options: OpenDiveMcpServerOptions = {}): Ope
     platform: platformMode,
     headlessConfirmation: options.headlessConfirmation ?? "fail_closed"
   });
+
+  let disposePromise: Promise<void> | null = null;
+  const dispose = (): Promise<void> => {
+    if (!disposePromise) {
+      disposePromise = (async () => {
+        try {
+          await mcp.close();
+        } catch {
+          // Ensure adapter and historyDb cleanup still run
+        }
+        try {
+          if (typeof adapter.dispose === "function") {
+            await adapter.dispose();
+          }
+        } catch {
+          // Ignore adapter dispose errors on shutdown
+        }
+        try {
+          historyDb.close();
+        } catch {
+          // Ignore db close errors on shutdown
+        }
+      })();
+    }
+    return disposePromise;
+  };
+
+  return { mcp, session, adapter, store, historyDb, dispose };
+}
+
+export function startMcpStdioServer(options: OpenDiveMcpServerOptions = {}): OpenDiveMcpServer {
+  // Hijack console.log -> console.error ONLY for the lifetime of the stdio server
+  const originalConsoleLog = console.log;
+  console.log = (...logArgs: unknown[]) => {
+    console.error(...logArgs);
+  };
+
+  let restored = false;
+  const restoreConsole = () => {
+    if (restored) return;
+    restored = true;
+    console.log = originalConsoleLog;
+  };
+
+  let runtime: OpenDiveMcpRuntime;
+  try {
+    runtime = createOpenDiveMcpRuntime(options);
+  } catch (err) {
+    restoreConsole();
+    throw err;
+  }
+
+  const { mcp, adapter, historyDb } = runtime;
 
   const writeResponse = (resp: JsonRpcResponse, framing: StdioJsonRpcFraming) => {
     process.stdout.write(formatJsonRpcFrame(JSON.stringify(resp), framing));
